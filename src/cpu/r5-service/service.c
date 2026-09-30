@@ -65,8 +65,10 @@ _Static_assert(MICROBLOSSOM_REQUEST_PACKET_BYTES <=
 _Static_assert(MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES <=
                    MICROBLOSSOM_PACKET_STORAGE_BYTES,
                "request storage exceeds provider packet storage");
+#if !defined(MICROBLOSSOM_R5_LINK_MAP_ONLY)
 _Static_assert(MICROBLOSSOM_RESPONSE_PACKET_BYTES <= MICROBLOSSOM_PACKET_STORAGE_BYTES,
                "response exceeds provider packet storage");
+#endif
 _Static_assert(MICROBLOSSOM_GRAPH_VIRTUAL_VERTEX_COUNT > 0u,
                "service graph must identify virtual vertices");
 _Static_assert(MICROBLOSSOM_GRAPH_NONVIRTUAL_VERTEX_COUNT +

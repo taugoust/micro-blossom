@@ -2,6 +2,8 @@ CC ?= armr5-none-eabi-gcc
 BUILD_DIR ?= build
 COYOTE_ROOT ?= ../../../../coyote-fork
 RUST_SERVICE_ARCHIVE ?=
+LINKER_SCRIPT ?= linker.ld
+EXTRA_LDFLAGS ?=
 PROVIDER_DIR := $(COYOTE_ROOT)/sw/firmware/coprocessor
 
 ifneq ($(strip $(RUST_SERVICE_ARCHIVE)),)
@@ -18,8 +20,9 @@ COMMON_FLAGS := $(ARCH_FLAGS) -Os -g -ffreestanding -fno-builtin -fno-common \
 CFLAGS := $(COMMON_FLAGS) -std=c11 $(RUST_SERVICE_CFLAGS) $(EXTRA_CFLAGS)
 ASFLAGS := $(COMMON_FLAGS)
 LDFLAGS := $(ARCH_FLAGS) -nostdlib -nostartfiles -nodefaultlibs -static -no-pie \
-	-Wl,-T,linker.ld -Wl,-e,_start -Wl,--gc-sections -Wl,--no-undefined \
-	-Wl,--build-id=none -Wl,--fatal-warnings -Wl,--cref -Wl,-Map,$(BUILD_DIR)/r5.map
+	-Wl,-T,$(LINKER_SCRIPT) -Wl,-e,_start -Wl,--gc-sections -Wl,--no-undefined \
+	-Wl,--build-id=none -Wl,--fatal-warnings -Wl,--cref -Wl,-Map,$(BUILD_DIR)/r5.map \
+	$(EXTRA_LDFLAGS)
 OBJECTS := $(BUILD_DIR)/provider.o $(BUILD_DIR)/provider_transport_r5.o \
 	$(BUILD_DIR)/service.o $(BUILD_DIR)/startup.o
 
@@ -35,7 +38,7 @@ $(BUILD_DIR)/service.o: service.c service.h microblossom_graph_contract.h qshell
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD_DIR)/startup.o: startup.S | $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
-$(BUILD_DIR)/r5.elf: $(OBJECTS) $(RUST_SERVICE_INPUT) linker.ld
+$(BUILD_DIR)/r5.elf: $(OBJECTS) $(RUST_SERVICE_INPUT) $(LINKER_SCRIPT)
 	$(CC) $(OBJECTS) $(RUST_SERVICE_INPUT) $(LDFLAGS) -o $@
 clean:
 	rm -rf $(BUILD_DIR)

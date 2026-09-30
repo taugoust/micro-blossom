@@ -22,11 +22,11 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def packet_shape(payload_bytes: int) -> dict[str, int]:
+def packet_shape(payload_bytes: int, *, link_map_only: bool = False) -> dict[str, int]:
     packet_bytes = QSHELL_HEADER_BYTES + payload_bytes
     beats = (packet_bytes + QSHELL_BEAT_BYTES - 1) // QSHELL_BEAT_BYTES
     final_beat_bytes = packet_bytes - (beats - 1) * QSHELL_BEAT_BYTES
-    if packet_bytes > PROVIDER_STORAGE_BYTES or beats > PROVIDER_MAX_BEATS:
+    if not link_map_only and (packet_bytes > PROVIDER_STORAGE_BYTES or beats > PROVIDER_MAX_BEATS):
         raise ValueError(
             f"{packet_bytes}-byte/{beats}-beat packet exceeds provider storage"
         )
@@ -113,6 +113,18 @@ def write_rust_module(
     materializer = graph["materializer"]
     graph_identity = bytes.fromhex(graph["sha256"])
     bitmap = virtual_bitmap(graph["vertexCount"], graph["virtualVertices"])
+    link_map_only = contract.get("buildQualification") == "map-only-nondeployable"
+    graph_section_attribute = (
+        '#[link_section = ".microblossom_graph_rodata"]\n' if link_map_only else ""
+    )
+    packet_assertions = (
+        ""
+        if link_map_only
+        else (
+            "const _: () = assert!(REQUEST_PACKET_BYTES <= PACKET_STORAGE_BYTES);\n"
+            "const _: () = assert!(RESPONSE_PACKET_BYTES <= PACKET_STORAGE_BYTES);\n"
+        )
+    )
 
     edges = rust_array(
         weighted_edges,
@@ -202,21 +214,25 @@ def write_rust_module(
         f"pub const MATERIALIZER_PROJECTED_WORKSPACE_BYTES: usize = {materializer['projectedWorkspaceBytes']};\n"
         "\n"
         "#[used]\n"
+        f"{graph_section_attribute}"
         "pub static VIRTUAL_VERTEX_BITMAP: [u8; VIRTUAL_BITMAP_BYTES] = [\n"
         f"{bitmap_values}\n"
         "];\n"
         "\n"
         "#[used]\n"
+        f"{graph_section_attribute}"
         "pub static WEIGHTED_EDGES: [WeightedEdge; EDGE_COUNT] = [\n"
         f"{edges}\n"
         "];\n"
         "\n"
         "#[used]\n"
+        f"{graph_section_attribute}"
         "pub static CSR_ROW_OFFSETS: [u16; VERTEX_COUNT + 1] = [\n"
         f"{offsets}\n"
         "];\n"
         "\n"
         "#[used]\n"
+        f"{graph_section_attribute}"
         "pub static CSR_EDGE_INDICES: [u16; ARC_COUNT] = [\n"
         f"{adjacency}\n"
         "];\n"
@@ -237,8 +253,7 @@ def write_rust_module(
         "const _: () = assert!(ARC_COUNT == EDGE_COUNT * 2);\n"
         "const _: () = assert!(ARC_COUNT <= u16::MAX as usize);\n"
         "const _: () = assert!(SIMPLE_PATH_DISTANCE_UPPER_BOUND < u16::MAX);\n"
-        "const _: () = assert!(REQUEST_PACKET_BYTES <= PACKET_STORAGE_BYTES);\n"
-        "const _: () = assert!(RESPONSE_PACKET_BYTES <= PACKET_STORAGE_BYTES);\n"
+        f"{packet_assertions}"
         "const _: [(); GRAPH_RODATA_BYTES] = [();\n"
         "    core::mem::size_of::<WeightedEdge>() * EDGE_COUNT\n"
         "        + core::mem::size_of::<u16>() * (VERTEX_COUNT + 1)\n"
@@ -307,6 +322,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-defects", type=int)
     parser.add_argument("--max-correction-edges", type=int)
+    parser.add_argument(
+        "--link-map-only",
+        action="store_true",
+        help="emit full-capacity graph data for an offline non-deployable R5 memory link experiment",
+    )
     args = parser.parse_args()
 
     graph = json.loads(args.graph.read_text())
@@ -455,7 +475,9 @@ def main() -> None:
         max_defects == len(nonvirtual_vertices) and max_correction_edges == edge_count
     )
 
-    request = packet_shape(REQUEST_PREFIX_BYTES + 2 * max_defects)
+    request = packet_shape(
+        REQUEST_PREFIX_BYTES + 2 * max_defects, link_map_only=args.link_map_only
+    )
     request.update(
         {
             "schema": "microblossom_decode_request",
@@ -464,7 +486,9 @@ def main() -> None:
             "admissibleItems": len(nonvirtual_vertices),
         }
     )
-    response = packet_shape(RESULT_PREFIX_BYTES + 2 * max_correction_edges)
+    response = packet_shape(
+        RESULT_PREFIX_BYTES + 2 * max_correction_edges, link_map_only=args.link_map_only
+    )
     response.update(
         {
             "schema": "microblossom_decode_result",
@@ -474,7 +498,13 @@ def main() -> None:
         }
     )
     contract = {
+        **(
+            {"buildQualification": "map-only-nondeployable"}
+            if args.link_map_only
+            else {}
+        ),
         "schemaVersion": 1,
+        "runtimePacketCompatible": not args.link_map_only,
         "serviceAbi": "microblossom-coprocessor/v1",
         "fixture": fixture,
         "graph": {

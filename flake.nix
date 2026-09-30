@@ -1308,6 +1308,7 @@
               maxCorrectionEdges ? null,
               rustService ? false,
               rustArchiveSha256 ? null,
+              linkMapOnly ? false,
             }:
             let
               spec = graphSpecById specId;
@@ -1334,6 +1335,7 @@
                 responsePacketBytes
                 rustService
                 rustArchiveSha256
+                linkMapOnly
                 ;
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
@@ -1364,6 +1366,16 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rustArchiveSha256 = "aa5ba01382d3fa5bd5d38385511ce63bec7f2a2e3e11c4ab571a54e6a4c0034f";
+              })
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d15-map-probe";
+                specId = "circuit-level-d15";
+                outputPrefix = "microblossom-circuit-level-d15-map-probe";
+                runnerBinary = "microblossom_circuit_d15_map_probe";
+                maxDefects = 1680;
+                maxCorrectionEdges = 8835;
+                rustService = true;
+                linkMapOnly = true;
               })
             ]
           );
@@ -1719,10 +1731,12 @@
             let
               fixture = graphMatrix.${definition.spec.id}.fixture;
               fixtureRoot = "${fixture}/share/microblossom/fixtures/${definition.spec.id}-v1";
-              capacityArguments = lib.optionals definition.legacyCompatible [
-                "--max-defects ${toString definition.effectiveMaxDefects}"
-                "--max-correction-edges ${toString definition.effectiveMaxCorrectionEdges}"
-              ];
+              capacityArguments =
+                lib.optionals definition.legacyCompatible [
+                  "--max-defects ${toString definition.effectiveMaxDefects}"
+                  "--max-correction-edges ${toString definition.effectiveMaxCorrectionEdges}"
+                ]
+                ++ lib.optional definition.linkMapOnly "--link-map-only";
             in
             pkgs.runCommand "${definition.outputPrefix}-r5-service-contract"
               {
@@ -1765,6 +1779,9 @@
                 test "$(jq -er '.protocol.response.packetBytes' "$contract")" = ${toString definition.responsePacketBytes}
                 test "$(jq -er '.protocol.request.beats' "$contract")" = ${toString definition.requestBeats}
                 test "$(jq -er '.protocol.response.beats' "$contract")" = ${toString definition.responseBeats}
+                ${lib.optionalString definition.linkMapOnly ''
+                  test "$(jq -er '.buildQualification' "$contract")" = map-only-nondeployable
+                ''}
                 python3 - ${fixtureRoot}/graph.json "$contract" "$header" "$rust_module" <<'PY'
                 import json
                 import re
@@ -1774,6 +1791,15 @@
                 contract = json.load(open(sys.argv[2], encoding="utf-8"))
                 header = open(sys.argv[3], encoding="utf-8").read()
                 rust_module = open(sys.argv[4], encoding="utf-8").read()
+                if contract.get("buildQualification") == "map-only-nondeployable":
+                    assert contract["runtimePacketCompatible"] is False
+                    assert contract["protocol"]["storageBytes"] == 4096
+                    assert contract["protocol"]["request"]["maxItems"] == 1680
+                    assert contract["protocol"]["response"]["maxItems"] == 8835
+                    assert '#[link_section = ".microblossom_graph_rodata"]' in rust_module
+                    assert "assert!(RESPONSE_PACKET_BYTES <= PACKET_STORAGE_BYTES)" not in rust_module
+                else:
+                    assert contract.get("runtimePacketCompatible", True) is True
                 bitmap = bytearray((graph["vertex_num"] + 7) // 8)
                 for vertex in graph["virtual_vertices"]:
                     bitmap[vertex // 8] |= 1 << (vertex % 8)
@@ -1893,9 +1919,13 @@
                         responsePacketBytes
                         requestBeats
                         responseBeats
+                        linkMapOnly
                         ;
                     })
                     (builtins.toJSON r5PlatformContract)
+                  ]
+                  ++ lib.optionals definition.linkMapOnly [
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service/linker.d15-map-only.ld)
                   ]
                   ++ lib.optionals (rustService != null) [
                     "microblossom-r5-rust-service-staticlib"
@@ -2057,6 +2087,89 @@
                 ;
             };
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
+          d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
+          d15R5LinkMapExperiment =
+            pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
+              {
+                nativeBuildInputs = [
+                  coyoteTools.armr5
+                  pkgs.gnumake
+                ];
+                COYOTE_NIX_XILINX_VERSION = r5PlatformContract.xilinxVersion;
+              }
+              ''
+                set -euo pipefail
+                mkdir -p "$TMPDIR/service" "$out/analysis"
+                cp -R ${d15MapProbe.source}/. "$TMPDIR/service/"
+                chmod -R u+w "$TMPDIR/service"
+                cp ${./src/cpu/r5-service/linker.d15-map-only.ld} \
+                  "$TMPDIR/service/linker.d15-map-only.ld"
+                cd "$TMPDIR/service"
+                set +e
+                make all CC=armr5-none-eabi-gcc \
+                  COYOTE_ROOT=./coyote \
+                  RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a \
+                  LINKER_SCRIPT=linker.d15-map-only.ld \
+                  EXTRA_CFLAGS="${d15MapProbe.identityFlags} -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1 -DMICROBLOSSOM_R5_LINK_MAP_ONLY=1" \
+                  EXTRA_LDFLAGS=-Wl,--noinhibit-exec \
+                  > "$out/analysis/link.log" 2>&1
+                link_status=$?
+                set -e
+                if [ ! -s build/r5.map ]; then
+                  echo "map-only linker produced no map (make exit $link_status)" >&2
+                  exit 1
+                fi
+                cp build/r5.map "$out/analysis/r5.map"
+                if [ -s build/r5.elf ]; then
+                  cp build/r5.elf "$out/analysis/r5.elf.map-only-not-deployable"
+                  armr5-none-eabi-size -A build/r5.elf > "$out/analysis/size.txt"
+                  armr5-none-eabi-nm -n build/r5.elf > "$out/analysis/symbols.txt"
+                fi
+                if grep -Eiq "overflowed by|will not fit in region|outside region|not within region" "$out/analysis/link.log"; then
+                  outcome=expected-linker-memory-overflow-map-only-invalid-elf
+                elif [ "$link_status" -ne 0 ]; then
+                  echo "link failed for a reason other than a memory-region overflow" >&2
+                  exit "$link_status"
+                else
+                  outcome=link-produced-map-review-sections-and-stack-before-any-use
+                fi
+                printf '%s\n' "$outcome" > "$out/analysis/outcome.txt"
+                cp ${d15MapProbe.contractRoot}/graph-service-contract.json \
+                  "$out/analysis/graph-service-contract.json"
+                cat > "$out/analysis/qualification.txt" <<'EOF'
+                OFFLINE LINK-MAP EXPERIMENT ONLY; NOT DEPLOYABLE OR PACKET-COMPATIBLE.
+                Uses full circuit-level-d15 graph, 1680 defect slots and 8835 correction-edge slots.
+                The result uses a 4096-byte provider buffer while the vector response is 17762 bytes.
+                Packet static guards are bypassed only for this compile/link experiment; never execute.
+                Graph read-only tables are placed in BTCM to expose the full BTCM/workspace budget.
+                EOF
+                atcm_end_hex=$(awk '$3 == "__atcm_end" { print $1 }' "$out/analysis/symbols.txt")
+                graph_ro_bytes=$(awk '$1 == ".graph_rodata" { print $2 }' "$out/analysis/size.txt")
+                bss_bytes=$(awk '$1 == ".bss" { print $2 }' "$out/analysis/size.txt")
+                graph_start_hex=$(awk '$3 == "__graph_rodata_start" { print $1 }' "$out/analysis/symbols.txt")
+                graph_end_hex=$(awk '$3 == "__graph_rodata_end" { print $1 }' "$out/analysis/symbols.txt")
+                bss_start_hex=$(awk '$3 == "__bss_start" { print $1 }' "$out/analysis/symbols.txt")
+                bss_end_hex=$(awk '$3 == "__bss_end" { print $1 }' "$out/analysis/symbols.txt")
+                btcm_overflow=$(grep -Eo "overflowed by [0-9]+ bytes" "$out/analysis/link.log" \
+                  | tail -n1 | awk '{print $3}')
+                atcm_used=$((16#$atcm_end_hex))
+                graph_start=$((16#$graph_start_hex))
+                graph_end=$((16#$graph_end_hex))
+                bss_start=$((16#$bss_start_hex))
+                bss_end=$((16#$bss_end_hex))
+                total_btcm=$((64 + graph_ro_bytes + bss_bytes))
+                cat > "$out/analysis/section-budget.txt" <<EOF
+                ATCM end 0x$atcm_end_hex: $atcm_used B of 65536 B used; $((65536 - atcm_used)) B free.
+                BTCM usable below reserved stack floor: 0x20000..0x2c800 = 51200 B.
+                .fixture_status: 64 B at 0x20000.
+                .graph_rodata: $graph_ro_bytes B at 0x$graph_start_hex..0x$graph_end_hex; crosses stack floor by $((graph_end - 0x2c800)) B and BTCM region end 0x30000 by $((graph_end - 0x30000)) B.
+                .bss: $bss_bytes B; __bss_start=0x$bss_start_hex, __bss_end=0x$bss_end_hex ($((bss_end - 0x2c800)) B past stack floor).
+                Total BTCM sections status+graph_rodata+bss = $total_btcm B, exceeding stack-floor budget 51200 B by $((total_btcm - 51200)) B.
+                Linker reported BTCM overflow by $btcm_overflow B against full 64 KiB region and .graph_rodata outside BTCM. --noinhibit-exec preserves an invalid ELF/map solely for section inspection; never run/deploy it.
+                EOF
+                (cd "$out" && find analysis -type f ! -name SHA256SUMS -print0 \
+                  | sort -z | xargs -0 sha256sum > analysis/SHA256SUMS)
+              '';
           legacyR5FirmwareEntry = r5FirmwareEntries."legacy-d3";
           r5ServiceRuntimeIdentity = legacyR5FirmwareEntry.runtimeIdentity;
           r5ServiceSource = legacyR5FirmwareEntry.source;
@@ -2802,6 +2915,7 @@
           microblossom-d3-r5-service-contract = legacyR5FirmwareEntry.graphContract;
           microblossom-d3-r5-service-source = r5ServiceSource;
           microblossom-d3-r5-service-firmware = r5ServiceFirmware;
+          microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
           microblossom-d3-v80-r5-app-synth = d3QshellCoprocessorApp.coyoteTwoStage.stages.synth;
