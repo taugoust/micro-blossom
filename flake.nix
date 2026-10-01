@@ -1337,7 +1337,7 @@
                   -tclargs "$src" "$TMPDIR/run" ${part} "$graph_id_le"
                 cp ${oocTop} "$TMPDIR/run/ooc-top.sv"
                 cp "$hw_source/core-manifest.json" "$TMPDIR/run/"
-                cp "$src/microblossom_qshell_timing.xdc" "$TMPDIR/run/"
+                cp "$src/microblossom_qshell_timing.xdc" "$src/init_ip.tcl" "$TMPDIR/run/"
                 sha256sum \
                   "$src/hdl/MicroBlossomBus.v" \
                   "$src/hdl/microblossom_qshell_frontend.sv" \
@@ -1346,6 +1346,7 @@
                   "$src/hdl/microblossom_qshell_envelope.sv" \
                   "$src/hdl/microblossom_qshell_application.sv" \
                   "$src/microblossom_qshell_timing.xdc" \
+                  "$src/init_ip.tcl" \
                   ${oocTop} ${tclTemplate} > "$TMPDIR/run/source-hashes.sha256"
                 jq -n \
                   --arg graphSha256 "$graph_id" \
@@ -4585,6 +4586,31 @@
                 test "$(jq -r '[.nodes[] | .locked.type? // empty] | any(. == "path")' "$lock")" = false
                 touch "$out"
               '';
+
+          microblossom-v80-clock-config =
+            pkgs.runCommand "microblossom-v80-clock-config" {
+              nativeBuildInputs = [
+                pkgs.coreutils
+                coyoteTools.vivado
+                doctor.xilinxShell
+              ];
+              COYOTE_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
+              COYOTE_NIX_XILINX_VERSION = "2025.1";
+              COYOTE_NIX_XILINX_SHARE_ROOT = toString xilinxShareRoot;
+              __impureHostDeps = [ (toString xilinxShareRoot) ];
+            } ''
+              set -euo pipefail
+              export HOME="$TMPDIR/home"
+              mkdir -p "$HOME" "$TMPDIR/run" "$out"
+              vivado -mode batch -source ${./nix/ooc/check_microblossom_v80_clock_config.tcl} \
+                -notrace -tclargs \
+                ${qshellAppHwSource}/src/microblossom \
+                ${./nix/ooc/microblossom_v80_clock_config_top.sv} \
+                "$TMPDIR/run" 2>&1 | tee "$TMPDIR/run/vivado.log"
+              grep -Fx 'MICROBLOSSOM_V80_CLOCK_CONFIG_PASS' \
+                "$TMPDIR/run/configuration.txt" >/dev/null
+              cp -R "$TMPDIR/run/." "$out/"
+            '';
 
           toolchain-contract = pkgs.runCommand "microblossom-toolchain-contract" { } ''
             grep -Fx 'channel = "nightly-2023-11-16"' \

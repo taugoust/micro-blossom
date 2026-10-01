@@ -9,6 +9,10 @@ if {![regexp {^[0-9a-fA-F]{64}$} $graph_id]} {
   error "graph id must be exactly 64 hexadecimal digits"
 }
 set_param general.maxThreads 1
+create_project -in_memory -part $part
+# Reuse the actual app project initializer so V80 primitive configuration and
+# CDC/reset constraints follow the application build rather than a copy here.
+source "$src/init_ip.tcl"
 
 set hdl "$src/hdl"
 set original_pwd [pwd]
@@ -28,13 +32,12 @@ synth_design -top microblossom_d15_capacity_ooc_top \
   -part $part -flatten_hierarchy none \
   -generic "GRAPH_ID=256'h$graph_id"
 
-# Apply the application's actual CDC/reset constraints to the matching
-# application hierarchy. This is a synthesis-capacity experiment only: no
-# placement, routing, shell validation, bitstream, or timing acceptance occurs.
-read_xdc "$src/microblossom_qshell_timing.xdc"
+# The app initializer adds the actual CDC/reset XDC. This is a synthesis-
+# capacity experiment only: no placement, routing, shell validation, bitstream,
+# or timing acceptance occurs.
 report_utilization -file "$out/utilization.rpt"
 report_utilization -hierarchical -file "$out/utilization-hierarchical.rpt"
 report_exceptions -file "$out/exceptions.rpt"
 write_checkpoint -force "$out/application-ooc-synth.dcp"
-close_design
+close_project
 exit 0
