@@ -1028,6 +1028,33 @@
               cp "$core/core-manifest.json" "$out/"
             '';
 
+          mkGraphHostDrivenHwSource =
+            spec: core:
+            pkgs.runCommand "microblossom-${spec.id}-coyote-hw-source-v1" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              mkdir -p "$out/src/microblossom/hdl"
+              cp ${./src/qshell/app/CMakeLists.txt} "$out/CMakeLists.txt"
+              sed -i 's/set(EN_MEM 0)/set(EN_MEM 1)/; s/if(NOT FDEV_NAME STREQUAL "u280" AND NOT FDEV_NAME STREQUAL "v80")/if(NOT FDEV_NAME STREQUAL "v80")/; s/MicroBlossom QShell application supports only u280 or v80/MicroBlossom host-driven source supports only v80/' "$out/CMakeLists.txt"
+              mkdir -p "$out/src/microblossom/hdl"
+              cp ${./src/qshell/app/src/microblossom/init_ip.tcl} "$out/src/microblossom/init_ip.tcl"
+              cp ${./src/qshell/app/src/microblossom/microblossom_qshell_timing.xdc} "$out/src/microblossom/microblossom_qshell_timing.xdc"
+              cp ${./src/qshell/app/src/microblossom/vfpga_top.svh} "$out/src/microblossom/vfpga_top.svh"
+              chmod -R u+w "$out/src/microblossom"
+              ${pkgs.python3}/bin/python ${./src/qshell/render_host_wrapper.py} \
+                "$out/src/microblossom/vfpga_top.svh" \
+                ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json \
+                ${spec.graphSha256} "$out/src/microblossom/vfpga_top.svh"
+              cp ${core}/share/microblossom/qshell-core/${spec.id}-v1/MicroBlossomBus.v "$out/src/microblossom/hdl/"
+              cp ${./src/qshell/rtl/microblossom_qshell_frontend.sv} "$out/src/microblossom/hdl/microblossom_qshell_frontend.sv"
+              cp ${./src/qshell/rtl/microblossom_qshell_core.sv} "$out/src/microblossom/hdl/microblossom_qshell_core.sv"
+              cp ${./src/qshell/rtl/microblossom_qshell_clock_div2.sv} "$out/src/microblossom/hdl/microblossom_qshell_clock_div2.sv"
+              cp ${./src/qshell/rtl/microblossom_qshell_envelope.sv} "$out/src/microblossom/hdl/microblossom_qshell_envelope.sv"
+              cp ${./src/qshell/rtl/microblossom_qshell_application.sv} "$out/src/microblossom/hdl/microblossom_qshell_application.sv"
+              cp ${./src/qshell/rtl/microblossom_schema.svh} "$out/src/microblossom/hdl/microblossom_schema.svh"
+              cp ${qshellAbiSource}/src/abi/hdl/qshell_abi_generated.svh "$out/src/microblossom/hdl/qshell_abi_generated.svh"
+              jq '{schemaVersion, fixtureId, graphFamily, codeDistance, physicalErrorRate, maxHalfWeight, measurementRounds, graphSha256, acceleratorRtlSha256, acceleratorTiming, acceleratorClockDivideBy}' \
+                ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json > "$out/core-manifest.json"
+            '';
+
           mkGraphEntry =
             spec:
             let
@@ -1035,6 +1062,7 @@
               rtl = mkGraphRtl spec fixture;
               core = mkGraphQshellCore spec rtl;
               hwSource = mkGraphQshellAppHwSource spec core;
+              hostDrivenHwSource = mkGraphHostDrivenHwSource spec core;
               mkApp =
                 board:
                 qshellLib.mkQshellAppPackage (
@@ -1068,6 +1096,7 @@
                 rtl
                 core
                 hwSource
+                hostDrivenHwSource
                 ;
               apps = {
                 u280 = mkApp "u280";
@@ -1259,6 +1288,7 @@
               "${prefix}-rtl" = entry.rtl;
               "${prefix}-qshell-core" = entry.core;
               "${prefix}-qshell-app-hw-source" = entry.hwSource;
+              "${prefix}-coyote-hw-source" = entry.hostDrivenHwSource;
               "${prefix}-qshell-u280-app" = entry.apps.u280;
               "${prefix}-qshell-u280-app-synth" = entry.apps.u280.coyoteTwoStage.stages.synth;
               "${prefix}-qshell-v80-app" = entry.apps.v80;
@@ -1913,6 +1943,8 @@
             d3QshellCoprocessorApp.coyoteTwoStage.stages.synth;
           microblossom-circuit-level-d9-qshell-v80-coprocessor-app-hw-source =
             circuitD9QshellCoprocessorAppHwSource;
+          microblossom-circuit-level-d13-coyote-hw-source =
+            graphMatrix."circuit-level-d13".hostDrivenHwSource;
           microblossom-circuit-level-d9-qshell-v80-coprocessor-app-nonstrict = circuitD9QshellCoprocessorApp;
           microblossom-circuit-level-d9-qshell-v80-coprocessor-app-nonstrict-routed =
             circuitD9QshellCoprocessorApp.coyoteTwoStage.stages.routed;
