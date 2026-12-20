@@ -1,0 +1,112 @@
+//! Serve a simulated MicroBlossom accelerator as a 32-bit MMIO window over a
+//! Unix stream socket.
+//!
+//! The accelerator RTL is generated from the decoding graph and simulated by
+//! the Scala/Verilator `MicroBlossomHost`. Each 32-bit request received on the
+//! socket becomes exactly one 32-bit bus transaction on the simulated
+//! accelerator, so the simulator must use a 32-bit data bus (`USE_32_BUS=1`).
+//!
+//! Wire format (little-endian): request = `opcode: u32, offset: u32,
+//! value: u32`; read requests (`0x32524d4d`) are answered with `value: u32`,
+//! write requests (`0x32574d4d`) are posted.
+
+use micro_blossom::resources::MicroBlossomSingle;
+use micro_blossom::simulation_tcp_client::{SimulationConfig, SimulationTcpClient};
+use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
+use std::os::unix::net::UnixListener;
+use std::process::ExitCode;
+
+const OP_READ32: u32 = 0x3252_4d4d;
+const OP_WRITE32: u32 = 0x3257_4d4d;
+const REG_TRANSACTION_COUNTER: u32 = 40;
+const REG_ERROR_COUNTER: u32 = 48;
+
+fn read32(client: &SimulationTcpClient, offset: u32) -> std::io::Result<u32> {
+    let line = client.read_line(format!("read(4, {offset})"))?;
+    line.trim()
+        .parse::<u32>()
+        .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, format!("bad read response {line:?}: {error}")))
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() != 2 {
+        return Err("usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH".to_string());
+    }
+    let graph_json = std::fs::read_to_string(&args[0]).map_err(|error| format!("cannot read {}: {error}", args[0]))?;
+    let graph: MicroBlossomSingle =
+        serde_json::from_str(&graph_json).map_err(|error| format!("cannot parse {}: {error}", args[0]))?;
+    let socket_path = &args[1];
+
+    let sim_config = SimulationConfig::default();
+    if sim_config.use_64_bus {
+        return Err("the 32-bit MMIO bridge requires a 32-bit accelerator bus; set USE_32_BUS=1".to_string());
+    }
+    let name = format!("a72_mmio_bridge_{}", std::process::id());
+    let client = SimulationTcpClient::new("MicroBlossomHost", graph, name, sim_config)
+        .map_err(|error| format!("cannot start the accelerator simulation: {error}"))?;
+    eprintln!(
+        "[bridge] simulation ready after {:.1}s",
+        client.compile_wall_time.as_secs_f64()
+    );
+
+    let _ = std::fs::remove_file(socket_path);
+    let listener = UnixListener::bind(socket_path).map_err(|error| format!("cannot bind {socket_path}: {error}"))?;
+    println!("A72_BRIDGE ready socket={socket_path}");
+    let (stream, _) = listener.accept().map_err(|error| format!("accept failed: {error}"))?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|error| error.to_string())?);
+    let mut writer = BufWriter::new(stream);
+
+    let (mut reads, mut writes) = (0u64, 0u64);
+    let mut request = [0u8; 12];
+    loop {
+        match reader.read_exact(&mut request) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
+            Err(error) => return Err(format!("socket read failed: {error}")),
+        }
+        let word = |index: usize| u32::from_le_bytes(request[4 * index..4 * index + 4].try_into().unwrap());
+        let (opcode, offset, value) = (word(0), word(1), word(2));
+        if offset % 4 != 0 {
+            return Err(format!("unaligned access at offset {offset:#x}"));
+        }
+        match opcode {
+            OP_READ32 => {
+                let data = read32(&client, offset).map_err(|error| format!("simulated read failed: {error}"))?;
+                reads += 1;
+                writer
+                    .write_all(&data.to_le_bytes())
+                    .and_then(|_| writer.flush())
+                    .map_err(|error| format!("socket write failed: {error}"))?;
+            }
+            OP_WRITE32 => {
+                client
+                    .write_line(format!("write(4, {offset}, {value})"))
+                    .map_err(|error| format!("simulated write failed: {error}"))?;
+                writes += 1;
+            }
+            other => return Err(format!("unknown opcode {other:#x}")),
+        }
+    }
+    drop(writer);
+    let _ = std::fs::remove_file(socket_path);
+
+    let transactions = read32(&client, REG_TRANSACTION_COUNTER).map_err(|error| error.to_string())?;
+    let errors = read32(&client, REG_ERROR_COUNTER).map_err(|error| error.to_string())?;
+    println!("A72_BRIDGE reads={reads} writes={writes} accelerator_transactions={transactions} accelerator_errors={errors}");
+    drop(client);
+    if errors != 0 {
+        return Err(format!("accelerator error counter is {errors}"));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("microblossom_a72_mmio_bridge: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}

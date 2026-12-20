@@ -79,11 +79,14 @@
           settings.formatter.rustfmt.includes = nixpkgs.lib.mkForce [
             "src/cpu/blossom/src/bin/generate_nix_d3_fixture.rs"
             "src/cpu/blossom/src/bin/generate_nix_fixture.rs"
+            "src/cpu/blossom/src/bin/microblossom_a72_mmio_bridge.rs"
+            "src/cpu/blossom/src/bin/microblossom_a72_reference.rs"
             "src/cpu/blossom/src/bin/microblossom_d3_qshell_coyote.rs"
             "src/cpu/blossom/src/dual_module_qshell.rs"
             "src/cpu/blossom/src/util.rs"
             "src/cpu/blossom/tests/nix_d3_golden.rs"
             "src/cpu/blossom/tests/nix_d3_qshell_golden.rs"
+            "src/cpu/a72/src/*.rs"
             "src/cpu/embedded/build.rs"
             "src/qshell/**/*.rs"
           ];
@@ -381,6 +384,111 @@
               };
             }
           );
+
+          # Linux userspace primal decoder for the Versal Cortex-A72. The
+          # pinned nightly is combined with the AArch64 standard library and
+          # linked statically against glibc with the nixpkgs cross compiler.
+          a72Target = "aarch64-unknown-linux-gnu";
+          a72CrossPkgs = pkgs.pkgsCross.aarch64-multiplatform;
+          a72Nightly = {
+            channel = "nightly";
+            date = "2023-11-16";
+            sha256 = rustManifestSha256;
+          };
+          a72RustToolchain =
+            let
+              fenixPkgs = fenix.packages.${system};
+              host = fenixPkgs.toolchainOf a72Nightly;
+            in
+            fenixPkgs.combine [
+              host.cargo
+              host.rustc
+              host.rust-std
+              (fenixPkgs.targets.${a72Target}.toolchainOf a72Nightly).rust-std
+            ];
+          a72CraneLib = (crane.mkLib pkgs).overrideToolchain a72RustToolchain;
+          a72Source = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./src/cpu/a72
+              ./src/cpu/blossom-nostd
+              ./src/cpu/embedded
+            ];
+          };
+          microblossomA72 = a72CraneLib.buildPackage {
+            pname = "microblossom-a72";
+            version = "0.1.0";
+            src = a72Source;
+            cargoLock = ./src/cpu/a72/Cargo.lock;
+            postUnpack = ''
+              sourceRoot="$sourceRoot/src/cpu/a72"
+            '';
+            strictDeps = true;
+            # path dependencies carry build scripts; build in one derivation
+            cargoArtifacts = null;
+            doCheck = false;
+            depsBuildBuild = [ pkgs.stdenv.cc ];
+            nativeBuildInputs = [ a72CrossPkgs.stdenv.cc ];
+            CARGO_BUILD_TARGET = a72Target;
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${a72CrossPkgs.stdenv.cc.targetPrefix}cc";
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static -L native=${a72CrossPkgs.glibc.static}/lib";
+            HOST_CC = "cc";
+            MICROBLOSSOM_SKIP_CBINDGEN = "1";
+            # `contract` runs the embedded accelerator test main for the
+            # canonical d3 graph (edge 1-2 with weight 2).
+            EMBEDDED_BLOSSOM_MAIN = "test_micro_blossom";
+            EDGE_0_LEFT = "1";
+            EDGE_0_VIRTUAL = "2";
+            EDGE_0_WEIGHT = "2";
+            meta = {
+              description = "MicroBlossom primal decoder for Linux on the Versal Cortex-A72 (32-bit MMIO)";
+              license = lib.licenses.mit;
+              platforms = systems;
+              mainProgram = "microblossom-a72";
+            };
+          };
+
+          microblossomA72SimTools = craneLib.buildPackage (
+            hostCommonArgs
+            // {
+              pname = "microblossom-a72-sim-tools";
+              cargoArtifacts = hostCargoArtifacts;
+              cargoExtraArgs = "--locked --bin microblossom_a72_mmio_bridge --bin microblossom_a72_reference";
+              doCheck = false;
+              meta = {
+                description = "32-bit MMIO simulation bridge and MWPM reference checker for the A72 decoder";
+                license = lib.licenses.mit;
+                platforms = systems;
+              };
+            }
+          );
+
+          microblossomA72SimE2e = pkgs.writeShellApplication {
+            name = "microblossom-a72-sim-e2e";
+            runtimeInputs = [
+              microblossomA72SimTools
+              pkgs.coreutils
+              pkgs.file
+              pkgs.gnugrep
+              pkgs.gnumake
+              pkgs.gnused
+              pkgs.jdk11
+              pkgs.qemu-user
+              pkgs.stdenv.cc
+              verilator_5_014
+            ];
+            text = ''
+              export JAVA=${pkgs.jdk11}/bin/java
+              export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
+              export MICROBLOSSOM_A72_BIN="''${MICROBLOSSOM_A72_BIN:-${microblossomA72}/bin/microblossom-a72}"
+              export MICROBLOSSOM_A72_RUNNER="''${MICROBLOSSOM_A72_RUNNER-qemu-aarch64}"
+              export MICROBLOSSOM_A72_CONTRACT_GRAPH=${d3Fixture}/share/microblossom/fixtures/code-capacity-repetition-d3-v1/graph.json
+              export MICROBLOSSOM_A72_DECODE_GRAPH=${
+                graphMatrix."code-capacity-planar-d5".fixture
+              }/share/microblossom/fixtures/code-capacity-planar-d5-v1/graph.json
+            ''
+            + builtins.readFile ./nix/a72-sim-e2e.sh;
+          };
 
           d3GoldenDecode = craneLib.mkCargoDerivation (
             hostCommonArgs
@@ -1909,6 +2017,9 @@
           microblossom-d3-qshell-v80-xdb-run = qshellXdbRunners.v80;
           microblossom-d3-sim-runner = microblossomD3SimRunner;
           microblossom-d3-golden-decode = d3GoldenDecode;
+          microblossom-a72 = microblossomA72;
+          microblossom-a72-sim-tools = microblossomA72SimTools;
+          microblossom-a72-sim-e2e = microblossomA72SimE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -3223,6 +3334,25 @@
                 grep -F '9. Test Context Switching' "$out/smoke.log" >/dev/null
                 verilator --version > "$out/verilator-version.txt"
                 cp "$fixture/manifest.json" "$out/fixture-manifest.json"
+              '';
+
+          # The AArch64 decoder under qemu-user, reaching the RTL accelerator
+          # simulation through 32-bit MMIO, must agree with serial MWPM.
+          a72-sim-e2e =
+            pkgs.runCommand "microblossom-a72-sim-e2e"
+              {
+                nativeBuildInputs = [
+                  self.packages.${system}.microblossom-a72-sim-e2e
+                  pkgs.coreutils
+                  pkgs.gnugrep
+                ];
+              }
+              ''
+                set -o pipefail
+                mkdir -p "$out"
+                microblossom-a72-sim-e2e --workdir "$TMPDIR/a72" --cases 200 2>&1 | tee "$out/e2e.log"
+                grep -E '^A72_COMPARE cases=200 checked=200 mismatches=0$' "$out/e2e.log" >/dev/null
+                cp "$TMPDIR"/a72/*.log "$out/"
               '';
 
           rtl-contract =

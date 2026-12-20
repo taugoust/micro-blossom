@@ -1,0 +1,207 @@
+//! MicroBlossom primal decoder for Linux userspace on a Versal Cortex-A72.
+//!
+//! The process maps the accelerator register window (by default through
+//! `/dev/mem`) and runs the embedded MicroBlossom primal module against it
+//! using only 32-bit MMIO accesses. For simulation, the window can instead be
+//! forwarded over a socket to a host-side bridge.
+
+mod binding;
+mod decode;
+mod mmio;
+
+use mmio::{CountingWindow, DevMemWindow, Mmio32, SocketWindow, DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+usage: microblossom-a72 [OPTIONS] COMMAND
+
+Drive a MicroBlossom accelerator from Linux userspace with 32-bit MMIO.
+
+commands:
+  info                 print the accelerator hardware information
+  contract             run the compiled-in embedded test main against the accelerator
+  decode DEFECTS       decode every syndrome of an embedded-format defects file
+                       (u32 little-endian vertex indices, each syndrome terminated by 0xffffffff)
+
+options (environment variable in brackets):
+  --mmio-dev PATH      device node mapped for MMIO [MICROBLOSSOM_MMIO_DEV] (default /dev/mem)
+  --mmio-base ADDR     physical base of the register window [MICROBLOSSOM_MMIO_BASE] (default 0x400120000)
+  --mmio-size BYTES    size of the register window [MICROBLOSSOM_MMIO_SIZE] (default 0x40000)
+  --mmio-socket EP     forward MMIO to a bridge at unix:PATH or tcp:HOST:PORT instead of mapping
+                       a device [MICROBLOSSOM_MMIO_SOCKET]
+  --timer-hz HZ        accelerator timer frequency used for time conversion [MICROBLOSSOM_TIMER_HZ]
+                       (default 200e6)
+  --context ID         accelerator context used by `decode` (default 0)
+  --max-cases N        stop `decode` after N syndromes (default 0 = all)
+";
+
+struct Options {
+    mmio_dev: String,
+    mmio_base: u64,
+    mmio_size: usize,
+    mmio_socket: Option<String>,
+    timer_hz: f64,
+    context_id: u16,
+    max_cases: usize,
+    command: Vec<String>,
+}
+
+fn parse_integer(text: &str) -> Result<u64, String> {
+    let cleaned = text.replace('_', "");
+    let result = if let Some(hex) = cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16)
+    } else {
+        cleaned.parse::<u64>()
+    };
+    result.map_err(|error| format!("invalid integer {text:?}: {error}"))
+}
+
+fn parse_options() -> Result<Options, String> {
+    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let mut options = Options {
+        mmio_dev: env("MICROBLOSSOM_MMIO_DEV").unwrap_or_else(|| "/dev/mem".to_string()),
+        mmio_base: env("MICROBLOSSOM_MMIO_BASE")
+            .map(|value| parse_integer(&value))
+            .transpose()?
+            .unwrap_or(DEFAULT_MMIO_BASE),
+        mmio_size: env("MICROBLOSSOM_MMIO_SIZE")
+            .map(|value| parse_integer(&value))
+            .transpose()?
+            .map(|value| value as usize)
+            .unwrap_or(DEFAULT_MMIO_SIZE),
+        mmio_socket: env("MICROBLOSSOM_MMIO_SOCKET"),
+        timer_hz: env("MICROBLOSSOM_TIMER_HZ")
+            .map(|value| {
+                value
+                    .parse::<f64>()
+                    .map_err(|error| format!("invalid timer frequency: {error}"))
+            })
+            .transpose()?
+            .unwrap_or(200e6),
+        context_id: 0,
+        max_cases: 0,
+        command: vec![],
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} requires a value"));
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--mmio-dev" => options.mmio_dev = value("--mmio-dev")?,
+            "--mmio-base" => options.mmio_base = parse_integer(&value("--mmio-base")?)?,
+            "--mmio-size" => options.mmio_size = parse_integer(&value("--mmio-size")?)? as usize,
+            "--mmio-socket" => options.mmio_socket = Some(value("--mmio-socket")?),
+            "--timer-hz" => {
+                options.timer_hz = value("--timer-hz")?
+                    .parse()
+                    .map_err(|error| format!("invalid timer frequency: {error}"))?
+            }
+            "--context" => {
+                options.context_id =
+                    u16::try_from(parse_integer(&value("--context")?)?).map_err(|_| "context id out of range".to_string())?
+            }
+            "--max-cases" => options.max_cases = parse_integer(&value("--max-cases")?)? as usize,
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            _ => {
+                options.command.push(arg);
+                options.command.extend(args.by_ref());
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn open_window(options: &Options) -> Result<Box<dyn Mmio32>, String> {
+    if let Some(endpoint) = &options.mmio_socket {
+        let window = SocketWindow::connect(endpoint, options.mmio_size)
+            .map_err(|error| format!("cannot connect MMIO socket {endpoint}: {error}"))?;
+        eprintln!(
+            "[mmio] socket {endpoint}, window {:#x} bytes, 32-bit accesses",
+            options.mmio_size
+        );
+        Ok(Box::new(window))
+    } else {
+        let window = DevMemWindow::open(&options.mmio_dev, options.mmio_base, options.mmio_size).map_err(|error| {
+            format!(
+                "cannot map {:#x} bytes at {:#x} from {}: {error}",
+                options.mmio_size, options.mmio_base, options.mmio_dev
+            )
+        })?;
+        eprintln!(
+            "[mmio] {} base {:#x}, window {:#x} bytes, 32-bit accesses",
+            options.mmio_dev, options.mmio_base, options.mmio_size
+        );
+        Ok(Box::new(window))
+    }
+}
+
+fn read_defects(path: &str) -> Result<Vec<u32>, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+    if bytes.len() % 4 != 0 || bytes.is_empty() {
+        return Err(format!("{path} is not a non-empty sequence of u32 words"));
+    }
+    let words: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    if *words.last().unwrap() != u32::MAX {
+        return Err(format!("{path} does not end with a syndrome terminator"));
+    }
+    Ok(words)
+}
+
+fn run() -> Result<(), String> {
+    let options = parse_options()?;
+    let command: Vec<&str> = options.command.iter().map(String::as_str).collect();
+    if command.is_empty() {
+        return Err(format!("missing command\n\n{USAGE}"));
+    }
+    let window = open_window(&options)?;
+    binding::install(CountingWindow::new(window), options.timer_hz);
+    match command.as_slice() {
+        ["info"] => {
+            let info = binding::get_hardware_info();
+            println!("{info:#?}");
+            binding::check_hardware(&info)?;
+        }
+        ["contract"] => {
+            binding::checked_hardware_info()?;
+            println!("[contract] embedded main: {}", embedded_blossom::RUST_MAIN_NAME);
+            embedded_blossom::rust_main_raw();
+            let errors = binding::get_error_counter();
+            let counts = binding::access_counts();
+            println!(
+                "A72_CONTRACT main={} reads={} writes={} accelerator_errors={errors}",
+                embedded_blossom::RUST_MAIN_NAME,
+                counts.reads,
+                counts.writes
+            );
+            // the contract deliberately provokes no bus errors
+            if errors != 0 {
+                return Err(format!("accelerator error counter is {errors}"));
+            }
+        }
+        ["decode", path] => {
+            let defects = read_defects(path)?;
+            let cases = decode::run(&defects, options.context_id, options.max_cases)?;
+            if cases == 0 {
+                return Err("no syndrome decoded".to_string());
+            }
+        }
+        _ => return Err(format!("unknown command {:?}\n\n{USAGE}", options.command)),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("microblossom-a72: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
