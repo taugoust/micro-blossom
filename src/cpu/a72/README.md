@@ -33,3 +33,25 @@ nix build .#checks.x86_64-linux.a72-sim-e2e
 
 `decode` prints one `A72_CASE` line per syndrome. Each line has the matching and
 the count of 32-bit MMIO reads and writes for loading, solving and resetting.
+It also prints the time of each decode in CPU counter ticks (CNTVCT on the
+A72). `--repeat N` decodes the set N times; later passes must reproduce the
+first, and `A72_LATENCY` gives the min, p50, p99 and max over all decodes.
+
+## In a Coyote vFPGA
+
+`src/a72/coyote` is the accelerator as the vFPGA of a Coyote V80 shell with the
+A72. The A72 and the host reach it through the vFPGA's 64 KiB user control
+window: 0x4_0012_0000 on the A72, BAR4+0x120000 on the host. A bridge folds
+the accelerator's 256 KiB register map into that window, so the readout block
+appears at 0x8000:
+
+```sh
+microblossom-a72 --mmio-base 0x400120000 --mmio-size 0x10000 --readout-base 0x8000 \
+  --repeat 500 decode cases.defects
+```
+
+The simulation uses the same accelerator configuration and the same folded
+window, and checks that the simulated RTL is the vFPGA's RTL. The vFPGA built
+with Coyote's A72 example (`legacyPackages.<system>.microblossom-a72-coyote-application`)
+needs a coyote-nix with `v80Apu.mkApplication` and a Coyote with A72 support,
+given with `--override-input`.
