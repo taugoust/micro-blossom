@@ -9,6 +9,11 @@
 //! Wire format (little-endian): request = `opcode: u32, offset: u32,
 //! value: u32`; read requests (`0x32524d4d`) are answered with `value: u32`,
 //! write requests (`0x32574d4d`) are posted.
+//!
+//! `--window coyote-user-64k` serves the accelerator the way the Coyote vFPGA
+//! wrapper (`microblossom_a72_vfpga_bridge.sv`) exposes it in a vFPGA's 64 KiB
+//! user control window: offsets below 0x8000 pass through (registers and the
+//! instruction array) and 0x8000..0xffff alias the readout block at 0x20000.
 
 use micro_blossom::resources::MicroBlossomSingle;
 use micro_blossom::simulation_tcp_client::{SimulationConfig, SimulationTcpClient};
@@ -28,10 +33,31 @@ fn read32(client: &SimulationTcpClient, offset: u32) -> std::io::Result<u32> {
         .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, format!("bad read response {line:?}: {error}")))
 }
 
+/// Window offset to accelerator bus address, as decoded by the vFPGA wrapper.
+fn coyote_user_64k(offset: u32) -> Result<u32, String> {
+    match offset {
+        0..=0x7fff => Ok(offset),
+        0x8000..=0xffff => Ok(0x2_0000 + (offset - 0x8000)),
+        _ => Err(format!("offset {offset:#x} is outside the 64 KiB vFPGA user window")),
+    }
+}
+
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut translate: fn(u32) -> Result<u32, String> = Ok;
+    if let Some(index) = args.iter().position(|arg| arg == "--window") {
+        let window = args.get(index + 1).cloned().ok_or("--window requires a value")?;
+        translate = match window.as_str() {
+            "direct" => Ok,
+            "coyote-user-64k" => coyote_user_64k,
+            other => return Err(format!("unknown window {other:?}; use direct or coyote-user-64k")),
+        };
+        args.drain(index..index + 2);
+    }
     if args.len() != 2 {
-        return Err("usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH".to_string());
+        return Err(
+            "usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH [--window direct|coyote-user-64k]".to_string(),
+        );
     }
     let graph_json = std::fs::read_to_string(&args[0]).map_err(|error| format!("cannot read {}: {error}", args[0]))?;
     let graph: MicroBlossomSingle =
@@ -70,6 +96,7 @@ fn run() -> Result<(), String> {
         if offset % 4 != 0 {
             return Err(format!("unaligned access at offset {offset:#x}"));
         }
+        let offset = translate(offset)?;
         match opcode {
             OP_READ32 => {
                 let data = read32(&client, offset).map_err(|error| format!("simulated read failed: {error}"))?;

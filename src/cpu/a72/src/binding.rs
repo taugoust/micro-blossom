@@ -21,6 +21,9 @@ pub const REG_TRANSACTION_COUNTER: u32 = 40;
 pub const REG_ERROR_COUNTER: u32 = 48;
 pub const INSTRUCTION_BASE: u32 = 0x2000;
 pub const MAX_CONTEXTS: u16 = 1024;
+/// Readout block offset of the accelerator's own register map. A shell whose
+/// control window is smaller than the 256 KiB map can alias the readout block
+/// lower in the window; see [`set_readout_base`].
 pub const READOUT_BASE: u32 = 0x2_0000;
 pub const CONTEXT_STRIDE: u32 = 128;
 
@@ -37,6 +40,16 @@ const FIND_OBSTACLE_INSTRUCTION: u32 = 0x0000_0004;
 thread_local! {
     static WINDOW: RefCell<Option<CountingWindow>> = RefCell::new(None);
     static TIMER_HZ: Cell<f64> = Cell::new(200e6);
+    static READOUT: Cell<u32> = Cell::new(READOUT_BASE);
+}
+
+/// Offset of the per-context readout block in the mapped window.
+pub fn set_readout_base(offset: u32) {
+    READOUT.with(|base| base.set(offset));
+}
+
+pub fn readout_base() -> u32 {
+    READOUT.with(|base| base.get())
 }
 
 pub fn install(window: CountingWindow, timer_hz: f64) {
@@ -56,7 +69,7 @@ fn with_window<R>(func: impl FnOnce(&mut CountingWindow) -> R) -> R {
 #[inline]
 fn context_base(context_id: u16) -> u32 {
     assert!(context_id < MAX_CONTEXTS, "context {context_id} out of range");
-    READOUT_BASE + CONTEXT_STRIDE * context_id as u32
+    readout_base() + CONTEXT_STRIDE * context_id as u32
 }
 
 fn timer_hz() -> f64 {
@@ -127,7 +140,7 @@ pub extern "C" fn diff_native_time(start: u64, end: u64) -> c_float {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn cpu_counter() -> (u64, u64) {
+pub fn cpu_counter() -> (u64, u64) {
     let count: u64;
     let frequency: u64;
     // CNTVCT_EL0 is readable from EL0 under Linux; CNTPCT_EL0 may trap.
@@ -139,7 +152,7 @@ fn cpu_counter() -> (u64, u64) {
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-fn cpu_counter() -> (u64, u64) {
+pub fn cpu_counter() -> (u64, u64) {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -283,6 +296,12 @@ pub fn check_hardware(info: &MicroBlossomHardwareInfo) -> Result<(), String> {
         return Err("accelerator reports zero contexts".to_string());
     }
     Ok(())
+}
+
+/// The four 32-bit words of the hardware information registers (offsets 8..24),
+/// which identify the accelerator build independently of its state.
+pub fn hardware_info_words() -> [u32; 4] {
+    with_window(|w| core::array::from_fn(|index| w.read32(REG_HARDWARE_INFO + 4 * index as u32)))
 }
 
 pub fn checked_hardware_info() -> Result<MicroBlossomHardwareInfo, String> {

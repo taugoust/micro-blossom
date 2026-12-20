@@ -4,7 +4,15 @@
 //! ```sh
 //! microblossom_a72_reference generate GRAPH.json CASES.defects --cases 200 --seed 1 --error-rate 0.05
 //! microblossom_a72_reference compare GRAPH.json CASES.defects A72.log
+//! microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt
+//! microblossom_a72_reference canonical GRAPH.json CASES.defects A72.log OBSERVED.txt
 //! ```
+//!
+//! `expected` writes one line per case with the minimum matching and
+//! correction weights found by the serial fusion-blossom solver. `canonical`
+//! writes the same line for the A72's matching after checking that it is a
+//! valid perfect matching whose correction reproduces the syndrome, so a
+//! correct decoder's file is byte-identical to the expected file.
 //!
 //! The defects file uses the embedded firmware format: little-endian `u32`
 //! vertex indices, each syndrome terminated by `0xffffffff`.
@@ -71,11 +79,48 @@ fn generate(args: &[String]) -> Result<(), String> {
     let error_rate: f64 = option_value(args, "--error-rate")?
         .map_or(Ok(0.05), |value| value.parse())
         .map_err(|error| format!("invalid --error-rate: {error}"))?;
+    let max_defects: Option<usize> = option_value(args, "--edge-cases")?
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(|error| format!("invalid --edge-cases: {error}"))?;
     let virtual_vertices: BTreeSet<usize> = graph.virtual_vertices.iter().cloned().collect();
     let mut rng = Xoshiro256StarStar::seed_from_u64(seed);
     let mut words: Vec<u32> = vec![];
     let mut produced = 0;
     let mut total_defects = 0;
+    // Fixed cases first: no defect, one defect, two neighbouring defects, and
+    // the largest syndrome the accelerator accepts taken from either end of
+    // the real vertex range.
+    let mut edge_cases: Vec<Vec<usize>> = vec![];
+    if let Some(max_defects) = max_defects {
+        let real: Vec<usize> = (0..graph.vertex_num)
+            .filter(|vertex| !virtual_vertices.contains(vertex))
+            .collect();
+        if max_defects == 0 || max_defects > real.len() {
+            return Err(format!(
+                "--edge-cases {max_defects} must be between 1 and the {} real vertices",
+                real.len()
+            ));
+        }
+        edge_cases.push(vec![]);
+        edge_cases.push(vec![real[0]]);
+        if let Some(edge) = graph
+            .weighted_edges
+            .iter()
+            .find(|edge| !virtual_vertices.contains(&edge.l) && !virtual_vertices.contains(&edge.r))
+        {
+            edge_cases.push(vec![edge.l.min(edge.r), edge.l.max(edge.r)]);
+        }
+        edge_cases.push(real[..max_defects].to_vec());
+        if max_defects < real.len() {
+            edge_cases.push(real[real.len() - max_defects..].to_vec());
+        }
+    }
+    for defects in edge_cases.iter() {
+        total_defects += defects.len();
+        words.extend(defects.iter().map(|&vertex| vertex as u32));
+        words.push(u32::MAX);
+    }
     while produced < cases {
         let mut parity = vec![false; graph.vertex_num];
         for edge in graph.weighted_edges.iter() {
@@ -98,8 +143,10 @@ fn generate(args: &[String]) -> Result<(), String> {
     let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     std::fs::write(output, bytes).map_err(|error| format!("cannot write {output}: {error}"))?;
     println!(
-        "A72_CASES cases={cases} seed={seed} error_rate={error_rate} mean_defects={:.2}",
-        total_defects as f64 / cases as f64
+        "A72_CASES cases={} random_cases={cases} edge_cases={} seed={seed} error_rate={error_rate} mean_defects={:.2}",
+        cases + edge_cases.len(),
+        edge_cases.len(),
+        total_defects as f64 / (cases + edge_cases.len()).max(1) as f64
     );
     Ok(())
 }
@@ -397,7 +444,9 @@ fn compare(args: &[String]) -> Result<bool, String> {
                 stats.entry(key).or_default().add(value);
             }
         }
-        if let (Some(&reads), Some(&writes)) = (result.fields.get("reads"), result.fields.get("writes")) {
+        if let (Some(&reads), Some(&writes), false) =
+            (result.fields.get("reads"), result.fields.get("writes"), defects.is_empty())
+        {
             let per_defect = |value: u64| (value as f64 / defects.len() as f64 * 100.0).round() as u64;
             stats.entry("reads_per_defect_x100").or_default().add(per_defect(reads));
             stats.entry("writes_per_defect_x100").or_default().add(per_defect(writes));
@@ -414,9 +463,157 @@ fn compare(args: &[String]) -> Result<bool, String> {
     Ok(mismatches == 0 && checked > 0)
 }
 
+/// Fusion-blossom's minimum weights for one syndrome.
+fn reference_weights(
+    distances: &Distances,
+    builder: &mut SubGraphBuilder,
+    reference: &mut SolverSerial,
+    defects: &[VertexIndex],
+) -> Result<(Weight, Weight), String> {
+    reference.clear();
+    reference.solve_visualizer(&SyndromePattern::new_vertices(defects.to_vec()), None);
+    let matching = reference.perfect_matching_visualizer(None);
+    let matching_weight = matching_weight(distances, &matching)?;
+    let correction = reference.subgraph_visualizer(None);
+    builder.load_subgraph(&correction);
+    Ok((matching_weight, builder.total_weight()))
+}
+
+fn canonical_line(index: usize, defects: &[VertexIndex], weights: Result<(Weight, Weight), String>) -> String {
+    let defects: Vec<String> = defects.iter().map(|vertex| vertex.to_string()).collect();
+    let defects = if defects.is_empty() {
+        "-".to_string()
+    } else {
+        defects.join(",")
+    };
+    match weights {
+        Ok((matching, correction)) => {
+            format!("index={index} defects={defects} matching_weight={matching} correction_weight={correction}\n")
+        }
+        Err(reason) => format!("index={index} defects={defects} invalid={}\n", reason.replace(' ', "_")),
+    }
+}
+
+/// The weights of the A72's matching, or why it is not a valid perfect matching.
+fn a72_weights(
+    initializer: &SolverInitializer,
+    distances: &Distances,
+    virtual_vertices: &BTreeSet<usize>,
+    expected_defects: &[VertexIndex],
+    result: &CaseResult,
+) -> Result<(Weight, Weight), String> {
+    let expected: Vec<usize> = expected_defects.iter().map(|&v| v as usize).collect();
+    if result.defects != expected {
+        return Err(format!("decoded defects {:?}", result.defects));
+    }
+    let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
+    for pair in result.matching.iter() {
+        match *pair {
+            Pair::Peer(a, b) => {
+                *covered.entry(a).or_default() += 1;
+                *covered.entry(b).or_default() += 1;
+            }
+            Pair::Virtual(a, v) => {
+                *covered.entry(a).or_default() += 1;
+                if !virtual_vertices.contains(&v) {
+                    return Err(format!("defect {a} matched to non-virtual vertex {v}"));
+                }
+            }
+        }
+    }
+    let expected_cover: BTreeMap<usize, usize> = expected.iter().map(|&v| (v, 1)).collect();
+    if covered != expected_cover {
+        return Err("matching does not cover each defect exactly once".to_string());
+    }
+    let interface = DualModuleInterfacePtr::new_empty();
+    let belonging = interface.downgrade();
+    let node_of: BTreeMap<usize, usize> = expected.iter().enumerate().map(|(index, &v)| (v, index)).collect();
+    let mut matching = PerfectMatching::new();
+    for pair in result.matching.iter() {
+        match *pair {
+            Pair::Peer(a, b) => matching.peer_matchings.push((
+                defect_node(node_of[&a], a, &belonging),
+                defect_node(node_of[&b], b, &belonging),
+            )),
+            Pair::Virtual(a, v) => matching
+                .virtual_matchings
+                .push((defect_node(node_of[&a], a, &belonging), v as VertexIndex)),
+        }
+    }
+    let mut builder = SubGraphBuilder::new(initializer);
+    builder.load_perfect_matching(&matching);
+    let correction = builder.get_subgraph();
+    let correction_weight = builder.total_weight();
+    let syndrome = initializer.syndrome_of(&correction);
+    let expected_syndrome: BTreeSet<VertexIndex> = expected_defects.iter().cloned().collect();
+    if syndrome != expected_syndrome {
+        return Err("correction does not reproduce the syndrome".to_string());
+    }
+    Ok((matching_weight(distances, &matching)?, correction_weight))
+}
+
+fn write_lines(path: &str, lines: &[String]) -> Result<(), String> {
+    std::fs::write(path, lines.concat()).map_err(|error| format!("cannot write {path}: {error}"))
+}
+
+fn expected(args: &[String]) -> Result<bool, String> {
+    let graph = load_graph(&args[0])?;
+    let cases = read_cases(&args[1])?;
+    let initializer = graph.get_initializer();
+    let distances = Distances::new(&initializer);
+    let mut builder = SubGraphBuilder::new(&initializer);
+    let mut reference = SolverSerial::new(&initializer);
+    let mut lines = vec![];
+    for (index, defects) in cases.iter().enumerate() {
+        let weights = reference_weights(&distances, &mut builder, &mut reference, defects)?;
+        lines.push(canonical_line(index, defects, Ok(weights)));
+    }
+    write_lines(&args[2], &lines)?;
+    println!("A72_EXPECTED cases={} output={}", cases.len(), args[2]);
+    Ok(true)
+}
+
+fn canonical(args: &[String]) -> Result<bool, String> {
+    let graph = load_graph(&args[0])?;
+    let cases = read_cases(&args[1])?;
+    let log = std::fs::read_to_string(&args[2]).map_err(|error| format!("cannot read {}: {error}", args[2]))?;
+    let initializer = graph.get_initializer();
+    let distances = Distances::new(&initializer);
+    let virtual_vertices: BTreeSet<usize> = graph.virtual_vertices.iter().cloned().collect();
+    let mut results = BTreeMap::new();
+    for line in log.lines().filter(|line| line.starts_with("A72_CASE ")) {
+        let (index, result) = parse_case_line(line)?;
+        if results.insert(index, result).is_some() {
+            return Err(format!("duplicate result for case {index}"));
+        }
+    }
+    let mut lines = vec![];
+    for (index, defects) in cases.iter().enumerate() {
+        let weights = match results.get(&index) {
+            Some(result) => a72_weights(&initializer, &distances, &virtual_vertices, defects, result),
+            None => Err("missing result".to_string()),
+        };
+        lines.push(canonical_line(index, defects, weights));
+    }
+    for index in results.keys().filter(|&&index| index >= cases.len()) {
+        lines.push(format!("index={index} invalid=result_without_input_case\n"));
+    }
+    write_lines(&args[3], &lines)?;
+    println!(
+        "A72_CANONICAL cases={} results={} output={}",
+        cases.len(),
+        results.len(),
+        args[3]
+    );
+    Ok(true)
+}
+
 fn usage() -> String {
-    "usage:\n  microblossom_a72_reference generate GRAPH.json OUT.defects [--cases N] [--seed S] [--error-rate P]\n  \
-     microblossom_a72_reference compare GRAPH.json CASES.defects A72_OUTPUT.log"
+    "usage:\n  microblossom_a72_reference generate GRAPH.json OUT.defects [--cases N] [--seed S] [--error-rate P] \
+     [--edge-cases MAX_DEFECTS]\n  \
+     microblossom_a72_reference compare GRAPH.json CASES.defects A72_OUTPUT.log\n  \
+     microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt\n  \
+     microblossom_a72_reference canonical GRAPH.json CASES.defects A72_OUTPUT.log OBSERVED.txt"
         .to_string()
 }
 
@@ -425,6 +622,8 @@ fn main() -> ExitCode {
     let outcome = match args.first().map(String::as_str) {
         Some("generate") if args.len() >= 3 => generate(&args[1..]).map(|_| true),
         Some("compare") if args.len() == 4 => compare(&args[1..]),
+        Some("expected") if args.len() == 4 => expected(&args[1..]),
+        Some("canonical") if args.len() == 5 => canonical(&args[1..]),
         _ => Err(usage()),
     };
     match outcome {

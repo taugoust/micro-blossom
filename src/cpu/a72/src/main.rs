@@ -33,6 +33,10 @@ options (environment variable in brackets):
                        (default 200e6)
   --context ID         accelerator context used by `decode` (default 0)
   --max-cases N        stop `decode` after N syndromes (default 0 = all)
+  --repeat N           decode the syndrome set N times for latency statistics; later passes
+                       must reproduce the first pass exactly (default 1)
+  --readout-base OFF   offset of the per-context readout block in the window
+                       [MICROBLOSSOM_READOUT_BASE] (default 0x20000, the accelerator's own map)
 ";
 
 struct Options {
@@ -43,6 +47,8 @@ struct Options {
     timer_hz: f64,
     context_id: u16,
     max_cases: usize,
+    repeat: usize,
+    readout_base: u32,
     command: Vec<String>,
 }
 
@@ -80,6 +86,12 @@ fn parse_options() -> Result<Options, String> {
             .unwrap_or(200e6),
         context_id: 0,
         max_cases: 0,
+        repeat: 1,
+        readout_base: env("MICROBLOSSOM_READOUT_BASE")
+            .map(|value| parse_integer(&value))
+            .transpose()?
+            .map(|value| value as u32)
+            .unwrap_or(binding::READOUT_BASE),
         command: vec![],
     };
     let mut args = std::env::args().skip(1);
@@ -104,6 +116,8 @@ fn parse_options() -> Result<Options, String> {
                     u16::try_from(parse_integer(&value("--context")?)?).map_err(|_| "context id out of range".to_string())?
             }
             "--max-cases" => options.max_cases = parse_integer(&value("--max-cases")?)? as usize,
+            "--repeat" => options.repeat = parse_integer(&value("--repeat")?)? as usize,
+            "--readout-base" => options.readout_base = parse_integer(&value("--readout-base")?)? as u32,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             _ => {
                 options.command.push(arg);
@@ -160,7 +174,14 @@ fn run() -> Result<(), String> {
         return Err(format!("missing command\n\n{USAGE}"));
     }
     let window = open_window(&options)?;
+    if options.readout_base % 4 != 0 || options.readout_base as usize >= options.mmio_size {
+        return Err(format!(
+            "readout base {:#x} is not an aligned offset inside the {:#x}-byte window",
+            options.readout_base, options.mmio_size
+        ));
+    }
     binding::install(CountingWindow::new(window), options.timer_hz);
+    binding::set_readout_base(options.readout_base);
     match command.as_slice() {
         ["info"] => {
             let info = binding::get_hardware_info();
@@ -186,7 +207,7 @@ fn run() -> Result<(), String> {
         }
         ["decode", path] => {
             let defects = read_defects(path)?;
-            let cases = decode::run(&defects, options.context_id, options.max_cases)?;
+            let cases = decode::run(&defects, options.context_id, options.max_cases, options.repeat)?;
             if cases == 0 {
                 return Err("no syndrome decoded".to_string());
             }

@@ -54,10 +54,50 @@ fn join_defects(defects: &[u32]) -> String {
     defects.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",")
 }
 
+/// CPU timestamp for latency measurement: the virtual counter (CNTVCT_EL0) on
+/// the A72, after an instruction barrier so earlier instructions have retired.
+#[cfg(target_arch = "aarch64")]
+fn timestamp() -> u64 {
+    let count: u64;
+    unsafe { core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) count, options(nostack)) };
+    count
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn timestamp() -> u64 {
+    binding::cpu_counter().0
+}
+
+fn percentile(sorted: &[u64], percent: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    // nearest-rank percentile
+    let rank = (percent * sorted.len()).div_ceil(100).max(1);
+    sorted[rank - 1]
+}
+
 /// Decode every syndrome of an embedded-format defects stream, printing one
 /// `A72_CASE` line per syndrome and a final `A72_SUMMARY` line.
-pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize) -> Result<usize, String> {
+///
+/// With `repeat > 1` the whole syndrome set is decoded `repeat` times. Only the
+/// first pass prints `A72_CASE` lines; later passes must reproduce the first
+/// pass's matching exactly. Each decode (loading the defects, resolving every
+/// obstacle and reading out the perfect matching) is timed with the CPU
+/// counter, and `A72_LATENCY` reports the distribution over all passes.
+pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usize) -> Result<usize, String> {
     let hardware_info = binding::checked_hardware_info()?;
+    let words = binding::hardware_info_words();
+    println!(
+        "A72_HARDWARE info={:08x},{:08x},{:08x},{:08x} context_depth={} vertex_bits={} readout_base={:#x}",
+        words[0],
+        words[1],
+        words[2],
+        words[3],
+        hardware_info.context_depth,
+        hardware_info.vertex_bits,
+        binding::readout_base()
+    );
     unsafe { hardware_info.reset_all() };
     if context_id as u32 >= hardware_info.context_depth {
         return Err(format!(
@@ -75,90 +115,134 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize) -> Result<u
     primal.reset();
     dual.reset();
 
-    let mut reader = DefectsReader::new(defects_words);
+    let repeat = repeat.max(1);
+    let mut first_pass_matchings: Vec<String> = vec![];
+    let mut decode_ticks: Vec<u64> = vec![];
+    let mut total_ticks: Vec<u64> = vec![];
+    let mut repeat_mismatches = 0usize;
     let mut cases = 0usize;
     let mut sum = PhaseCounts::default();
     let mut max_total = AccessCounts::default();
     let mut matching = String::new();
-    while let Some(defects) = reader.next() {
-        if max_cases != 0 && cases >= max_cases {
-            break;
-        }
-        if defects.len() >= blossom_begin {
-            return Err(format!(
-                "case {cases} has {} defects; the accelerator node space allows at most {}",
-                defects.len(),
-                blossom_begin - 1
-            ));
-        }
-        let mut counts = PhaseCounts::default();
+    for pass in 0..repeat {
+        let mut reader = DefectsReader::new(defects_words);
+        let mut case_index = 0usize;
+        while let Some(defects) = reader.next() {
+            if max_cases != 0 && case_index >= max_cases {
+                break;
+            }
+            if defects.len() >= blossom_begin {
+                return Err(format!(
+                    "case {cases} has {} defects; the accelerator node space allows at most {}",
+                    defects.len(),
+                    blossom_begin - 1
+                ));
+            }
+            let mut counts = PhaseCounts::default();
 
-        let start = binding::access_counts();
-        for (node_index, &vertex_index) in defects.iter().enumerate() {
-            dual.add_defect(ni!(vertex_index), ni!(node_index));
-        }
-        let loaded = binding::access_counts();
-        counts.load = loaded - start;
+            let start_time = timestamp();
+            let start = binding::access_counts();
+            for (node_index, &vertex_index) in defects.iter().enumerate() {
+                dual.add_defect(ni!(vertex_index), ni!(node_index));
+            }
+            let loaded = binding::access_counts();
+            counts.load = loaded - start;
 
-        let (mut obstacle, _) = dual.find_obstacle();
-        counts.obstacles += 1;
-        while !obstacle.is_none() {
-            primal.resolve(dual, obstacle);
-            (obstacle, _) = dual.find_obstacle();
+            let (mut obstacle, _) = dual.find_obstacle();
             counts.obstacles += 1;
-        }
-        let solved = binding::access_counts();
-        counts.solve = solved - loaded;
-
-        matching.clear();
-        primal.iterate_perfect_matching(|_, node_index, target, _| {
-            let vertex = defects[node_index.get() as usize];
-            if !matching.is_empty() {
-                matching.push(';');
+            while !obstacle.is_none() {
+                primal.resolve(dual, obstacle);
+                (obstacle, _) = dual.find_obstacle();
+                counts.obstacles += 1;
             }
-            match target {
-                CompactMatchTarget::Peer(peer) => {
-                    let _ = write!(matching, "p:{vertex}:{}", defects[peer.get() as usize]);
+            let solved = binding::access_counts();
+            counts.solve = solved - loaded;
+
+            matching.clear();
+            primal.iterate_perfect_matching(|_, node_index, target, _| {
+                let vertex = defects[node_index.get() as usize];
+                if !matching.is_empty() {
+                    matching.push(';');
                 }
-                CompactMatchTarget::VirtualVertex(virtual_vertex) => {
-                    let _ = write!(matching, "v:{vertex}:{}", virtual_vertex.get());
+                match target {
+                    CompactMatchTarget::Peer(peer) => {
+                        let _ = write!(matching, "p:{vertex}:{}", defects[peer.get() as usize]);
+                    }
+                    CompactMatchTarget::VirtualVertex(virtual_vertex) => {
+                        let _ = write!(matching, "v:{vertex}:{}", virtual_vertex.get());
+                    }
                 }
+            });
+            if matching.is_empty() {
+                matching.push('-');
             }
-        });
-        if matching.is_empty() {
-            matching.push('-');
-        }
+            let decoded_time = timestamp();
 
-        primal.reset();
-        dual.reset();
-        counts.reset = binding::access_counts() - solved;
+            primal.reset();
+            dual.reset();
+            counts.reset = binding::access_counts() - solved;
+            let end_time = timestamp();
+            decode_ticks.push(decoded_time.wrapping_sub(start_time));
+            total_ticks.push(end_time.wrapping_sub(start_time));
 
-        let total = counts.total();
-        println!(
-            "A72_CASE index={cases} defects={} matching={matching} obstacles={} \
+            if pass > 0 {
+                if first_pass_matchings.get(case_index) != Some(&matching) {
+                    repeat_mismatches += 1;
+                    println!("A72_REPEAT_MISMATCH pass={pass} index={case_index} matching={matching}");
+                }
+                case_index += 1;
+                continue;
+            }
+            first_pass_matchings.push(matching.clone());
+
+            let total = counts.total();
+            println!(
+                "A72_CASE index={cases} defects={} matching={matching} obstacles={} \
              load_reads={} load_writes={} solve_reads={} solve_writes={} \
-             reset_reads={} reset_writes={} reads={} writes={}",
-            join_defects(defects),
-            counts.obstacles,
-            counts.load.reads,
-            counts.load.writes,
-            counts.solve.reads,
-            counts.solve.writes,
-            counts.reset.reads,
-            counts.reset.writes,
-            total.reads,
-            total.writes,
+             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}",
+                join_defects(defects),
+                counts.obstacles,
+                counts.load.reads,
+                counts.load.writes,
+                counts.solve.reads,
+                counts.solve.writes,
+                counts.reset.reads,
+                counts.reset.writes,
+                total.reads,
+                total.writes,
+                decoded_time.wrapping_sub(start_time),
+            );
+            sum.load.reads += counts.load.reads;
+            sum.load.writes += counts.load.writes;
+            sum.solve.reads += counts.solve.reads;
+            sum.solve.writes += counts.solve.writes;
+            sum.reset.reads += counts.reset.reads;
+            sum.reset.writes += counts.reset.writes;
+            sum.obstacles += counts.obstacles;
+            max_total.reads = max_total.reads.max(total.reads);
+            max_total.writes = max_total.writes.max(total.writes);
+            cases += 1;
+            case_index += 1;
+        }
+    }
+
+    let frequency = binding::cpu_counter().1.max(1);
+    let to_ns = |ticks: u64| (ticks as f64 * 1e9 / frequency as f64).round() as u64;
+    decode_ticks.sort_unstable();
+    total_ticks.sort_unstable();
+    for (name, samples) in [("decode", &decode_ticks), ("decode_and_reset", &total_ticks)] {
+        let (p50, p99) = (percentile(samples, 50), percentile(samples, 99));
+        let (min, max) = (samples.first().copied().unwrap_or(0), samples.last().copied().unwrap_or(0));
+        println!(
+            "A72_LATENCY phase={name} samples={} passes={repeat} counter_hz={frequency} \
+             min_ticks={min} p50_ticks={p50} p99_ticks={p99} max_ticks={max} \
+             min_ns={} p50_ns={} p99_ns={} max_ns={}",
+            samples.len(),
+            to_ns(min),
+            to_ns(p50),
+            to_ns(p99),
+            to_ns(max),
         );
-        sum.load.reads += counts.load.reads;
-        sum.load.writes += counts.load.writes;
-        sum.solve.reads += counts.solve.reads;
-        sum.solve.writes += counts.solve.writes;
-        sum.reset.reads += counts.reset.reads;
-        sum.reset.writes += counts.reset.writes;
-        sum.obstacles += counts.obstacles;
-        max_total.reads = max_total.reads.max(total.reads);
-        max_total.writes = max_total.writes.max(total.writes);
-        cases += 1;
     }
 
     let error_counter = binding::get_error_counter();
@@ -166,7 +250,8 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize) -> Result<u
     let mean = |value: u64| if cases == 0 { 0.0 } else { value as f64 / cases as f64 };
     println!(
         "A72_SUMMARY cases={cases} reads={} writes={} mean_reads={:.2} mean_writes={:.2} \
-         max_reads={} max_writes={} mean_obstacles={:.2} accelerator_errors={error_counter}",
+         max_reads={} max_writes={} mean_obstacles={:.2} accelerator_errors={error_counter} \
+         repeat_mismatches={repeat_mismatches}",
         total.reads,
         total.writes,
         mean(total.reads),
@@ -177,6 +262,9 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize) -> Result<u
     );
     if error_counter != 0 {
         return Err(format!("accelerator error counter is {error_counter}"));
+    }
+    if repeat_mismatches != 0 {
+        return Err(format!("{repeat_mismatches} repeated decodes differ from the first pass"));
     }
     Ok(cases)
 }
