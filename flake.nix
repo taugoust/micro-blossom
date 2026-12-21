@@ -1238,30 +1238,31 @@
 
           mkGraphHostDrivenHwSource =
             spec: core:
-            pkgs.runCommand "microblossom-${spec.id}-coyote-hw-source-v1" { nativeBuildInputs = [ pkgs.jq ]; } ''
-              mkdir -p "$out/src/microblossom/hdl"
-              cp ${./src/qshell/app/CMakeLists.txt} "$out/CMakeLists.txt"
-              sed -i 's/set(EN_MEM 0)/set(EN_MEM 1)/; s/if(NOT FDEV_NAME STREQUAL "u280" AND NOT FDEV_NAME STREQUAL "v80")/if(NOT FDEV_NAME STREQUAL "v80")/; s/MicroBlossom QShell application supports only u280 or v80/MicroBlossom host-driven source supports only v80/' "$out/CMakeLists.txt"
-              mkdir -p "$out/src/microblossom/hdl"
-              cp ${./src/qshell/app/src/microblossom/init_ip.tcl} "$out/src/microblossom/init_ip.tcl"
-              cp ${./src/qshell/app/src/microblossom/microblossom_qshell_timing.xdc} "$out/src/microblossom/microblossom_qshell_timing.xdc"
-              cp ${./src/qshell/app/src/microblossom/vfpga_top.svh} "$out/src/microblossom/vfpga_top.svh"
-              chmod -R u+w "$out/src/microblossom"
-              ${pkgs.python3}/bin/python ${./src/qshell/render_host_wrapper.py} \
-                "$out/src/microblossom/vfpga_top.svh" \
-                ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json \
-                ${spec.graphSha256} "$out/src/microblossom/vfpga_top.svh"
-              cp ${core}/share/microblossom/qshell-core/${spec.id}-v1/MicroBlossomBus.v "$out/src/microblossom/hdl/"
-              cp ${./src/qshell/rtl/microblossom_qshell_frontend.sv} "$out/src/microblossom/hdl/microblossom_qshell_frontend.sv"
-              cp ${./src/qshell/rtl/microblossom_qshell_core.sv} "$out/src/microblossom/hdl/microblossom_qshell_core.sv"
-              cp ${./src/qshell/rtl/microblossom_qshell_clock_div2.sv} "$out/src/microblossom/hdl/microblossom_qshell_clock_div2.sv"
-              cp ${./src/qshell/rtl/microblossom_qshell_envelope.sv} "$out/src/microblossom/hdl/microblossom_qshell_envelope.sv"
-              cp ${./src/qshell/rtl/microblossom_qshell_application.sv} "$out/src/microblossom/hdl/microblossom_qshell_application.sv"
-              cp ${./src/qshell/rtl/microblossom_schema.svh} "$out/src/microblossom/hdl/microblossom_schema.svh"
-              cp ${qshellAbiSource}/src/abi/hdl/qshell_abi_generated.svh "$out/src/microblossom/hdl/qshell_abi_generated.svh"
-              jq '{schemaVersion, fixtureId, graphFamily, codeDistance, physicalErrorRate, maxHalfWeight, measurementRounds, graphSha256, acceleratorRtlSha256, acceleratorTiming, acceleratorClockDivideBy}' \
-                ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json > "$out/core-manifest.json"
-            '';
+            pkgs.runCommand "microblossom-${spec.id}-coyote-hw-source-v1" { nativeBuildInputs = [ pkgs.jq ]; }
+              ''
+                mkdir -p "$out/src/microblossom/hdl"
+                cp ${./src/qshell/app/CMakeLists.txt} "$out/CMakeLists.txt"
+                sed -i 's/set(EN_MEM 0)/set(EN_MEM 1)/; s/if(NOT FDEV_NAME STREQUAL "u280" AND NOT FDEV_NAME STREQUAL "v80")/if(NOT FDEV_NAME STREQUAL "v80")/; s/MicroBlossom QShell application supports only u280 or v80/MicroBlossom host-driven source supports only v80/' "$out/CMakeLists.txt"
+                mkdir -p "$out/src/microblossom/hdl"
+                cp ${./src/qshell/app/src/microblossom/init_ip.tcl} "$out/src/microblossom/init_ip.tcl"
+                cp ${./src/qshell/app/src/microblossom/microblossom_qshell_timing.xdc} "$out/src/microblossom/microblossom_qshell_timing.xdc"
+                cp ${./src/qshell/app/src/microblossom/vfpga_top.svh} "$out/src/microblossom/vfpga_top.svh"
+                chmod -R u+w "$out/src/microblossom"
+                ${pkgs.python3}/bin/python ${./src/qshell/render_host_wrapper.py} \
+                  "$out/src/microblossom/vfpga_top.svh" \
+                  ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json \
+                  ${spec.graphSha256} "$out/src/microblossom/vfpga_top.svh"
+                cp ${core}/share/microblossom/qshell-core/${spec.id}-v1/MicroBlossomBus.v "$out/src/microblossom/hdl/"
+                cp ${./src/qshell/rtl/microblossom_qshell_frontend.sv} "$out/src/microblossom/hdl/microblossom_qshell_frontend.sv"
+                cp ${./src/qshell/rtl/microblossom_qshell_core.sv} "$out/src/microblossom/hdl/microblossom_qshell_core.sv"
+                cp ${./src/qshell/rtl/microblossom_qshell_clock_div2.sv} "$out/src/microblossom/hdl/microblossom_qshell_clock_div2.sv"
+                cp ${./src/qshell/rtl/microblossom_qshell_envelope.sv} "$out/src/microblossom/hdl/microblossom_qshell_envelope.sv"
+                cp ${./src/qshell/rtl/microblossom_qshell_application.sv} "$out/src/microblossom/hdl/microblossom_qshell_application.sv"
+                cp ${./src/qshell/rtl/microblossom_schema.svh} "$out/src/microblossom/hdl/microblossom_schema.svh"
+                cp ${qshellAbiSource}/src/abi/hdl/qshell_abi_generated.svh "$out/src/microblossom/hdl/qshell_abi_generated.svh"
+                jq '{schemaVersion, fixtureId, graphFamily, codeDistance, physicalErrorRate, maxHalfWeight, measurementRounds, graphSha256, acceleratorRtlSha256, acceleratorTiming, acceleratorClockDivideBy}' \
+                  ${core}/share/microblossom/qshell-core/${spec.id}-v1/core-manifest.json > "$out/core-manifest.json"
+              '';
 
           mkGraphEntry =
             spec:
@@ -1601,6 +1602,8 @@
               "COYOTE_ROOT=./coyote"
               "EXTRA_CFLAGS=${r5ServiceIdentityFlags}"
             ];
+            # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
+            extraAttrs.FPGA_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
           };
 
           coprocessorContractTemplate = ./src/qshell/contracts/microblossom-d3-coprocessor.template.json;
@@ -3570,13 +3573,14 @@
               }
               ''
                 lock=${./flake.lock}
-                test "$(jq -er '.nodes.crane.locked.type' "$lock")" = github
-                test "$(jq -er '.nodes.crane.locked.owner' "$lock")" = ipetkov
-                test "$(jq -er '.nodes.crane.locked.repo' "$lock")" = crane
-                test "$(jq -er '.nodes.crane.locked.rev' "$lock")" = \
+                crane() { jq -er --arg path "$1" '.nodes[.nodes.root.inputs.crane] | getpath($path | split("."))' "$lock"; }
+                test "$(crane locked.type)" = github
+                test "$(crane locked.owner)" = ipetkov
+                test "$(crane locked.repo)" = crane
+                test "$(crane locked.rev)" = \
                   10e6e3cb966f7cfcc789fe5eee7a85f3188ce08b
-                test "$(jq -er '.nodes.crane.original.ref' "$lock")" = v0.23.4
-                test -n "$(jq -er '.nodes.crane.locked.narHash' "$lock")"
+                test "$(crane original.ref)" = v0.23.4
+                test -n "$(crane locked.narHash)"
 
                 test "$(jq -r '[.nodes[] | .locked.type? // empty] | any(. == "path")' "$lock")" = false
                 touch "$out"

@@ -2,8 +2,8 @@
 
 use core::fmt;
 
-pub mod qshell_abi_generated;
 pub mod microblossom_schema;
+pub mod qshell_abi_generated;
 
 use qshell_abi_generated as qshell_abi;
 
@@ -735,8 +735,7 @@ impl<Link: BeatLink> QshellRecordLink<Link> {
         }
         if get_u32(&first.data, qshell_abi::offset::CONTEXT_ID) != self.route.context_id
             || get_u32(&first.data, qshell_abi::offset::ROUND_ID) != self.round_id
-            || get_u32(&first.data, qshell_abi::offset::SCHEMA_ID)
-                != microblossom_schema::RESPONSE
+            || get_u32(&first.data, qshell_abi::offset::SCHEMA_ID) != microblossom_schema::RESPONSE
             || get_u32(&first.data, qshell_abi::offset::DESTINATION_ENDPOINT_ID)
                 != self.route.source_endpoint_id
             || get_u32(&first.data, qshell_abi::offset::ROUTE_CAPABILITY_ID)
@@ -1615,11 +1614,7 @@ mod tests {
             qshell_abi::HEADER_BYTES as u16,
         );
         put_u32(&mut first.data, qshell_abi::offset::PAYLOAD_BYTES, 24);
-        put_u32(
-            &mut first.data,
-            qshell_abi::offset::SCHEMA_ID,
-            0xffff_0002,
-        );
+        put_u32(&mut first.data, qshell_abi::offset::SCHEMA_ID, 0xffff_0002);
         let payload = &mut first.data[qshell_abi::HEADER_BYTES..];
         payload[0..2].copy_from_slice(&code.to_le_bytes());
         payload[2] = scope;
