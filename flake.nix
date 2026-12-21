@@ -15,11 +15,12 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=master";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
+    # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
+    # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
+    # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
     coyote-nix = {
       url = "github:TUM-DSE/coyote-nix/master";
-      inputs.coyote.follows = "coyote";
       inputs.flake-utils.follows = "qshell/flake-utils";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
     doctor-cluster-xilinx.follows = "qshell/doctor-cluster-xilinx";
   };
@@ -2173,9 +2174,7 @@
 
       # The A72 vFPGA built with the static layer and shell of Coyote's V80 A72
       # example (coyote-nix v80Apu.mkApplication): { hw, bootImage, software }.
-      # It needs a coyote-nix and a Coyote with A72 support, for example
-      #   --override-input coyote-nix <coyote-nix with v80Apu.mkApplication>
-      #   --override-input coyote <Coyote with fw/apu_v80>
+      # It uses the coyote-nix input's own Coyote, which has A72 support.
       legacyPackages = forAllSystems (system: {
         microblossom-a72-coyote-application =
           let
