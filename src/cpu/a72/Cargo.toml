@@ -1,0 +1,38 @@
+[package]
+name = "microblossom-a72"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MicroBlossom primal decoder for Linux userspace on a Versal Cortex-A72, driving the accelerator through a 32-bit MMIO window"
+publish = false
+
+[[bin]]
+name = "microblossom-a72"
+path = "src/main.rs"
+
+[dependencies]
+# Reuse the embedded firmware crate unchanged: its dual driver, binding ABI and
+# test mains run on top of the MMIO binding implemented in this crate.
+# The index/weight widths match the firmware's `compact` build, but unwraps stay
+# checked so a protocol violation aborts the process instead of looping. `std`
+# links the Linux standard library (and its panic handler) into the embedded
+# crate's static-library artifact.
+embedded-blossom = { path = "../embedded", default-features = false }
+micro-blossom-nostd = { path = "../blossom-nostd", default-features = false, features = [
+    "u16_index",
+    "i16_weight",
+    "u8_layer_id",
+    "std",
+] }
+cty = "0.2.2"
+libc = "0.2.158"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+panic = "abort"
+incremental = false
+
+[profile.dev]
+panic = "abort"

@@ -183,11 +183,13 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
     hardwareInfo.errorCounter := hardwareInfo.errorCounter + 1
   }
 
+  val slowReset = if (isSyncClk) ClockDomain.current.readResetWire else in(Bool())
+  if (!isSyncClk) slowReset.setName("slow_reset")
   val slowClockDomain: ClockDomain = if (isSyncClk) { clockDomain }
   else {
     ClockDomain(
       clock = slowClk,
-      reset = ClockDomain.current.readResetWire,
+      reset = slowReset,
       config = ClockDomainConfig(
         clockEdge = RISING,
         resetKind = SYNC,
@@ -216,6 +218,7 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
         pushClock = clockDomain,
         popClock = slowClockDomain
       )
+      fifo.ram.addAttribute("ram_style", "block")
       io.push = fifo.io.push
       io.pop = fifo.io.pop
     }
@@ -232,6 +235,7 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
         pushClock = slowClockDomain,
         popClock = clockDomain
       )
+      fifo.ram.addAttribute("ram_style", "block")
       io.push = fifo.io.push
       io.pop = fifo.io.pop
     }
@@ -924,6 +928,7 @@ class MicroBlossomBusGeneratorConf(arguments: Seq[String]) extends ScallopConf(a
   // DualConfig
   val broadcastDelay = opt[Int](default = Some(0))
   val convergecastDelay = opt[Int](default = Some(1))
+  val maxGrowablePipelineLatency = opt[Int](default = Some(0))
   val contextDepth = opt[Int](default = Some(1), descr = "how many contexts supported")
   val conflictChannels = opt[Int](default = Some(1), descr = "how many conflicts are reported at once")
   val dynamicWeights = opt[Boolean](default = Some(false), descr = "by default hard code the edge weights")
@@ -943,6 +948,7 @@ class MicroBlossomBusGeneratorConf(arguments: Seq[String]) extends ScallopConf(a
     filename = graph(),
     broadcastDelay = broadcastDelay(),
     convergecastDelay = convergecastDelay(),
+    maxGrowablePipelineLatency = maxGrowablePipelineLatency(),
     contextDepth = contextDepth(),
     conflictChannels = conflictChannels(),
     hardCodeWeights = !dynamicWeights(),

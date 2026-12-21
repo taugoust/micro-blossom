@@ -1,0 +1,182 @@
+# Run the A72 MicroBlossom binary against the RTL accelerator simulation.
+#
+# The A72 binary (optionally under an instruction-set emulator) reaches the
+# simulated accelerator through the 32-bit MMIO socket bridge. Two sessions run:
+#   1. the embedded accelerator contract test on the contract graph;
+#   2. a decode of generated syndromes on the decode graph, compared against
+#      the serial minimum-weight perfect matching reference.
+#
+# The decode session runs the accelerator configuration of the Coyote vFPGA
+# build (MICROBLOSSOM_A72_* and the simulator settings below come from the
+# same Nix attribute set) and reaches it through the same folded vFPGA user
+# window, with the same A72 arguments as on the board. The decode output is
+# reduced to one line per case (fusion-blossom's minimum weights for a valid
+# matching) and must be byte-identical to fusion-blossom's expected file.
+#
+# Required environment (set by the Nix wrapper):
+#   MICROBLOSSOM_A72_BIN          the A72 binary
+#   MICROBLOSSOM_A72_RUNNER       emulator command prefix (may be empty)
+#   MICROBLOSSOM_A72_CONTRACT_GRAPH, MICROBLOSSOM_A72_DECODE_GRAPH
+#   JAVA, MICROBLOSSOM_SCALA_JAR  Scala/Verilator simulation runtime
+#   MICROBLOSSOM_A72_WINDOW, MICROBLOSSOM_A72_WINDOW_BYTES, MICROBLOSSOM_A72_READOUT_BASE
+#                                 vFPGA window the decode session uses
+#   MICROBLOSSOM_A72_MAX_DEFECTS  largest syndrome the accelerator accepts (edge cases)
+#   MICROBLOSSOM_A72_APP_RTL      accelerator RTL of the vFPGA build (optional parity check)
+#   BUS_TYPE, USE_32_BUS, CLOCK_DIVIDE_BY, BROADCAST_DELAY, CONVERGECAST_DELAY,
+#   CONTEXT_DEPTH, CONFLICT_CHANNELS  simulated accelerator configuration
+
+usage() {
+  cat <<EOF
+usage: microblossom-a72-sim-e2e [--cases N] [--seed S] [--error-rate P] [--workdir DIR]
+                                [--decode-graph GRAPH.json] [--contract-graph GRAPH.json]
+                                [--skip-contract] [--timeout SECONDS] [--repeat N]
+       microblossom-a72-sim-e2e --serve SOCKET [--workdir DIR]
+         serve the simulated vFPGA accelerator (decode graph, vFPGA window) at
+         SOCKET for one external A72 client, then exit with the bridge
+EOF
+}
+
+cases=200
+seed=1
+error_rate=0.05
+workdir=""
+session_timeout=1800
+skip_contract=0
+repeat=2
+serve=""
+contract_graph="${MICROBLOSSOM_A72_CONTRACT_GRAPH:?}"
+decode_graph="${MICROBLOSSOM_A72_DECODE_GRAPH:?}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cases) cases="$2"; shift 2 ;;
+    --seed) seed="$2"; shift 2 ;;
+    --error-rate) error_rate="$2"; shift 2 ;;
+    --workdir) workdir="$2"; shift 2 ;;
+    --decode-graph) decode_graph="$2"; shift 2 ;;
+    --contract-graph) contract_graph="$2"; shift 2 ;;
+    --skip-contract) skip_contract=1; shift ;;
+    --timeout) session_timeout="$2"; shift 2 ;;
+    --repeat) repeat="$2"; shift 2 ;;
+    --serve) serve="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+if [ -z "$workdir" ]; then
+  workdir="$(mktemp -d "${TMPDIR:-/tmp}/microblossom-a72-sim.XXXXXX")"
+fi
+mkdir -p "$workdir"
+workdir="$(cd "$workdir" && pwd)"
+export MICROBLOSSOM_SIM_WORKDIR="$workdir/sim"
+mkdir -p "$MICROBLOSSOM_SIM_WORKDIR"
+export MICROBLOSSOM_JAVA_HEAP="${MICROBLOSSOM_JAVA_HEAP:-4G}"
+# 32-bit AXI4-Lite accelerator bus: one bus transaction per 32-bit MMIO access
+export BUS_TYPE="${BUS_TYPE:-AxiLite4}"
+export USE_32_BUS="${USE_32_BUS:-1}"
+unset USE_64_BUS
+export CLOCK_DIVIDE_BY="${CLOCK_DIVIDE_BY:-2}"
+window="${MICROBLOSSOM_A72_WINDOW:-direct}"
+window_args=()
+if [ "$window" != direct ]; then
+  window_args=(--mmio-size "${MICROBLOSSOM_A72_WINDOW_BYTES:?}" --readout-base "${MICROBLOSSOM_A72_READOUT_BASE:?}")
+fi
+max_defects="${MICROBLOSSOM_A72_MAX_DEFECTS:-}"
+export NO_WAVEFORM=1
+export NO_DEBUGGER_FILES=1
+
+if [ -n "$serve" ]; then
+  echo "[a72-sim] serving the decode graph accelerator (window $window) at $serve"
+  cd "$workdir"
+  exec microblossom_a72_mmio_bridge "$decode_graph" "$serve" --window "$window"
+fi
+
+read -r -a runner <<<"${MICROBLOSSOM_A72_RUNNER:-}"
+echo "[a72-sim] workdir: $workdir"
+echo "[a72-sim] binary: ${runner[*]:-(native)} $MICROBLOSSOM_A72_BIN"
+file "$MICROBLOSSOM_A72_BIN" | sed 's/^/[a72-sim] /' || true
+
+# run_session NAME GRAPH WINDOW A72_ARGS...
+run_session() {
+  local name="$1" graph="$2" session_window="$3"
+  shift 3
+  local socket="$workdir/$name.sock"
+  local bridge_log="$workdir/$name.bridge.log"
+  local a72_log="$workdir/$name.a72.log"
+  rm -f "$socket"
+  (cd "$workdir" && exec microblossom_a72_mmio_bridge "$graph" "$socket" --window "$session_window") >"$bridge_log" 2>&1 &
+  local bridge=$!
+  local waited=0
+  until grep -q '^A72_BRIDGE ready' "$bridge_log" 2>/dev/null; do
+    if ! kill -0 "$bridge" 2>/dev/null; then
+      cat "$bridge_log" >&2
+      echo "[a72-sim] $name: bridge exited before becoming ready" >&2
+      return 1
+    fi
+    if [ "$waited" -ge "$session_timeout" ]; then
+      kill "$bridge" 2>/dev/null || true
+      echo "[a72-sim] $name: bridge not ready after ${session_timeout}s" >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "[a72-sim] $name: simulation ready after ${waited}s"
+  local status=0
+  timeout "$session_timeout" "${runner[@]}" "$MICROBLOSSOM_A72_BIN" \
+    --mmio-socket "unix:$socket" "$@" >"$a72_log" 2>&1 || status=$?
+  local bridge_status=0
+  wait "$bridge" || bridge_status=$?
+  if [ "$status" -ne 0 ] || [ "$bridge_status" -ne 0 ]; then
+    tail -n 40 "$a72_log" >&2
+    tail -n 40 "$bridge_log" >&2
+    echo "[a72-sim] $name: A72 exit $status, bridge exit $bridge_status" >&2
+    return 1
+  fi
+  grep -h '^A72_BRIDGE reads=' "$bridge_log"
+}
+
+if [ "$skip_contract" -eq 0 ]; then
+  run_session contract "$contract_graph" direct contract
+  grep -h '^A72_CONTRACT ' "$workdir/contract.a72.log"
+fi
+
+edge_args=()
+if [ -n "$max_defects" ]; then
+  edge_args=(--edge-cases "$max_defects")
+fi
+microblossom_a72_reference generate "$decode_graph" "$workdir/cases.defects" \
+  --cases "$cases" --seed "$seed" --error-rate "$error_rate" "${edge_args[@]}"
+microblossom_a72_reference expected "$decode_graph" "$workdir/cases.defects" "$workdir/expected.txt"
+run_session decode "$decode_graph" "$window" "${window_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
+grep -h -e '^A72_HARDWARE ' -e '^A72_SUMMARY ' -e '^A72_LATENCY ' "$workdir/decode.a72.log"
+microblossom_a72_reference canonical "$decode_graph" "$workdir/cases.defects" \
+  "$workdir/decode.a72.log" "$workdir/observed.txt"
+if cmp "$workdir/expected.txt" "$workdir/observed.txt"; then
+  echo "A72_EXPECTED_MATCH bytes=$(wc -c <"$workdir/expected.txt") sha256=$(sha256sum "$workdir/expected.txt" | cut -d' ' -f1)"
+else
+  diff "$workdir/expected.txt" "$workdir/observed.txt" | head -20 >&2
+  echo "[a72-sim] decode results differ from fusion-blossom's expected file" >&2
+  exit 1
+fi
+
+# The simulated accelerator must be the RTL the vFPGA build uses. SpinalHDL's
+# simulation marks signals it exposes to the simulator; drop those markers.
+if [ -n "${MICROBLOSSOM_A72_APP_RTL:-}" ]; then
+  sim_rtl="$(find "$workdir" -path '*rtl/MicroBlossomBus.v' -newer "$workdir/cases.defects" | sort | tail -n 1)"
+  if [ -z "$sim_rtl" ]; then
+    echo "[a72-sim] no simulated MicroBlossomBus.v found under $workdir" >&2
+    exit 1
+  fi
+  normalize() { sed -e 's# /\* verilator public[a-z_]* \*/ ;$#;#' "$1"; }
+  if diff <(normalize "$MICROBLOSSOM_A72_APP_RTL") <(normalize "$sim_rtl") >"$workdir/rtl-parity.diff"; then
+    echo "A72_RTL_PARITY identical app_rtl_sha256=$(sha256sum "$MICROBLOSSOM_A72_APP_RTL" | cut -d' ' -f1) sim_rtl=$sim_rtl"
+  else
+    head -40 "$workdir/rtl-parity.diff" >&2
+    echo "[a72-sim] simulated RTL differs from the vFPGA build's RTL ($(wc -l <"$workdir/rtl-parity.diff") diff lines)" >&2
+    exit 1
+  fi
+fi
+
+microblossom_a72_reference compare "$decode_graph" "$workdir/cases.defects" \
+  "$workdir/decode.a72.log" | tee "$workdir/compare.log"

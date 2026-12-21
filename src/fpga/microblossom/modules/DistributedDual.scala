@@ -15,6 +15,118 @@ import scala.util.control.Breaks._
 import scala.collection.mutable.ArrayBuffer
 import scala.collection.mutable.Map
 
+object DistributedDual {
+  private[modules] def maxGrowableLeafIndicesInOrder(tree: BinaryTree): IndexedSeq[Int] = {
+    require(tree.nodes.nonEmpty)
+    val leaves = ArrayBuffer[Int]()
+
+    def visit(nodeIndex: Int): Unit = {
+      val node = tree.nodes(nodeIndex)
+      (node.l, node.r) match {
+        case (None, None) => leaves.append(nodeIndex)
+        case (Some(left), Some(right)) =>
+          visit(left.toInt)
+          visit(right.toInt)
+        case _ => throw new IllegalArgumentException("binary tree node must have either zero or two children")
+      }
+    }
+
+    visit(tree.nodes.length - 1)
+    leaves.toIndexedSeq
+  }
+
+  private[modules] val MaxGrowablePipelineFanIn = 16
+
+  private[modules] def reduceMaxGrowable[T <: Data](candidates: Seq[T])(lengthOf: T => UInt): T = {
+    require(candidates.nonEmpty)
+    candidates.reduceBalancedTree { (left, right) =>
+      Mux(lengthOf(left) < lengthOf(right), left, right)
+    }
+  }
+
+  private[modules] def contiguousGroups[T](values: IndexedSeq[T], groupCount: Int): IndexedSeq[IndexedSeq[T]] = {
+    require(values.nonEmpty)
+    require(groupCount > 0 && groupCount <= values.length)
+    (0 until groupCount).map { index =>
+      val from = index * values.length / groupCount
+      val until = (index + 1) * values.length / groupCount
+      values.slice(from, until)
+    }
+  }
+
+  private[modules] def reduceMaxGrowablePipelined[T <: Data](
+      candidates: IndexedSeq[T],
+      pipelineLatency: Int
+  )(lengthOf: T => UInt): T = {
+    require(candidates.nonEmpty)
+    require(pipelineLatency >= 0)
+    if (pipelineLatency == 0) {
+      reduceMaxGrowable(candidates)(lengthOf)
+    } else {
+      val firstBoundaryCapacity = (0 until pipelineLatency).foldLeft(1) { (capacity, _) =>
+        Math.multiplyExact(capacity, MaxGrowablePipelineFanIn)
+      }
+      val totalCapacity = Math.multiplyExact(firstBoundaryCapacity, MaxGrowablePipelineFanIn)
+      require(
+        candidates.length <= totalCapacity,
+        s"${candidates.length} max-growable candidates exceed the $totalCapacity-candidate pipeline capacity"
+      )
+
+      var level = contiguousGroups(candidates, Math.min(candidates.length, firstBoundaryCapacity))
+        .map(group => reduceMaxGrowable(group)(lengthOf))
+      for (stage <- 0 until pipelineLatency) {
+        if (stage > 0) {
+          level = level
+            .grouped(MaxGrowablePipelineFanIn)
+            .map(group => reduceMaxGrowable(group.toIndexedSeq)(lengthOf))
+            .toIndexedSeq
+        }
+        level = level.zipWithIndex.map { case (candidate, index) =>
+          val registered = RegNext(candidate)
+          registered.setName(s"maxGrowablePipeline_${stage}_$index")
+          registered
+        }
+      }
+      reduceMaxGrowable(level)(lengthOf)
+    }
+  }
+
+  private[modules] def conflictLeafIndicesInOrder(tree: BinaryTree): IndexedSeq[Int] = {
+    maxGrowableLeafIndicesInOrder(tree)
+  }
+
+  private[modules] def reduceConflict[T <: Data](candidates: Seq[T])(validOf: T => Bool): T = {
+    require(candidates.nonEmpty)
+    candidates.reduceBalancedTree { (left, right) =>
+      Mux(validOf(left), left, right)
+    }
+  }
+
+  private[modules] def conflictBoundaryGroupCount(candidateCount: Int): Int = {
+    require(candidateCount > 0)
+    1 << (log2Up(candidateCount) / 2)
+  }
+
+  private[modules] def reduceConflictPipelined[T <: Data](
+      candidates: IndexedSeq[T],
+      pipelineLatency: Int
+  )(validOf: T => Bool): T = {
+    require(candidates.nonEmpty)
+    require(pipelineLatency == 0 || pipelineLatency == 1)
+    if (pipelineLatency == 0) {
+      reduceConflict(candidates)(validOf)
+    } else {
+      val groups = contiguousGroups(candidates, conflictBoundaryGroupCount(candidates.length))
+      val registeredWinners = groups.zipWithIndex.map { case (group, index) =>
+        val registered = RegNext(reduceConflict(group)(validOf))
+        registered.setName(s"conflictPipeline_$index")
+        registered
+      }
+      reduceConflict(registeredWinners)(validOf)
+    }
+  }
+}
+
 case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Component {
   ioConfig.contextDepth = config.contextDepth
 
@@ -33,27 +145,43 @@ case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Com
   if (config.contextBits > 0) { broadcastMessage.contextId := io.message.contextId }
   broadcastMessage.isReset := io.message.instruction.isReset
 
-  // delay the signal so that the synthesizer can automatically balancing the registers
-  val broadcastRegInserted = Delay(broadcastMessage, config.broadcastDelay)
-  // broadcastRegInserted.addAttribute("keep")
-  // broadcastRegInserted.addAttribute("mark_debug = \"true\"")
-  // reduce congestion by using global clocking BUFG to propagate the signal
-  broadcastRegInserted.addAttribute("clock_buffer_type = \"BUFG\"")
+  // Apply the configured delay before the graph-sized replication tree. Every
+  // control leaf carries the complete bundle and a reset with the same depth.
+  val broadcastSource = Delay(broadcastMessage, config.broadcastDelay)
+  val controlTopology = ControlFanoutTopology(config.distributedControlConsumerCount)
+  val controlFanout = DistributedDualControlFanout(config, controlTopology.consumerCount)
+  controlFanout.io.message := broadcastSource
 
-  // instantiate vertices, edges and offloaders
-  val vertices = Seq
-    .range(0, config.vertexNum)
-    .map(vertexIndex => new Vertex(config, vertexIndex))
-  val edges = Seq
-    .range(0, config.edgeNum)
-    .map(edgeIndex => new Edge(config, edgeIndex))
-  val offloaders = Seq
-    .range(0, config.offloaderNum)
-    .map(offloaderIndex => new Offloader(config, offloaderIndex))
+  val sourceClockDomain = ClockDomain.current
+  val consumerClockDomains = (0 until controlTopology.leafCount).map { leafIndex =>
+    sourceClockDomain.copy(
+      reset = controlFanout.io.leafResets(leafIndex),
+      config = sourceClockDomain.config.copy(resetActiveLevel = HIGH)
+    )
+  }
+  def controlLeaf(consumerIndex: Int): Int = controlTopology.leafForConsumer(consumerIndex)
+
+  // Instantiate each contiguous graph group under its hierarchy-local reset.
+  // All local domains retain the source clock and reset semantics.
+  val vertices = Seq.range(0, config.vertexNum).map { vertexIndex =>
+    consumerClockDomains(controlLeaf(vertexIndex)) {
+      new Vertex(config, vertexIndex)
+    }
+  }
+  val edges = Seq.range(0, config.edgeNum).map { edgeIndex =>
+    consumerClockDomains(controlLeaf(config.vertexNum + edgeIndex)) {
+      new Edge(config, edgeIndex)
+    }
+  }
+  val offloaders = Seq.range(0, config.offloaderNum).map { offloaderIndex =>
+    consumerClockDomains(controlLeaf(config.vertexNum + config.edgeNum + offloaderIndex)) {
+      new Offloader(config, offloaderIndex)
+    }
+  }
 
   // connect vertex I/O
   for ((vertex, vertexIndex) <- vertices.zipWithIndex) {
-    vertex.io.message := broadcastRegInserted
+    vertex.io.message := controlFanout.io.leafMessages(controlLeaf(vertexIndex))
     for ((edgeIndex, localIndex) <- config.incidentEdgesOf(vertexIndex).zipWithIndex) {
       vertex.io.edgeInputs(localIndex) := edges(edgeIndex).io.stageOutputs
     }
@@ -69,7 +197,7 @@ case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Com
 
   // connect edge I/O
   for ((edge, edgeIndex) <- edges.zipWithIndex) {
-    edge.io.message := broadcastRegInserted
+    edge.io.message := controlFanout.io.leafMessages(controlLeaf(config.vertexNum + edgeIndex))
     val (leftVertex, rightVertex) = config.incidentVerticesOf(edgeIndex)
     edge.io.leftVertexInput := vertices(leftVertex).io.stageOutputs
     edge.io.rightVertexInput := vertices(rightVertex).io.stageOutputs
@@ -87,50 +215,33 @@ case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Com
     offloader.io.edgeInputOffloadGet3 := edges(edgeIndex).io.stageOutputs.offloadGet3
   }
 
-  // build convergecast tree for maxGrowable
-  val maxGrowableConvergcastTree =
-    Vec.fill(config.graph.vertex_edge_binary_tree.nodes.length)(ConvergecastMaxGrowable(config.weightBits))
-  for ((treeNode, index) <- config.graph.vertex_edge_binary_tree.nodes.zipWithIndex) {
-    if (index < config.vertexNum) {
-      val vertexIndex = index
-      maxGrowableConvergcastTree(index) := vertices(vertexIndex).io.maxGrowable
-    } else if (index < config.vertexNum + config.edgeNum) {
-      val edgeIndex = index - config.vertexNum
-      maxGrowableConvergcastTree(index) := edges(edgeIndex).io.maxGrowable
-    } else {
-      val left = maxGrowableConvergcastTree(treeNode.l.get.toInt)
-      val right = maxGrowableConvergcastTree(treeNode.r.get.toInt)
-      when(left.length < right.length) {
-        maxGrowableConvergcastTree(index) := left
-      } otherwise {
-        maxGrowableConvergcastTree(index) := right
-      }
-    }
-  }
-
-  val selectedMaxGrowable =
-    Delay(maxGrowableConvergcastTree(config.graph.vertex_edge_binary_tree.nodes.length - 1), config.convergecastDelay)
+  // Preserve the graph tree's leaf order while balancing the max-growable reduction.
+  val maxGrowableCandidates = vertices.map(_.io.maxGrowable) ++ edges.map(_.io.maxGrowable)
+  val maxGrowableInOrder = DistributedDual
+    .maxGrowableLeafIndicesInOrder(config.graph.vertex_edge_binary_tree)
+    .map(index => maxGrowableCandidates(index))
+  val selectedMaxGrowable = Delay(
+    DistributedDual.reduceMaxGrowablePipelined(
+      maxGrowableInOrder,
+      config.maxGrowablePipelineLatency
+    )(_.length),
+    config.convergecastDelay
+  )
   io.maxGrowable.resizedFrom(selectedMaxGrowable)
 
-  // build convergecast tree of conflict
-  val conflictConvergecastTree =
-    Vec.fill(config.graph.edge_binary_tree.nodes.length)(ConvergecastConflict(config.vertexBits))
-  for ((treeNode, index) <- config.graph.edge_binary_tree.nodes.zipWithIndex) {
-    if (index < config.edgeNum) {
-      val edgeIndex = index
-      conflictConvergecastTree(index) := edges(edgeIndex).io.conflict
-    } else {
-      val left = conflictConvergecastTree(treeNode.l.get.toInt)
-      val right = conflictConvergecastTree(treeNode.r.get.toInt)
-      when(left.valid) {
-        conflictConvergecastTree(index) := left
-      } otherwise {
-        conflictConvergecastTree(index) := right
-      }
-    }
-  }
-  val convergecastedConflict =
-    Delay(conflictConvergecastTree(config.graph.edge_binary_tree.nodes.length - 1), config.convergecastDelay)
+  // Preserve the graph tree's leaf order while balancing the conflict reduction.
+  val conflictCandidates = edges.map(_.io.conflict)
+  val conflictInOrder = DistributedDual
+    .conflictLeafIndicesInOrder(config.graph.edge_binary_tree)
+    .map(index => conflictCandidates(index))
+  val conflictPipelineLatency = Math.min(config.maxGrowablePipelineLatency, 1)
+  val selectedConflict = DistributedDual.reduceConflictPipelined(
+    conflictInOrder,
+    conflictPipelineLatency
+  )(_.valid)
+  val conflictTailLatency =
+    config.maxGrowablePipelineLatency + config.convergecastDelay - conflictPipelineLatency
+  val convergecastedConflict = Delay(selectedConflict, conflictTailLatency)
   io.conflict.resizedFrom(convergecastedConflict)
 
   // build convergecast tree of parity reporter
@@ -144,7 +255,10 @@ case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Com
       }
     }
     val parityReport = parities.reduceBalancedTree(_ ^ _) // XOR
-    io.parityReports(index) := Delay(parityReport, config.convergecastDelay)
+    io.parityReports(index) := Delay(
+      parityReport,
+      config.maxGrowablePipelineLatency + config.convergecastDelay
+    )
   }
 
   def simExecute(instruction: Long): (DataMaxGrowable, DataConflictRaw) = {
@@ -345,6 +459,479 @@ case class DistributedDual(config: DualConfig, ioConfig: DualConfig) extends Com
       }
     }
     preMatchings
+  }
+}
+
+private[modules] case class TaggedMaxGrowable(weightBits: Int, sourceBits: Int) extends Bundle {
+  val length = UInt(weightBits bits)
+  val source = UInt(sourceBits bits)
+}
+
+private[modules] case class MaxGrowableReductionHarness(
+    candidateCount: Int,
+    weightBits: Int,
+    pipelineLatency: Int
+) extends Component {
+  private val sourceBits = log2Up(candidateCount)
+
+  val io = new Bundle {
+    val lengths = in(Vec.fill(candidateCount)(UInt(weightBits bits)))
+    val selectedLength = out(UInt(weightBits bits))
+    val selectedSource = out(UInt(sourceBits bits))
+  }
+
+  val candidates = io.lengths.zipWithIndex.map { case (length, index) =>
+    val candidate = TaggedMaxGrowable(weightBits, sourceBits)
+    candidate.length := length
+    candidate.source := U(index, sourceBits bits)
+    candidate
+  }
+  val selected = DistributedDual.reduceMaxGrowablePipelined(
+    candidates.toIndexedSeq,
+    pipelineLatency
+  )(_.length)
+  io.selectedLength := selected.length
+  io.selectedSource := selected.source
+}
+
+class MaxGrowableReductionTest extends AnyFunSuite {
+  private case class ModelCandidate(length: Int, source: Int)
+
+  private val weightBits = 5
+
+  private def graphConfig(environmentName: String): DualConfig = {
+    val graphPath = sys.env.getOrElse(
+      environmentName,
+      fail(s"$environmentName must name a circuit-level graph")
+    )
+    DualConfig(filename = graphPath)
+  }
+
+  private lazy val circuitD3 = graphConfig("MICROBLOSSOM_CIRCUIT_D3_GRAPH")
+  private lazy val circuitD9 = graphConfig("MICROBLOSSOM_CIRCUIT_D9_GRAPH")
+
+  private lazy val compiledD3 = SimConfig
+    .withConfig(Config.spinal())
+    .workspaceName("max-growable-circuit-d3")
+    .allOptimisation
+    .compile(MaxGrowableReductionHarness(circuitD3.vertexNum + circuitD3.edgeNum, weightBits, 0))
+
+  private lazy val compiledD9 = SimConfig
+    .withConfig(Config.spinal())
+    .workspaceName("max-growable-circuit-d9-pipelined")
+    .allOptimisation
+    .compile(MaxGrowableReductionHarness(circuitD9.vertexNum + circuitD9.edgeNum, weightBits, 2))
+
+  private def select(left: ModelCandidate, right: ModelCandidate): ModelCandidate = {
+    if (left.length < right.length) left else right
+  }
+
+  private def expected(values: IndexedSeq[Int]): ModelCandidate = {
+    values.indices
+      .map(index => ModelCandidate(values(index), index))
+      .reduceLeft(select)
+  }
+
+  private def legacyTreeReduce(tree: BinaryTree, values: IndexedSeq[Int], nodeIndex: Int): ModelCandidate = {
+    val node = tree.nodes(nodeIndex)
+    (node.l, node.r) match {
+      case (None, None) => ModelCandidate(values(nodeIndex), nodeIndex)
+      case (Some(left), Some(right)) =>
+        select(
+          legacyTreeReduce(tree, values, left.toInt),
+          legacyTreeReduce(tree, values, right.toInt)
+        )
+      case _ => fail("binary tree node must have either zero or two children")
+    }
+  }
+
+  private def checkGraphOrdering(config: DualConfig, expectedLeafCount: Int, seed: Long): Unit = {
+    val tree = config.graph.vertex_edge_binary_tree
+    val inOrder = DistributedDual.maxGrowableLeafIndicesInOrder(tree)
+    assert(config.vertexNum + config.edgeNum == expectedLeafCount)
+    assert(inOrder.length == expectedLeafCount)
+    assert(inOrder.distinct.length == expectedLeafCount)
+    assert(inOrder.sorted.sameElements(0 until expectedLeafCount))
+
+    val allEqual = IndexedSeq.fill(expectedLeafCount)(3)
+    assert(legacyTreeReduce(tree, allEqual, tree.nodes.length - 1).source == inOrder.last)
+
+    val random = new scala.util.Random(seed)
+    for (_ <- 0 until 128) {
+      val values = IndexedSeq.fill(expectedLeafCount)(random.nextInt(1 << weightBits))
+      val legacy = legacyTreeReduce(tree, values, tree.nodes.length - 1)
+      val balanced = inOrder.iterator.map(index => ModelCandidate(values(index), index)).reduceLeft(select)
+      assert(balanced == legacy)
+    }
+  }
+
+  private def drive(dut: MaxGrowableReductionHarness, values: IndexedSeq[Int]): Unit = {
+    values.zipWithIndex.foreach { case (value, index) => dut.io.lengths(index) #= value }
+  }
+
+  private def checkOutput(
+      dut: MaxGrowableReductionHarness,
+      reference: ModelCandidate
+  ): Unit = {
+    assert(dut.io.selectedLength.toInt == reference.length)
+    assert(dut.io.selectedSource.toInt == reference.source)
+  }
+
+  test("circuit d3 keeps ordered right-biased random and tie results at zero reduction latency") {
+    assert(circuitD3.vertexNum + circuitD3.edgeNum == 58)
+    assert(circuitD3.distributedControlLatency == 1)
+    assert(circuitD3.broadcastLatency == 1)
+    assert(circuitD3.executeLatency == 0)
+    assert(circuitD3.maxGrowablePipelineLatency == 0)
+    assert(circuitD3.convergecastDelay == 1)
+    assert(circuitD3.readLatency == 2)
+    assert(circuitD3.initiationInterval == 1)
+    checkGraphOrdering(circuitD3, 58, 0x0d3c0deL)
+
+    compiledD3.doSim("ties-and-random") { dut =>
+      val directed = Seq(
+        IndexedSeq.fill(58)(7),
+        IndexedSeq.tabulate(58)(index => if (Set(0, 16, 57).contains(index)) 1 else 9),
+        IndexedSeq.tabulate(58)(index => if (index == 0) 0 else 11)
+      )
+      val random = new scala.util.Random(0x3eedc0deL)
+      val vectors = directed ++ Seq.fill(256)(IndexedSeq.fill(58)(random.nextInt(1 << weightBits)))
+      vectors.foreach { values =>
+        drive(dut, values)
+        sleep(1)
+        checkOutput(dut, expected(values))
+      }
+    }
+  }
+
+  test("circuit d9 keeps ordered right-biased random and tie results at two-cycle reduction latency") {
+    val candidateCount = circuitD9.vertexNum + circuitD9.edgeNum
+    assert(candidateCount == 2170)
+    circuitD9.injectRegisters = Seq("execute2", "update")
+    circuitD9.maxGrowablePipelineLatency = 2
+    assert(circuitD9.distributedControlLatency == 2)
+    assert(circuitD9.broadcastLatency == 2)
+    assert(circuitD9.executeLatency == 2)
+    assert(circuitD9.maxGrowablePipelineLatency == 2)
+    assert(circuitD9.convergecastDelay == 1)
+    assert(circuitD9.readLatency == 7)
+    assert(circuitD9.initiationInterval == 1)
+    checkGraphOrdering(circuitD9, candidateCount, 0x0d9c0deL)
+
+    val firstBoundary = DistributedDual.contiguousGroups(
+      (0 until candidateCount).toIndexedSeq,
+      16 * 16
+    )
+    assert(firstBoundary.length == 256)
+    assert(firstBoundary.forall(group => group.length == 8 || group.length == 9))
+    assert(firstBoundary.flatten.sameElements(0 until candidateCount))
+    assert(firstBoundary.grouped(16).length == 16)
+
+    compiledD9.doSim("ties-random-and-latency") { dut =>
+      dut.clockDomain.forkStimulus(period = 10)
+      val idle = IndexedSeq.fill(candidateCount)((1 << weightBits) - 1)
+      drive(dut, idle)
+      for (_ <- 0 until 3) { dut.clockDomain.waitSampling() }
+
+      val directed = Seq(
+        IndexedSeq.fill(candidateCount)(7),
+        IndexedSeq.tabulate(candidateCount)(index => if (Set(0, 255, 256, 2169).contains(index)) 1 else 9),
+        IndexedSeq.tabulate(candidateCount)(index => if (Set(15, 16, 1023, 2048).contains(index)) 2 else 10),
+        IndexedSeq.tabulate(candidateCount)(index => if (index == 0) 0 else 11)
+      )
+      val random = new scala.util.Random(0x9eedc0deL)
+      val vectors = directed ++ Seq.fill(32)(
+        IndexedSeq.fill(candidateCount)(random.nextInt(1 << weightBits))
+      )
+      val pending = scala.collection.mutable.Queue[ModelCandidate]()
+
+      vectors.foreach { values =>
+        drive(dut, values)
+        pending.enqueue(expected(values))
+        dut.clockDomain.waitSampling()
+        sleep(1)
+        if (pending.length >= 2) {
+          checkOutput(dut, pending.dequeue())
+        }
+      }
+      while (pending.nonEmpty) {
+        drive(dut, idle)
+        dut.clockDomain.waitSampling()
+        sleep(1)
+        checkOutput(dut, pending.dequeue())
+      }
+    }
+  }
+}
+
+private[modules] case class TaggedConflict(payloadBits: Int, sourceBits: Int) extends Bundle {
+  val valid = Bool()
+  val payload = UInt(payloadBits bits)
+  val source = UInt(sourceBits bits)
+}
+
+private[modules] case class ConflictReductionHarness(
+    tree: BinaryTree,
+    candidateCount: Int,
+    payloadBits: Int,
+    pipelineLatency: Int,
+    tailLatency: Int
+) extends Component {
+  private val sourceBits = log2Up(candidateCount)
+
+  val io = new Bundle {
+    val valids = in(Vec.fill(candidateCount)(Bool))
+    val payloads = in(Vec.fill(candidateCount)(UInt(payloadBits bits)))
+    val selectedValid = out(Bool)
+    val selectedPayload = out(UInt(payloadBits bits))
+    val selectedSource = out(UInt(sourceBits bits))
+  }
+
+  val candidates = io.valids.zip(io.payloads).zipWithIndex.map { case ((valid, payload), index) =>
+    val candidate = TaggedConflict(payloadBits, sourceBits)
+    candidate.valid := valid
+    candidate.payload := payload
+    candidate.source := U(index, sourceBits bits)
+    candidate
+  }
+  val inOrder = DistributedDual
+    .conflictLeafIndicesInOrder(tree)
+    .map(index => candidates(index))
+  val selected = Delay(
+    DistributedDual.reduceConflictPipelined(inOrder, pipelineLatency)(_.valid),
+    tailLatency
+  )
+  io.selectedValid := selected.valid
+  io.selectedPayload := selected.payload
+  io.selectedSource := selected.source
+}
+
+class ConflictReductionTest extends AnyFunSuite {
+  private case class InputCandidate(valid: Boolean, payload: Int)
+  private case class ModelCandidate(valid: Boolean, payload: Int, source: Int)
+
+  private val payloadBits = 8
+
+  private def graphConfig(environmentName: String): DualConfig = {
+    val graphPath = sys.env.getOrElse(
+      environmentName,
+      fail(s"$environmentName must name a circuit-level graph")
+    )
+    DualConfig(filename = graphPath)
+  }
+
+  private lazy val circuitD3 = graphConfig("MICROBLOSSOM_CIRCUIT_D3_GRAPH")
+  private lazy val circuitD9 = {
+    val config = graphConfig("MICROBLOSSOM_CIRCUIT_D9_GRAPH")
+    config.injectRegisters = Seq("execute2", "update")
+    config.maxGrowablePipelineLatency = 2
+    config
+  }
+
+  private def pipelineLatency(config: DualConfig): Int = {
+    Math.min(config.maxGrowablePipelineLatency, 1)
+  }
+
+  private def tailLatency(config: DualConfig): Int = {
+    config.maxGrowablePipelineLatency + config.convergecastDelay - pipelineLatency(config)
+  }
+
+  private def totalLatency(config: DualConfig): Int = {
+    pipelineLatency(config) + tailLatency(config)
+  }
+
+  private lazy val compiledD3 = SimConfig
+    .withConfig(Config.spinal())
+    .workspaceName("conflict-circuit-d3")
+    .allOptimisation
+    .compile(
+      ConflictReductionHarness(
+        circuitD3.graph.edge_binary_tree,
+        circuitD3.edgeNum,
+        payloadBits,
+        pipelineLatency(circuitD3),
+        tailLatency(circuitD3)
+      )
+    )
+
+  private lazy val compiledD9 = SimConfig
+    .withConfig(Config.spinal())
+    .workspaceName("conflict-circuit-d9-pipelined")
+    .allOptimisation
+    .compile(
+      ConflictReductionHarness(
+        circuitD9.graph.edge_binary_tree,
+        circuitD9.edgeNum,
+        payloadBits,
+        pipelineLatency(circuitD9),
+        tailLatency(circuitD9)
+      )
+    )
+
+  private def select(left: ModelCandidate, right: ModelCandidate): ModelCandidate = {
+    if (left.valid) left else right
+  }
+
+  private def legacyTreeReduce(
+      tree: BinaryTree,
+      values: IndexedSeq[InputCandidate],
+      nodeIndex: Int
+  ): ModelCandidate = {
+    val node = tree.nodes(nodeIndex)
+    (node.l, node.r) match {
+      case (None, None) =>
+        val value = values(nodeIndex)
+        ModelCandidate(value.valid, value.payload, nodeIndex)
+      case (Some(left), Some(right)) =>
+        select(
+          legacyTreeReduce(tree, values, left.toInt),
+          legacyTreeReduce(tree, values, right.toInt)
+        )
+      case _ => fail("binary tree node must have either zero or two children")
+    }
+  }
+
+  private def expected(config: DualConfig, values: IndexedSeq[InputCandidate]): ModelCandidate = {
+    val tree = config.graph.edge_binary_tree
+    legacyTreeReduce(tree, values, tree.nodes.length - 1)
+  }
+
+  private def orderedExpected(config: DualConfig, values: IndexedSeq[InputCandidate]): ModelCandidate = {
+    DistributedDual
+      .conflictLeafIndicesInOrder(config.graph.edge_binary_tree)
+      .map { index =>
+        val value = values(index)
+        ModelCandidate(value.valid, value.payload, index)
+      }
+      .reduceLeft(select)
+  }
+
+  private def directedVectors(config: DualConfig): Seq[IndexedSeq[InputCandidate]] = {
+    val order = DistributedDual.conflictLeafIndicesInOrder(config.graph.edge_binary_tree)
+    val groups = DistributedDual.contiguousGroups(
+      order,
+      DistributedDual.conflictBoundaryGroupCount(order.length)
+    )
+    val acrossBoundary = Set(groups.head.last, groups(1).head, groups.last.last)
+    Seq(
+      IndexedSeq.fill(config.edgeNum)(InputCandidate(valid = true, payload = 7)),
+      IndexedSeq.tabulate(config.edgeNum)(index => InputCandidate(valid = false, payload = index & 0xff)),
+      IndexedSeq.tabulate(config.edgeNum) { index =>
+        InputCandidate(valid = acrossBoundary.contains(index), payload = 11)
+      },
+      IndexedSeq.tabulate(config.edgeNum) { index =>
+        InputCandidate(valid = index == order.last, payload = 13)
+      }
+    )
+  }
+
+  private def randomVectors(
+      config: DualConfig,
+      count: Int,
+      seed: Long
+  ): Seq[IndexedSeq[InputCandidate]] = {
+    val random = new scala.util.Random(seed)
+    Seq.fill(count)(
+      IndexedSeq.fill(config.edgeNum)(
+        InputCandidate(random.nextInt(4) == 0, random.nextInt(1 << payloadBits))
+      )
+    )
+  }
+
+  private def drive(dut: ConflictReductionHarness, values: IndexedSeq[InputCandidate]): Unit = {
+    values.zipWithIndex.foreach { case (value, index) =>
+      dut.io.valids(index) #= value.valid
+      dut.io.payloads(index) #= value.payload
+    }
+  }
+
+  private def checkOutput(dut: ConflictReductionHarness, reference: ModelCandidate): Unit = {
+    assert(dut.io.selectedValid.toBoolean == reference.valid)
+    assert(dut.io.selectedPayload.toInt == reference.payload)
+    assert(dut.io.selectedSource.toInt == reference.source)
+  }
+
+  private def runVectors(
+      dut: ConflictReductionHarness,
+      config: DualConfig,
+      vectors: Seq[IndexedSeq[InputCandidate]]
+  ): Unit = {
+    val idle = IndexedSeq.fill(config.edgeNum)(InputCandidate(valid = false, payload = 0))
+    val latency = totalLatency(config)
+    val pending = scala.collection.mutable.Queue[ModelCandidate]()
+
+    drive(dut, idle)
+    for (_ <- 0 to latency) { dut.clockDomain.waitSampling() }
+
+    vectors.foreach { values =>
+      val reference = expected(config, values)
+      assert(orderedExpected(config, values) == reference)
+      drive(dut, values)
+      pending.enqueue(reference)
+      dut.clockDomain.waitSampling()
+      sleep(1)
+      if (pending.length >= latency) {
+        checkOutput(dut, pending.dequeue())
+      }
+    }
+    while (pending.nonEmpty) {
+      drive(dut, idle)
+      dut.clockDomain.waitSampling()
+      sleep(1)
+      checkOutput(dut, pending.dequeue())
+    }
+  }
+
+  test("circuit d3 preserves conflict priority and one-cycle alignment") {
+    assert(circuitD3.edgeNum == 39)
+    assert(circuitD3.distributedControlLatency == 1)
+    assert(circuitD3.broadcastLatency == 1)
+    assert(circuitD3.executeLatency == 0)
+    assert(circuitD3.maxGrowablePipelineLatency == 0)
+    assert(circuitD3.convergecastDelay == 1)
+    assert(pipelineLatency(circuitD3) == 0)
+    assert(tailLatency(circuitD3) == 1)
+    assert(circuitD3.readLatency == 2)
+    assert(circuitD3.initiationInterval == 1)
+
+    compiledD3.doSim("equal-valid-priority-random-latency") { dut =>
+      dut.clockDomain.forkStimulus(period = 10)
+      runVectors(
+        dut,
+        circuitD3,
+        directedVectors(circuitD3) ++ randomVectors(circuitD3, 256, 0x3c0ff1c7L)
+      )
+    }
+  }
+
+  test("circuit d9 moves one conflict cycle into an ordered internal boundary") {
+    val order = DistributedDual.conflictLeafIndicesInOrder(circuitD9.graph.edge_binary_tree)
+    assert(circuitD9.edgeNum == 1737)
+    assert(order.length == circuitD9.edgeNum)
+    assert(order.distinct.length == circuitD9.edgeNum)
+    assert(order.sorted.sameElements(0 until circuitD9.edgeNum))
+    assert(DistributedDual.conflictBoundaryGroupCount(circuitD9.edgeNum) == 32)
+    val groups = DistributedDual.contiguousGroups(order, 32)
+    assert(groups.forall(group => group.length == 54 || group.length == 55))
+    assert(groups.flatten == order)
+    assert(circuitD9.distributedControlLatency == 2)
+    assert(circuitD9.broadcastLatency == 2)
+    assert(circuitD9.executeLatency == 2)
+    assert(circuitD9.maxGrowablePipelineLatency == 2)
+    assert(circuitD9.convergecastDelay == 1)
+    assert(pipelineLatency(circuitD9) == 1)
+    assert(tailLatency(circuitD9) == 2)
+    assert(circuitD9.readLatency == 7)
+    assert(circuitD9.initiationInterval == 1)
+
+    compiledD9.doSim("equal-valid-priority-random-latency") { dut =>
+      dut.clockDomain.forkStimulus(period = 10)
+      runVectors(
+        dut,
+        circuitD9,
+        directedVectors(circuitD9) ++ randomVectors(circuitD9, 32, 0x9c0ff1c7L)
+      )
+    }
   }
 }
 

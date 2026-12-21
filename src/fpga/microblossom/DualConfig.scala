@@ -7,6 +7,15 @@ import collection.mutable.ArrayBuffer
 import org.scalatest.funsuite.AnyFunSuite
 
 object DualConfig {
+  val DistributedControlMaxFanout = 32
+
+  def distributedControlDepth(consumerCount: Int): Int = {
+    require(consumerCount > 0)
+    Iterator
+      .iterate(consumerCount)(count => (count + DistributedControlMaxFanout - 1) / DistributedControlMaxFanout)
+      .indexWhere(_ <= DistributedControlMaxFanout)
+  }
+
   def version = Integer.parseInt("24" + "01" + "23" + "c0", 16) // year - month - date - 'c'revision
 }
 
@@ -15,6 +24,7 @@ case class DualConfig(
     var weightBits: Int = 26,
     var broadcastDelay: Int = 0,
     var convergecastDelay: Int = 1, // the write or register update takes 1 clock cycle, so delay the output by 1
+    var maxGrowablePipelineLatency: Int = 0,
     var instructionBufferDepth: Int = 4, // buffer write instructions for higher throughput, must be a power of 2
     var contextDepth: Int = 1, // how many different contexts are supported
     var conflictChannels: Int = 1, // how many conflicts are collected at once in parallel
@@ -44,13 +54,17 @@ case class DualConfig(
   def IndexNone = (1 << vertexBits) - 1
   def LengthNone = (1 << weightBits) - 1
   def supportContextSwitching = contextBits > 0
+  def distributedControlConsumerCount = vertexNum + edgeNum + offloaderNum
+  def distributedControlLatency = DualConfig.distributedControlDepth(distributedControlConsumerCount)
+  def broadcastLatency = broadcastDelay + distributedControlLatency
   def executeLatency = { // from sending the command to the time it's safe to write to the same context again
     // when context switching, 2 cycles delay due to memory fetch and write
     val contextDelay = 2 * (contextDepth != 1).toInt
     injectRegisters.length + contextDelay
   }
+  def initiationInterval = 1
   def readLatency = { // from sending the command to receiving the obstacle
-    broadcastDelay + convergecastDelay + executeLatency
+    broadcastLatency + executeLatency + maxGrowablePipelineLatency + convergecastDelay
   }
   def layerFusion = {
     graph.layer_fusion match {
@@ -290,6 +304,8 @@ case class DualConfig(
     assert(weightBits <= 30)
     assert(weightBits > 0)
     assert(contextDepth > 0)
+    assert(maxGrowablePipelineLatency >= 0)
+    assert(injectRegisters.distinct.length == injectRegisters.length)
     instructionSpec.sanityCheck()
   }
 }
