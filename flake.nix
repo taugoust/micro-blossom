@@ -554,6 +554,15 @@
             cp ${microblossomA72AcceleratorRtl}/accelerator-manifest.json "$out/"
           '';
 
+          # The same accelerator and window as one QShell slot of a V80 shell
+          # with the A72 (src/a72/qshell-slot): only the vFPGA top differs.
+          # The tree is a QShell application source directory.
+          microblossomA72QshellSlotSource = pkgs.runCommand "microblossom-a72-qshell-slot-source" { } ''
+            cp -R ${microblossomA72VfpgaSource}/. "$out"
+            chmod -R u+w "$out"
+            cp ${./src/a72/qshell-slot/vfpga_top.svh} "$out/vfpga_top.svh"
+          '';
+
           microblossomA72SimE2e = pkgs.writeShellApplication {
             name = "microblossom-a72-sim-e2e";
             runtimeInputs = [
@@ -2121,6 +2130,7 @@
           microblossom-a72-sim-e2e = microblossomA72SimE2e;
           microblossom-a72-accelerator-rtl = microblossomA72AcceleratorRtl;
           microblossom-a72-vfpga-source = microblossomA72VfpgaSource;
+          microblossom-a72-qshell-slot-source = microblossomA72QshellSlotSource;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
