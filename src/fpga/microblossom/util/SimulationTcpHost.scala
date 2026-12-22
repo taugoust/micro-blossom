@@ -93,6 +93,9 @@ case class SimulationConfig(
       .withConfig(Config.spinal())
       .workspacePath(workspacePath)
       .workspaceName(name)
+    // compiled simulations are cached by design hash; a shared cache lets concurrent hosts of
+    // the same accelerator skip the Verilator build
+    sys.env.get("MICROBLOSSOM_SIM_CACHE").foreach(path => simConfig.cachePath(path))
     if (withWaveform) {
       println("view waveform: `gtkwave %s/%s/hosted.fst`".format(workspacePath, name))
       simConfig.withFstWave
