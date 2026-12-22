@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=master";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=develop";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -132,6 +132,17 @@
           doctor = inputs."doctor-cluster-xilinx".lib.mkXilinxContext { inherit pkgs system; };
           xilinxShareRoot = doctor.xilinxShareRoot;
           coyoteTools = coyoteNix.lib.mkTools {
+            inherit pkgs xilinxShareRoot;
+            coyoteRoot = coyote;
+            platforms = systems;
+            extraRuntimeInputs = lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [
+              doctor.xilinxShell
+            ];
+          };
+          # The R5 path uses the coyote-nix that QShell's V80 R5 shell was built
+          # with, so the application, firmware and shell share one flow.
+          r5CoyoteNix = qshell.inputs."coyote-nix";
+          r5CoyoteTools = r5CoyoteNix.lib.mkTools {
             inherit pkgs xilinxShareRoot;
             coyoteRoot = coyote;
             platforms = systems;
@@ -1590,9 +1601,9 @@
             cp -r ${./src/cpu/r5-service}/. "$out/"
             cp -r ${coyote}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
           '';
-          r5ServiceFirmware = coyoteNix.lib.mkCoyoteR5FirmwarePackage {
+          r5ServiceFirmware = r5CoyoteNix.lib.mkCoyoteR5FirmwarePackage {
             inherit pkgs;
-            tools = coyoteTools;
+            tools = r5CoyoteTools;
             pname = "microblossom-d3-r5-service-firmware";
             src = r5ServiceSource;
             platformContract = r5PlatformContract;
@@ -1649,9 +1660,9 @@
                 mv "$out/core-manifest.json.tmp" "$out/core-manifest.json"
               '';
 
-          d3QshellCoprocessorApp = coyoteNix.lib.mkCoyoteAppPackage {
+          d3QshellCoprocessorApp = r5CoyoteNix.lib.mkCoyoteAppPackage {
             inherit pkgs xilinxShareRoot;
-            tools = coyoteTools;
+            tools = r5CoyoteTools;
             coyoteRoot = coyote;
             xilinxShell = doctor.xilinxShell;
             hwSource = d3QshellCoprocessorAppHwSource;
