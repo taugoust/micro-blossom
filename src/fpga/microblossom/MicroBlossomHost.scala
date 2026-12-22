@@ -101,6 +101,9 @@ object MicroBlossomHost extends SimulationTcpHost("MicroBlossomHost") {
               assert(parameters.length == 1)
               val abbrev = parameters(0).toBoolean
               outStream.println(dut.simSnapshot(abbrev).noSpacesSortKeys)
+            } else if (command == "cycle()") {
+              // fast-clock edges since the simulation started; time only advances while a command executes
+              outStream.println(s"$cycleCounter")
             } else if (command == "pre_matchings()") {
               outStream.println(dut.simPreMatchings().asJson.noSpacesSortKeys)
             } else {

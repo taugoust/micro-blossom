@@ -82,6 +82,7 @@
             "src/cpu/blossom/src/bin/generate_nix_fixture.rs"
             "src/cpu/blossom/src/bin/microblossom_a72_mmio_bridge.rs"
             "src/cpu/blossom/src/bin/microblossom_a72_reference.rs"
+            "src/cpu/blossom/src/bin/microblossom_graph_from_initializer.rs"
             "src/cpu/blossom/src/bin/microblossom_d3_qshell_coyote.rs"
             "src/cpu/blossom/src/dual_module_qshell.rs"
             "src/cpu/blossom/src/util.rs"
@@ -454,7 +455,7 @@
             // {
               pname = "microblossom-a72-sim-tools";
               cargoArtifacts = hostCargoArtifacts;
-              cargoExtraArgs = "--locked --bin microblossom_a72_mmio_bridge --bin microblossom_a72_reference";
+              cargoExtraArgs = "--locked --bin microblossom_a72_mmio_bridge --bin microblossom_a72_reference --bin microblossom_graph_from_initializer";
               doCheck = false;
               meta = {
                 description = "32-bit MMIO simulation bridge and MWPM reference checker for the A72 decoder";

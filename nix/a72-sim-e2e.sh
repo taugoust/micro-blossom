@@ -30,9 +30,17 @@ usage() {
 usage: microblossom-a72-sim-e2e [--cases N] [--seed S] [--error-rate P] [--workdir DIR]
                                 [--decode-graph GRAPH.json] [--contract-graph GRAPH.json]
                                 [--skip-contract] [--timeout SECONDS] [--repeat N]
+                                [--cases-file CASES.defects] [--cycle-trace] [--corrections]
        microblossom-a72-sim-e2e --serve SOCKET [--workdir DIR]
          serve the simulated vFPGA accelerator (decode graph, vFPGA window) at
          SOCKET for one external A72 client, then exit with the bridge
+
+  --cases-file   decode the given syndromes (embedded defects format) instead
+                 of generated ones
+  --cycle-trace  record the simulated accelerator cycles of every decode-session
+                 access in WORKDIR/decode.cycles
+  --corrections  write the correction edges and counters of every decoded case
+                 to WORKDIR/corrections.jsonl
 EOF
 }
 
@@ -44,6 +52,9 @@ session_timeout=1800
 skip_contract=0
 repeat=2
 serve=""
+cases_file=""
+cycle_trace=0
+write_corrections=0
 contract_graph="${MICROBLOSSOM_A72_CONTRACT_GRAPH:?}"
 decode_graph="${MICROBLOSSOM_A72_DECODE_GRAPH:?}"
 while [ $# -gt 0 ]; do
@@ -58,6 +69,9 @@ while [ $# -gt 0 ]; do
     --timeout) session_timeout="$2"; shift 2 ;;
     --repeat) repeat="$2"; shift 2 ;;
     --serve) serve="$2"; shift 2 ;;
+    --cases-file) cases_file="$2"; shift 2 ;;
+    --cycle-trace) cycle_trace=1; shift ;;
+    --corrections) write_corrections=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -96,15 +110,21 @@ echo "[a72-sim] workdir: $workdir"
 echo "[a72-sim] binary: ${runner[*]:-(native)} $MICROBLOSSOM_A72_BIN"
 file "$MICROBLOSSOM_A72_BIN" | sed 's/^/[a72-sim] /' || true
 
-# run_session NAME GRAPH WINDOW A72_ARGS...
+# run_session NAME GRAPH WINDOW BRIDGE_ARGS -- A72_ARGS...
 run_session() {
   local name="$1" graph="$2" session_window="$3"
   shift 3
+  local bridge_args=()
+  while [ "$1" != -- ]; do
+    bridge_args+=("$1")
+    shift
+  done
+  shift
   local socket="$workdir/$name.sock"
   local bridge_log="$workdir/$name.bridge.log"
   local a72_log="$workdir/$name.a72.log"
   rm -f "$socket"
-  (cd "$workdir" && exec microblossom_a72_mmio_bridge "$graph" "$socket" --window "$session_window") >"$bridge_log" 2>&1 &
+  (cd "$workdir" && exec microblossom_a72_mmio_bridge "$graph" "$socket" --window "$session_window" "${bridge_args[@]}") >"$bridge_log" 2>&1 &
   local bridge=$!
   local waited=0
   until grep -q '^A72_BRIDGE ready' "$bridge_log" 2>/dev/null; do
@@ -137,7 +157,7 @@ run_session() {
 }
 
 if [ "$skip_contract" -eq 0 ]; then
-  run_session contract "$contract_graph" direct contract
+  run_session contract "$contract_graph" direct -- contract
   grep -h '^A72_CONTRACT ' "$workdir/contract.a72.log"
 fi
 
@@ -145,10 +165,18 @@ edge_args=()
 if [ -n "$max_defects" ]; then
   edge_args=(--edge-cases "$max_defects")
 fi
-microblossom_a72_reference generate "$decode_graph" "$workdir/cases.defects" \
-  --cases "$cases" --seed "$seed" --error-rate "$error_rate" "${edge_args[@]}"
+if [ -n "$cases_file" ]; then
+  cp "$cases_file" "$workdir/cases.defects"
+else
+  microblossom_a72_reference generate "$decode_graph" "$workdir/cases.defects" \
+    --cases "$cases" --seed "$seed" --error-rate "$error_rate" "${edge_args[@]}"
+fi
 microblossom_a72_reference expected "$decode_graph" "$workdir/cases.defects" "$workdir/expected.txt"
-run_session decode "$decode_graph" "$window" "${window_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
+decode_bridge_args=()
+if [ "$cycle_trace" -eq 1 ]; then
+  decode_bridge_args=(--cycle-trace "$workdir/decode.cycles")
+fi
+run_session decode "$decode_graph" "$window" "${decode_bridge_args[@]}" -- "${window_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
 grep -h -e '^A72_HARDWARE ' -e '^A72_SUMMARY ' -e '^A72_LATENCY ' "$workdir/decode.a72.log"
 microblossom_a72_reference canonical "$decode_graph" "$workdir/cases.defects" \
   "$workdir/decode.a72.log" "$workdir/observed.txt"
@@ -162,7 +190,8 @@ fi
 
 # The simulated accelerator must be the RTL the vFPGA build uses. SpinalHDL's
 # simulation marks signals it exposes to the simulator; drop those markers.
-if [ -n "${MICROBLOSSOM_A72_APP_RTL:-}" ]; then
+# The vFPGA build carries the default decode graph, so another graph skips it.
+if [ -n "${MICROBLOSSOM_A72_APP_RTL:-}" ] && [ "$decode_graph" = "$MICROBLOSSOM_A72_DECODE_GRAPH" ]; then
   sim_rtl="$(find "$workdir" -path '*rtl/MicroBlossomBus.v' -newer "$workdir/cases.defects" | sort | tail -n 1)"
   if [ -z "$sim_rtl" ]; then
     echo "[a72-sim] no simulated MicroBlossomBus.v found under $workdir" >&2
@@ -180,3 +209,8 @@ fi
 
 microblossom_a72_reference compare "$decode_graph" "$workdir/cases.defects" \
   "$workdir/decode.a72.log" | tee "$workdir/compare.log"
+
+if [ "$write_corrections" -eq 1 ]; then
+  microblossom_a72_reference corrections "$decode_graph" "$workdir/cases.defects" \
+    "$workdir/decode.a72.log" "$workdir/corrections.jsonl"
+fi

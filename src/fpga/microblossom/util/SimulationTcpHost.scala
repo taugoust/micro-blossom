@@ -40,6 +40,7 @@ class SimulationTcpHost(val simulationName: String, val cleanFileOnDisconnect: B
   val port = Integer.parseInt(args(1))
   val name = args(2)
   val socket = new Socket(hostname, port)
+  socket.setTcpNoDelay(true) // one short line per command: do not wait for delayed ACKs
   val workspacePath = s"./simWorkspace/${simulationName}"
   val outStream = new PrintWriter(socket.getOutputStream, true)
   val inStream = new BufferedReader(new InputStreamReader(socket.getInputStream))
