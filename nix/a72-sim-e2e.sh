@@ -120,7 +120,11 @@ run_session() {
     shift
   done
   shift
-  local socket="$workdir/$name.sock"
+  # Unix socket paths are limited to 107 bytes, so the socket lives in a short temporary
+  # directory rather than in a possibly deep workdir.
+  local socket_dir
+  socket_dir="$(mktemp -d "${TMPDIR:-/tmp}/mb-a72.XXXXXX")"
+  local socket="$socket_dir/$name.sock"
   local bridge_log="$workdir/$name.bridge.log"
   local a72_log="$workdir/$name.a72.log"
   rm -f "$socket"
@@ -153,6 +157,7 @@ run_session() {
     echo "[a72-sim] $name: A72 exit $status, bridge exit $bridge_status" >&2
     return 1
   fi
+  rm -rf "$socket_dir"
   grep -h '^A72_BRIDGE reads=' "$bridge_log"
 }
 
