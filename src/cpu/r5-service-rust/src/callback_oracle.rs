@@ -14,12 +14,19 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 
 const HARDWARE_VERSION: u32 = 0x2401_23c0;
-const HARDWARE_FLAGS: u16 = (1 << 0) | (1 << 3) | (1 << 5);
+const HARDWARE_FLAGS: u16 = (1 << 0)
+    | (1 << 3)
+    | (1 << 5)
+    | if cfg!(feature = "offloading") {
+        1 << 1
+    } else {
+        0
+    };
 const CALLBACK_FAILURE: u16 = 1;
 
-struct CorpusCase {
+pub(crate) struct CorpusCase {
     name: &'static str,
-    defects: &'static [u16],
+    pub(crate) defects: &'static [u16],
     expect_blossom: bool,
 }
 
@@ -94,7 +101,7 @@ const D9_CASES: &[CorpusCase] = &[
     },
 ];
 
-fn corpus() -> &'static [CorpusCase] {
+pub(crate) fn corpus() -> &'static [CorpusCase] {
     match (graph::VERTEX_COUNT, graph::EDGE_COUNT) {
         (19, 39) => D3_CASES,
         (433, 1737) => D9_CASES,
@@ -137,7 +144,7 @@ fn optional_node(value: micro_blossom_nostd::util::OptionCompactNodeIndex) -> u1
         .unwrap_or(u16::MAX)
 }
 
-struct SoftwareAccelerator {
+pub(crate) struct SoftwareAccelerator {
     driver: DualModuleCombDriver,
     hardware_version: u32,
     hardware_vertex_bits: u8,
@@ -145,6 +152,8 @@ struct SoftwareAccelerator {
     hardware_num_layers: u8,
     maximum_growth: CompactWeight,
     pending_readout: Option<(u64, u64)>,
+    /// edges the model matched by itself before the last reset
+    last_pre_matching: Vec<usize>,
     callback_calls: u32,
     fail_callback_at: Option<u32>,
     set_blossom_writes: u32,
@@ -153,13 +162,13 @@ struct SoftwareAccelerator {
 }
 
 impl SoftwareAccelerator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let initializer = initializer();
         let positions = vec![VisualizePosition::new(0.0, 0.0, 0.0); graph::VERTEX_COUNT];
         let accelerator_graph = MicroBlossomSingle::new(&initializer, &positions);
         let mut config = DualCombConfig::default();
         config.log_instructions = true;
-        config.sim_config.support_offloading = false;
+        config.sim_config.support_offloading = cfg!(feature = "offloading");
         config.sim_config.support_layer_fusion = false;
         Self {
             driver: DualModuleCombDriver::new(accelerator_graph, config),
@@ -169,6 +178,7 @@ impl SoftwareAccelerator {
             hardware_num_layers: graph::NUM_LAYERS,
             maximum_growth: CompactWeight::MAX,
             pending_readout: None,
+            last_pre_matching: Vec::new(),
             callback_calls: 0,
             fail_callback_at: None,
             set_blossom_writes: 0,
@@ -278,6 +288,7 @@ impl SoftwareAccelerator {
             0x010 if strobe == 0xff && value >> 48 == 0 && (value >> 32) as u16 == 0 => {
                 let instruction = value as u32;
                 if instruction == 0x24 {
+                    self.last_pre_matching = self.driver.pre_matching_edges();
                     DualStacklessDriver::reset(&mut self.driver);
                     self.pending_readout = None;
                     self.maximum_growth = CompactWeight::MAX;
@@ -372,6 +383,30 @@ fn defects_le(defects: &[u16]) -> Vec<u8> {
 
 fn decode(accelerator: &mut SoftwareAccelerator, defects: &[u16]) -> (u16, Vec<u16>, u16) {
     let _guard = test_decode_guard();
+    decode_locked(accelerator, defects)
+}
+
+/// Decodes and returns the pairs the decoder recovered, under one lock.
+#[cfg(feature = "offloading")]
+fn decode_prematched(
+    accelerator: &mut SoftwareAccelerator,
+    defects: &[u16],
+) -> ((u16, Vec<u16>, u16), BTreeSet<(u16, u16, bool)>) {
+    let _guard = test_decode_guard();
+    let result = decode_locked(accelerator, defects);
+    let recovered = crate::decoder::LAST_PREMATCHED
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .collect();
+    (result, recovered)
+}
+
+pub(crate) fn decode_locked(
+    accelerator: &mut SoftwareAccelerator,
+    defects: &[u16],
+) -> (u16, Vec<u16>, u16) {
     let encoded = defects_le(defects);
     let mut corrections = vec![0x55aa; graph::MAX_CORRECTION_EDGES];
     let mut correction_count = u16::MAX;
@@ -517,7 +552,7 @@ fn hardware_identity_and_mmio_faults_fail_closed() {
         match mutate {
             0 => accelerator.hardware_version ^= 1,
             1 => accelerator.hardware_vertex_bits ^= 1,
-            2 => accelerator.hardware_flags |= 1 << 1,
+            2 => accelerator.hardware_flags ^= 1 << 1,
             3 => accelerator.hardware_num_layers ^= 1,
             4 => accelerator.hardware_num_layers = 0,
             _ => unreachable!(),
@@ -577,4 +612,135 @@ fn malformed_inputs_and_nonconvergence_are_bounded() {
     assert_eq!(operations as u32, MAX_MMIO_OPERATIONS);
     // Three more calls verify and reset the accelerator before the decode (not counted).
     assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 3);
+}
+
+/// Pairs of pre-matched edges: (defect, peer defect or virtual vertex, peer is a defect).
+#[cfg(feature = "offloading")]
+fn pre_matched_pairs(edges: &[usize]) -> BTreeSet<(u16, u16, bool)> {
+    edges
+        .iter()
+        .map(|&edge_index| {
+            let edge = graph::WEIGHTED_EDGES[edge_index];
+            let (left, right) = (edge.left(), edge.right());
+            if graph::is_virtual(left) {
+                (right, left, false)
+            } else if graph::is_virtual(right) {
+                (left, right, false)
+            } else {
+                (left.min(right), left.max(right), true)
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "offloading")]
+fn pair_weight(pair: &(u16, u16, bool)) -> u32 {
+    graph::WEIGHTED_EDGES
+        .iter()
+        .filter(|edge| {
+            (edge.left(), edge.right()) == (pair.0, pair.1)
+                || (edge.left(), edge.right()) == (pair.1, pair.0)
+        })
+        .map(|edge| edge.weight() as u32)
+        .min()
+        .expect("recovered pair is not a graph edge")
+}
+
+/// Syndromes of independent edge errors, `rate` per edge, from a fixed seed.
+#[cfg(feature = "offloading")]
+fn random_syndromes(count: usize, rate: f64, seed: u64) -> Vec<Vec<u16>> {
+    let mut state = seed | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (0..count)
+        .map(|_| {
+            let mut parity = vec![false; graph::VERTEX_COUNT];
+            for edge in graph::WEIGHTED_EDGES.iter() {
+                if next() < rate {
+                    parity[edge.left() as usize] ^= true;
+                    parity[edge.right() as usize] ^= true;
+                }
+            }
+            (0..graph::VERTEX_COUNT as u16)
+                .filter(|&vertex| parity[vertex as usize] && !graph::is_virtual(vertex))
+                .collect()
+        })
+        .collect()
+}
+
+/// The recovered pairs of every decode equal the pairs the offloading model
+/// matched by itself; decodes stay minimum-weight.
+#[cfg(feature = "offloading")]
+#[test]
+fn offloading_recovers_the_accelerator_pre_matchings() {
+    let initializer = initializer();
+    let cases: usize = option_env!("MICROBLOSSOM_R5_RANDOM_CASES")
+        .map(|value| value.parse().expect("MICROBLOSSOM_R5_RANDOM_CASES"))
+        .unwrap_or(300);
+    let rate: f64 = option_env!("MICROBLOSSOM_R5_RANDOM_RATE")
+        .map(|value| value.parse().expect("MICROBLOSSOM_R5_RANDOM_RATE"))
+        .unwrap_or(if graph::VERTEX_COUNT == 19 {
+            0.03
+        } else {
+            0.003
+        });
+    let mut syndromes: Vec<(String, Vec<u16>)> = corpus()
+        .iter()
+        .map(|case| (case.name.to_string(), case.defects.to_vec()))
+        .collect();
+    for (index, defects) in random_syndromes(cases, rate, 0x5eed_0ff1_0ad5)
+        .into_iter()
+        .enumerate()
+    {
+        syndromes.push((format!("random-{index}"), defects));
+    }
+    let mut accelerator = SoftwareAccelerator::new();
+    let (mut identical, mut equal_weight, mut with_prematch, mut prematched_defects) =
+        (0usize, 0usize, 0usize, 0usize);
+    for (name, defects) in &syndromes {
+        let case = CorpusCase {
+            name: Box::leak(name.clone().into_boxed_str()),
+            defects: Box::leak(defects.clone().into_boxed_slice()),
+            expect_blossom: false,
+        };
+        // an empty syndrome is decoded without the accelerator, which then reports nothing
+        accelerator.last_pre_matching.clear();
+        let ((status, corrections, _), recovered) =
+            decode_prematched(&mut accelerator, case.defects);
+        assert_eq!(status, MICROBLOSSOM_DECODE_OK, "{name}: {defects:?}");
+        assert_semantic_correction(&initializer, &case, &corrections);
+        let actual = pre_matched_pairs(&accelerator.last_pre_matching);
+        if !actual.is_empty() {
+            with_prematch += 1;
+            prematched_defects += actual.iter().map(|pair| 1 + pair.2 as usize).sum::<usize>();
+        }
+        if recovered == actual {
+            identical += 1;
+            continue;
+        }
+        let covered = |pairs: &BTreeSet<(u16, u16, bool)>| -> BTreeSet<u16> {
+            pairs
+                .iter()
+                .flat_map(|&(a, b, peer)| if peer { vec![a, b] } else { vec![a] })
+                .collect()
+        };
+        let weight =
+            |pairs: &BTreeSet<(u16, u16, bool)>| -> u32 { pairs.iter().map(pair_weight).sum() };
+        assert!(
+            covered(&recovered) == covered(&actual) && weight(&recovered) == weight(&actual),
+            "{name}: recovered {recovered:?} differ from the model's pre-matchings {actual:?}"
+        );
+        equal_weight += 1;
+    }
+    assert!(with_prematch > 0, "no decode exercised pre-matching");
+    println!(
+        "MICROBLOSSOM_R5_PREMATCH_MODEL_PASS graph={} decodes={} with_prematch={with_prematch} \
+         prematched_defects={prematched_defects} identical={identical} equal_weight={equal_weight}",
+        graph::GRAPH_ID,
+        syndromes.len()
+    );
 }

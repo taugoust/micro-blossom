@@ -1357,6 +1357,7 @@ dependencies = [
  "fusion-blossom",
  "micro-blossom",
  "micro-blossom-nostd",
+ "serde_json",
 ]
 
 [[package]]

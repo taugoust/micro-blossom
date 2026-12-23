@@ -603,6 +603,14 @@ static uint16_t production_singleton_operations;
  * (two reads and the reset write); they are not counted in the decode's operations. */
 #define PREPARE_CALLS 3u
 
+/* An offloading accelerator matches isolated pairs itself, so the decoder
+ * needs fewer MMIO operations for the same syndrome. */
+#if defined(MICROBLOSSOM_OFFLOADING)
+#define EXPECTED_OPERATIONS(plain, offloading) (offloading)
+#else
+#define EXPECTED_OPERATIONS(plain, offloading) (plain)
+#endif
+
 static void assert_success_trace(uint16_t operations, uint16_t expected_operations) {
     static const uint16_t exact_aperture[] = {
         UINT16_C(0x000), UINT16_C(0x008), UINT16_C(0x010), UINT16_C(0x018),
@@ -839,28 +847,34 @@ static void test_decode_boundaries(void) {
         static const uint16_t direct_pair[] = {0u, 3u};
         decode_semantic_case("empty", (const void *)0, 0u, 0u, 0u);
         decode_semantic_case("singleton-smoke", singleton_smoke, 1u, 12u,
-                             10u);
-        production_singleton_operations = 10u;
-        decode_semantic_case("direct-pair", direct_pair, 2u, 14u, 12u);
+                             EXPECTED_OPERATIONS(10u, 6u));
+        production_singleton_operations = EXPECTED_OPERATIONS(10u, 6u);
+        decode_semantic_case("direct-pair", direct_pair, 2u, 14u,
+                             EXPECTED_OPERATIONS(12u, 7u));
         if (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u) {
             static const uint16_t singleton_other[] = {18u};
             static const uint16_t four_defects[] = {0u, 7u, 14u, 18u};
             static const uint16_t blossom_case[] = {0u, 3u, 4u, 13u};
             static const uint16_t tied_pair[] = {3u, 6u};
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 10u);
-            decode_semantic_case("four-defect", four_defects, 4u, 36u, 32u);
-            decode_semantic_case("blossom", blossom_case, 4u, 28u, 29u);
-            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 26u, 16u);
+                                 EXPECTED_OPERATIONS(10u, 6u));
+            decode_semantic_case("four-defect", four_defects, 4u, 36u,
+                                 EXPECTED_OPERATIONS(32u, 28u));
+            decode_semantic_case("blossom", blossom_case, 4u, 28u,
+                                 EXPECTED_OPERATIONS(29u, 27u));
+            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 26u,
+                                 EXPECTED_OPERATIONS(16u, 16u));
         } else {
             static const uint16_t singleton_other[] = {432u};
             static const uint16_t four_defects[] = {0u, 147u, 294u, 432u};
             static const uint16_t tied_pair[] = {0u, 6u};
             assert(MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u);
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 10u);
-            decode_semantic_case("four-defect", four_defects, 4u, 48u, 25u);
-            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u, 16u);
+                                 EXPECTED_OPERATIONS(10u, 6u));
+            decode_semantic_case("four-defect", four_defects, 4u, 48u,
+                                 EXPECTED_OPERATIONS(25u, 9u));
+            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u,
+                                 EXPECTED_OPERATIONS(16u, 16u));
         }
     }
 #else
@@ -988,7 +1002,8 @@ static void test_decode_boundaries(void) {
     build_request(1u);
     fill_edges(UINT16_MAX);
     edge_count = UINT16_MAX;
-    fail_mmio_call = 10u;
+    /* a call inside the singleton decode (which offloading shortens) */
+    fail_mmio_call = EXPECTED_OPERATIONS(10u, 8u);
     next_mmio_result = CYT_PROVIDER_BUS_ERROR;
     assert(microblossom_service_decode(
                (cyt_provider *)1, packet, MICROBLOSSOM_REQUEST_PACKET_BYTES,
@@ -996,7 +1011,8 @@ static void test_decode_boundaries(void) {
                &operations) == 3u);
     assert_failure_cleared(edge_count);
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
-    assert(operations == 10u - PREPARE_CALLS && mmio_calls == 10u);
+    assert(operations == EXPECTED_OPERATIONS(10u, 8u) - PREPARE_CALLS &&
+           mmio_calls == EXPECTED_OPERATIONS(10u, 8u));
 #else
     assert(operations == 10u && mmio_calls == 10u);
 #endif
@@ -1018,8 +1034,10 @@ static void test_decode_failure_scrubs_every_mmio_exit(void) {
             MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? d3_fault_defects
                                                    : d9_fault_defects;
         const unsigned successful_operations =
-            (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? 32u : 25u) + PREPARE_CALLS;
-        assert(production_singleton_operations == 10u);
+            (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? EXPECTED_OPERATIONS(32u, 28u)
+                                                    : EXPECTED_OPERATIONS(25u, 9u)) +
+            PREPARE_CALLS;
+        assert(production_singleton_operations == EXPECTED_OPERATIONS(10u, 6u));
         for (failure_call = 1u; failure_call <= successful_operations;
              ++failure_call) {
             reset_mmio();

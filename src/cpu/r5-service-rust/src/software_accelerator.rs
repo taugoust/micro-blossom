@@ -12,7 +12,14 @@ use micro_blossom_nostd::util::{
 use std::ffi::c_void;
 
 const HARDWARE_VERSION: u32 = 0x2401_23c0;
-const HARDWARE_FLAGS: u16 = (1 << 0) | (1 << 3) | (1 << 5);
+const HARDWARE_FLAGS: u16 = (1 << 0)
+    | (1 << 3)
+    | (1 << 5)
+    | if cfg!(feature = "offloading") {
+        1 << 1
+    } else {
+        0
+    };
 const CALLBACK_FAILURE: u16 = 1;
 
 pub(crate) fn initializer() -> SolverInitializer {
@@ -68,7 +75,7 @@ impl SoftwareAccelerator {
         let accelerator_graph = MicroBlossomSingle::new(&initializer, &positions);
         let mut config = DualCombConfig::default();
         config.log_instructions = true;
-        config.sim_config.support_offloading = false;
+        config.sim_config.support_offloading = cfg!(feature = "offloading");
         config.sim_config.support_layer_fusion = false;
         Self {
             driver: DualModuleCombDriver::new(accelerator_graph, config),
@@ -299,7 +306,7 @@ pub unsafe extern "C" fn microblossom_rust_software_accelerator_set_identity_fau
     match fault {
         1 => accelerator.hardware_version ^= 1,
         2 => accelerator.hardware_vertex_bits ^= 1,
-        3 => accelerator.hardware_flags |= 1 << 1,
+        3 => accelerator.hardware_flags ^= 1 << 1,
         4 => accelerator.hardware_num_layers ^= 1,
         5 => accelerator.hardware_num_layers = 0,
         _ => return CALLBACK_FAILURE,
