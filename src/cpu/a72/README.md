@@ -15,10 +15,26 @@ microblossom-a72 --mmio-base 0x400120000 --mmio-size 0x40000 info
 microblossom-a72 --mmio-base 0x400120000 decode cases.defects
 ```
 
-The window defaults to `/dev/mem` at `0x4_0012_0000` with a size of `0x4_0000`.
-Use `--mmio-dev`, `--mmio-base` and `--mmio-size`, or the environment variables
-`MICROBLOSSOM_MMIO_DEV`, `MICROBLOSSOM_MMIO_BASE` and `MICROBLOSSOM_MMIO_SIZE`,
-to select another window.
+The window defaults to vFPGA 0's user window in Coyote's shell control window,
+`0x4_0012_0000`, with a size of `0x4_0000`. Use `--mmio-dev`, `--mmio-base` and
+`--mmio-size`, or the environment variables `MICROBLOSSOM_MMIO_DEV`,
+`MICROBLOSSOM_MMIO_BASE` and `MICROBLOSSOM_MMIO_SIZE`, to select another window.
+
+Mapping: by default the decoder maps the window through `/dev/vfpga-user`, the
+A72 kernel's Device-nGnRE window (posted writes, Coyote's `coyote,mmio-window`
+driver), and falls back to the strict `/dev/mem` when that node is missing or
+does not map the window (`A72_MAPPING_FALLBACK`). An explicit `--mmio-dev` is
+used as given. `A72_MAPPING` reports the mapping in effect.
+
+Control path: `--mmio-window direct` (`MICROBLOSSOM_MMIO_WINDOW`) uses Coyote's
+direct A72 control window (`EN_APU_DIRECT_CTRL`): vFPGA `--vfpga N`'s user window
+at `0x4_1012_0000 + N * 0x4_0000`, one clock crossing away instead of the shell's
+control interconnect (about 140 ns per read instead of 440 ns on rose). The
+decoder first reads the window's identity word at `0x4_1000_0000` through
+`/dev/mem` and uses the shell window if it is not `"APUC"`, version 1 or later.
+An image without the direct window does not answer that read, so select
+`direct` only for images that may have it. `A72_WINDOW` reports the path in
+effect.
 
 `--mmio-socket unix:PATH` forwards each 32-bit access to a host bridge instead
 (`microblossom_a72_mmio_bridge` in `../blossom`). The bridge serves an RTL
