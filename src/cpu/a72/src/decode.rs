@@ -90,7 +90,9 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
 ///
 /// An accelerator with offloading matches some defects by itself; the decode
 /// then completes the matching from `graph` (see [`crate::offload`]), inside
-/// the timed decode, and reports those pairs again in `prematched`.
+/// the timed decode, and reports those pairs again in `prematched`. The CPU
+/// time of that completion is reported per case (`complete_ticks`) and as the
+/// `complete` latency phase over the decodes that have pre-matched defects.
 pub fn run(
     defects_words: &[u32],
     context_id: u16,
@@ -136,6 +138,8 @@ pub fn run(
     let mut first_pass_matchings: Vec<String> = vec![];
     let mut decode_ticks: Vec<u64> = vec![];
     let mut total_ticks: Vec<u64> = vec![];
+    // CPU time of the completion of pre-matched pairs, in decodes that have some
+    let mut complete_ticks: Vec<u64> = vec![];
     let mut repeat_mismatches = 0usize;
     let mut cases = 0usize;
     let mut sum = PhaseCounts::default();
@@ -209,7 +213,9 @@ pub fn run(
                     .map(|(&vertex, _)| vertex),
             );
             prematched.clear();
+            let mut case_complete_ticks = 0;
             if !missing.is_empty() {
+                let complete_start = timestamp();
                 let graph = graph
                     .filter(|_| offloading)
                     .ok_or_else(|| format!("case {case_index}: the primal matching leaves defects {missing:?} unmatched"))?;
@@ -217,6 +223,8 @@ pub fn run(
                 graph
                     .complete(&missing, &mut prematched)
                     .map_err(|error| format!("case {case_index}: {error}"))?;
+                case_complete_ticks = timestamp().wrapping_sub(complete_start);
+                complete_ticks.push(case_complete_ticks);
                 for pair in prematched.iter() {
                     if !matching.is_empty() {
                         matching.push(';');
@@ -273,7 +281,7 @@ pub fn run(
             println!(
                 "A72_CASE index={cases} defects={} matching={matching} prematched={prematched_text} obstacles={} \
              load_reads={} load_writes={} solve_reads={} solve_writes={} \
-             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}",
+             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={} complete_ticks={case_complete_ticks}",
                 join_defects(defects),
                 counts.obstacles,
                 counts.load.reads,
@@ -304,7 +312,15 @@ pub fn run(
     let to_ns = |ticks: u64| (ticks as f64 * 1e9 / frequency as f64).round() as u64;
     decode_ticks.sort_unstable();
     total_ticks.sort_unstable();
-    for (name, samples) in [("decode", &decode_ticks), ("decode_and_reset", &total_ticks)] {
+    complete_ticks.sort_unstable();
+    for (name, samples) in [
+        ("decode", &decode_ticks),
+        ("decode_and_reset", &total_ticks),
+        ("complete", &complete_ticks),
+    ] {
+        if samples.is_empty() {
+            continue;
+        }
         let (p50, p99) = (percentile(samples, 50), percentile(samples, 99));
         let (min, max) = (samples.first().copied().unwrap_or(0), samples.last().copied().unwrap_or(0));
         println!(
