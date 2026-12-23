@@ -15,12 +15,20 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=master";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
-    # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
+    # coyote-nix keeps its own nixpkgs pin: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
+    # Its Coyote is coyote-a72: Coyote's A72 support with the direct A72
+    # control window (EN_APU_DIRECT_CTRL) and the A72 Linux's posted vFPGA
+    # windows (/dev/vfpga-user).
+    coyote-a72 = {
+      url = "github:TUM-DSE/coyote/feat/a72-direct-posted";
+      flake = false;
+    };
     coyote-nix = {
-      url = "github:TUM-DSE/coyote-nix/master";
+      url = "github:TUM-DSE/coyote-nix/feat/v80-apu-application-settings";
       inputs.flake-utils.follows = "qshell/flake-utils";
+      inputs.coyote.follows = "coyote-a72";
     };
     doctor-cluster-xilinx.follows = "qshell/doctor-cluster-xilinx";
   };
@@ -645,6 +653,29 @@
                 + lib.concatStrings (lib.mapAttrsToList (name: value: "export ${name}=${value}\n") simEnv)
                 + builtins.readFile ./nix/a72-sim-e2e.sh;
               };
+
+              # the vFPGA built into Coyote's V80 A72 static and shell
+              # (coyote-nix v80Apu.mkApplication): { hw, bootImage, software }.
+              # `suffix` names a variant, `cmakeSettings` are further Coyote
+              # CMake variables of its build.
+              mkCoyoteApplication =
+                {
+                  suffix ? "",
+                  cmakeSettings ? { },
+                }:
+                let
+                  v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+                in
+                if v80Apu ? mkApplication then
+                  v80Apu.mkApplication (
+                    {
+                      name = builtins.replaceStrings [ "-" ] [ "_" ] (prefix + suffix);
+                      vfpgaSource = microblossomA72VfpgaSource;
+                    }
+                    // lib.optionalAttrs (cmakeSettings != { }) { inherit cmakeSettings; }
+                  )
+                else
+                  throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
             in
             {
               inherit decoder;
@@ -652,20 +683,23 @@
               rtl = microblossomA72AcceleratorRtl;
               vfpgaSource = microblossomA72VfpgaSource;
               simE2e = microblossomA72SimE2e;
-              # the vFPGA built into Coyote's V80 A72 static and shell
-              # (coyote-nix v80Apu.mkApplication): { hw, bootImage, software }
-              coyoteApplication =
-                let
-                  v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
-                in
-                if v80Apu ? mkApplication then
-                  v80Apu.mkApplication {
-                    name = builtins.replaceStrings [ "-" ] [ "_" ] prefix;
-                    vfpgaSource = microblossomA72VfpgaSource;
-                  }
-                else
-                  throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+              inherit mkCoyoteApplication;
+              coyoteApplication = mkCoyoteApplication { };
+              # The same with Coyote's direct A72 control window: the A72
+              # reaches the vFPGA's registers at 0x4_1012_0000 over one clock
+              # crossing instead of the shell's control interconnect; the shell
+              # window at 0x4_0012_0000 stays.
+              coyoteApplicationDirectControl = mkCoyoteApplication {
+                suffix = "-direct-control";
+                cmakeSettings = directControlSettings;
+              };
             };
+
+          # Coyote settings of the direct A72 control window
+          directControlSettings = {
+            EN_APU_DIRECT_CTRL = 1;
+            APU_DIRECT_CTRL_STAGES = 1;
+          };
 
           # An accelerator whose configuration can be overridden, e.g.
           # `.override { supportOffloading = false; }`.
@@ -2292,7 +2326,8 @@
       # software }. They use the coyote-nix input's own Coyote, which has A72
       # support. `microblossom-a72-accelerator` and
       # `microblossom-a72-lattice-surgery` are the accelerators themselves
-      # ({ config, decoder, rtl, vfpgaSource, simE2e, coyoteApplication }),
+      # ({ config, decoder, rtl, vfpgaSource, simE2e, coyoteApplication,
+      # coyoteApplicationDirectControl, mkCoyoteApplication }),
       # overridable as in `.override { supportOffloading = false; }`.
       legacyPackages = forAllSystems (
         system:
@@ -2305,6 +2340,8 @@
           microblossom-a72-lattice-surgery = latticeSurgery;
           microblossom-a72-coyote-application = defaultAccelerator.coyoteApplication;
           microblossom-a72-lattice-surgery-coyote-application = latticeSurgery.coyoteApplication;
+          microblossom-a72-lattice-surgery-direct-control-coyote-application =
+            latticeSurgery.coyoteApplicationDirectControl;
         }
       );
 
