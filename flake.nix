@@ -1012,16 +1012,30 @@
           };
 
           graphSpecs = import ./nix/microblossom-graph-specs.nix;
-          graphTiming =
-            spec:
+          # Accelerator generator options beyond the graph's own timing. The
+          # default is the plain accelerator; variants add offloading
+          # (pre-matching) and optional extra pipeline registers.
+          defaultGraphAccelerator = {
+            id = null;
+            supportOffloading = false;
+            offloaderNum = 0;
+            extraInjectRegisters = [ ];
+          };
+          graphVariantId =
+            spec: accelerator: if accelerator.id == null then spec.id else "${spec.id}-${accelerator.id}";
+          graphTiming = spec: graphTimingFor spec defaultGraphAccelerator;
+          graphTimingFor =
+            spec: accelerator:
             let
               isCircuitD9 = spec.id == "circuit-level-d9";
-              injectedRegisters = lib.optionals isCircuitD9 [
-                "execute2"
-                "update"
-              ];
+              injectedRegisters =
+                accelerator.extraInjectRegisters
+                ++ lib.optionals isCircuitD9 [
+                  "execute2"
+                  "update"
+                ];
               distributedControlMaxFanout = 32;
-              distributedControlConsumerCount = spec.vertexNum + spec.edgeNum;
+              distributedControlConsumerCount = spec.vertexNum + spec.edgeNum + accelerator.offloaderNum;
               distributedControlLatency =
                 let
                   depth =
@@ -1064,6 +1078,10 @@
                 "propagation"
               ];
               maxGrowablePipelineFanIn = if isCircuitD9 then 16 else null;
+            }
+            // lib.optionalAttrs accelerator.supportOffloading {
+              supportOffloading = true;
+              inherit (accelerator) offloaderNum;
             };
 
           mkGraphFixture =
@@ -1129,12 +1147,13 @@
                   }' > "$fixture/manifest.json"
               '';
 
-          mkGraphRtl =
-            spec: fixture:
+          mkGraphRtl = spec: mkGraphRtlFor spec defaultGraphAccelerator;
+          mkGraphRtlFor =
+            spec: accelerator: fixture:
             let
-              timing = graphTiming spec;
+              timing = graphTimingFor spec accelerator;
             in
-            pkgs.runCommand "microblossom-${spec.id}-rtl-v1"
+            pkgs.runCommand "microblossom-${graphVariantId spec accelerator}-rtl-v1"
               {
                 nativeBuildInputs = [
                   pkgs.coreutils
@@ -1161,11 +1180,15 @@
                   --context-depth 1 \
                   --conflict-channels 1 \
                   --clock-divide-by 2 \
+                  ${lib.optionalString accelerator.supportOffloading "--support-offloading"} \
                   ${lib.optionalString (
                     timing.injectedRegisters != [ ]
                   ) "--inject-registers ${lib.escapeShellArgs timing.injectedRegisters}"}
 
                 test -s "$TMPDIR/generated/MicroBlossomBus.v"
+                ${lib.optionalString accelerator.supportOffloading ''
+                  test "$(jq -er '.offloading | length' "$fixture/graph.json")" = ${toString accelerator.offloaderNum}
+                ''}
                 rtl="$out/share/microblossom/rtl/${spec.id}-v1"
                 mkdir -p "$rtl"
                 cp -R "$TMPDIR/generated"/. "$rtl/"
@@ -1186,15 +1209,18 @@
                     rtlSha256: $rtlSha256,
                     generatorJarSha256: $generatorJarSha256,
                     timing: $timing
+                  }${
+                    lib.optionalString (accelerator.id != null) " + {acceleratorVariant: \"${accelerator.id}\"}"
                   }' > "$rtl/rtl-manifest.json"
               '';
 
-          mkGraphQshellCore =
-            spec: rtl:
+          mkGraphQshellCore = spec: mkGraphQshellCoreFor spec defaultGraphAccelerator;
+          mkGraphQshellCoreFor =
+            spec: accelerator: rtl:
             let
-              timing = graphTiming spec;
+              timing = graphTimingFor spec accelerator;
             in
-            pkgs.runCommand "microblossom-${spec.id}-qshell-core-v1"
+            pkgs.runCommand "microblossom-${graphVariantId spec accelerator}-qshell-core-v1"
               {
                 nativeBuildInputs = [
                   pkgs.coreutils
@@ -1264,12 +1290,15 @@
                     acceleratorRtlSha256: $acceleratorRtlSha256,
                     qshellAbiSha256: $qshellAbiSha256,
                     microblossomSchemaSha256: $microblossomSchemaSha256
+                  }${
+                    lib.optionalString (accelerator.id != null) " + {acceleratorVariant: \"${accelerator.id}\"}"
                   }' > "$core/core-manifest.json"
               '';
 
-          mkGraphQshellAppHwSource =
-            spec: core:
-            pkgs.runCommand "microblossom-${spec.id}-qshell-app-hw-source-v1" { } ''
+          mkGraphQshellAppHwSource = spec: mkGraphQshellAppHwSourceFor spec defaultGraphAccelerator;
+          mkGraphQshellAppHwSourceFor =
+            spec: accelerator: core:
+            pkgs.runCommand "microblossom-${graphVariantId spec accelerator}-qshell-app-hw-source-v1" { } ''
               cp -R ${./src/qshell/app}/. "$out"
               chmod -R u+w "$out"
               hdl="$out/src/microblossom/hdl"
@@ -1368,6 +1397,63 @@
 
           graphMatrix = lib.listToAttrs (
             map (spec: lib.nameValuePair spec.id (mkGraphEntry spec)) graphSpecs
+          );
+
+          # Accelerators that match isolated defect pairs and defect-boundary
+          # pairs themselves (offloading, pre-matching). Every direct edge of
+          # the frozen circuit graphs carries one offloader. The registered
+          # variant adds a pipeline register inside the offloading stages.
+          offloadingAccelerators = {
+            offloading = {
+              id = "offloading";
+              supportOffloading = true;
+              extraInjectRegisters = [ ];
+            };
+            offloading-registered = {
+              id = "offloading-registered";
+              supportOffloading = true;
+              extraInjectRegisters = [ "offload3" ];
+            };
+          };
+          mkGraphVariantEntry =
+            specId: accelerator:
+            let
+              base = graphMatrix.${specId};
+              inherit (base) spec fixture;
+              variant = accelerator // {
+                offloaderNum = spec.edgeNum;
+              };
+              rtl = mkGraphRtlFor spec variant fixture;
+              core = mkGraphQshellCoreFor spec variant rtl;
+            in
+            {
+              inherit
+                spec
+                fixture
+                rtl
+                core
+                ;
+              accelerator = variant;
+              id = graphVariantId spec variant;
+              timing = graphTimingFor spec variant;
+              hwSource = mkGraphQshellAppHwSourceFor spec variant core;
+            };
+          graphVariants = lib.listToAttrs (
+            lib.concatMap
+              (
+                specId:
+                map (
+                  accelerator:
+                  let
+                    entry = mkGraphVariantEntry specId accelerator;
+                  in
+                  lib.nameValuePair entry.id entry
+                ) (lib.attrValues offloadingAccelerators)
+              )
+              [
+                "circuit-level-d3"
+                "circuit-level-d9"
+              ]
           );
 
           circuitD9V80PhysicalProfiles = {
@@ -1558,6 +1644,19 @@
             }
           ) { } (lib.attrValues graphMatrix);
 
+          graphVariantPackages = lib.foldl' (
+            packages: entry:
+            let
+              prefix = "microblossom-${entry.id}";
+            in
+            packages
+            // {
+              "${prefix}-rtl" = entry.rtl;
+              "${prefix}-qshell-core" = entry.core;
+              "${prefix}-qshell-app-hw-source" = entry.hwSource;
+            }
+          ) { } (lib.attrValues graphVariants);
+
           circuitD15CapacityOocSynthesis =
             let
               entry = graphMatrix."circuit-level-d15";
@@ -1653,9 +1752,16 @@
               rustService ? false,
               rustArchiveSha256 ? null,
               linkMapOnly ? false,
+              acceleratorVariant ? null,
             }:
             let
               spec = graphSpecById specId;
+              graphEntry =
+                if acceleratorVariant == null then
+                  graphMatrix.${specId}
+                else
+                  graphVariants."${specId}-${acceleratorVariant}";
+              offloading = acceleratorVariant != null && graphEntry.accelerator.supportOffloading;
               effectiveMaxDefects =
                 if maxDefects == null then spec.vertexNum - spec.virtualVertexNum else maxDefects;
               effectiveMaxCorrectionEdges =
@@ -1680,7 +1786,13 @@
                 rustService
                 rustArchiveSha256
                 linkMapOnly
+                graphEntry
+                offloading
                 ;
+              # Firmware and application MMIO ABI identity: the graph, plus the
+              # accelerator variant whose hardware flags the firmware accepts.
+              abiId = if acceleratorVariant == null then spec.id else "${spec.id}-${acceleratorVariant}";
+              cargoFeatures = lib.optional offloading "offloading";
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
               legacyCompatible = maxDefects != null || maxCorrectionEdges != null;
@@ -1701,7 +1813,7 @@
                 outputPrefix = "microblossom-circuit-level-d3";
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "8ce4b29a15b8da3da6a5eda35c6f7dd273434e3bd7442f7d06122aec305c7cb7";
+                rustArchiveSha256 = "d0c05d8c66b1ac25ff6b2d7962b96556e1d24cd8646785b56b58fe96668327ac";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1709,7 +1821,25 @@
                 outputPrefix = "microblossom-circuit-level-d9";
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "aa5ba01382d3fa5bd5d38385511ce63bec7f2a2e3e11c4ab571a54e6a4c0034f";
+                rustArchiveSha256 = "909942cdff006aad26334cbfe46e1c89bee7965faee970a0aa751db2ca17321d";
+              })
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d3-offloading";
+                specId = "circuit-level-d3";
+                acceleratorVariant = "offloading";
+                outputPrefix = "microblossom-circuit-level-d3-offloading";
+                runnerBinary = "microblossom_circuit_d3_offloading_coprocessor";
+                rustService = true;
+                rustArchiveSha256 = "2565bacedb52dab7a4e54a5b759db0627559bf36294da56d11c249cc229c4482";
+              })
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d9-offloading";
+                specId = "circuit-level-d9";
+                acceleratorVariant = "offloading";
+                outputPrefix = "microblossom-circuit-level-d9-offloading";
+                runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
+                rustService = true;
+                rustArchiveSha256 = "c83427aa88f678e72d1f6d4a0eb960fcc74f3f6245cbd49194599565296273dd";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -1732,32 +1862,38 @@
               expectedArchiveSha256 =
                 if definition.rustArchiveSha256 == null then "" else definition.rustArchiveSha256;
               archiveBuildIdentity = builtins.hashString "sha256" (
-                lib.concatStringsSep "\n" [
-                  "microblossom-r5-rust-service-archive-v3"
-                  "features=default-disabled,service-model-forbidden"
-                  "undefined-allowlist=fmaxl,logbl,scalbnl"
-                  r5RustTarget
-                  "nightly-2023-11-16"
-                  rustManifestSha256
-                  fenix.rev
-                  crane.rev
-                  definition.spec.id
-                  definition.spec.graphSha256
-                  (toString definition.spec.vertexNum)
-                  (toString definition.spec.edgeNum)
-                  (toString definition.effectiveMaxDefects)
-                  (toString definition.effectiveMaxCorrectionEdges)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/Cargo.toml)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/Cargo.lock)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/rust-toolchain.toml)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/lib.rs)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/materializer.rs)
-                  (builtins.hashString "sha256" (toString r5RustSource))
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/include/microblossom_rust_service.h)
-                  (builtins.hashFile "sha256" ./src/cpu/r5-service/check_r5_binary.py)
-                  (builtins.hashFile "sha256" ./src/qshell/tools/build_graph_service_contract.py)
-                ]
+                lib.concatStringsSep "\n" (
+                  [
+                    "microblossom-r5-rust-service-archive-v3"
+                    "features=default-disabled,service-model-forbidden"
+                    "undefined-allowlist=fmaxl,logbl,scalbnl"
+                    r5RustTarget
+                    "nightly-2023-11-16"
+                    rustManifestSha256
+                    fenix.rev
+                    crane.rev
+                    definition.spec.id
+                    definition.spec.graphSha256
+                    (toString definition.spec.vertexNum)
+                    (toString definition.spec.edgeNum)
+                    (toString definition.effectiveMaxDefects)
+                    (toString definition.effectiveMaxCorrectionEdges)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/Cargo.toml)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/Cargo.lock)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/rust-toolchain.toml)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/lib.rs)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/materializer.rs)
+                    (builtins.hashString "sha256" (toString r5RustSource))
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/include/microblossom_rust_service.h)
+                    (builtins.hashFile "sha256" ./src/cpu/r5-service/check_r5_binary.py)
+                    (builtins.hashFile "sha256" ./src/qshell/tools/build_graph_service_contract.py)
+                  ]
+                  ++ map (feature: "cargo-feature=${feature}") definition.cargoFeatures
+                )
               );
+              featureArgs = lib.optionalString (
+                definition.cargoFeatures != [ ]
+              ) " --features ${lib.concatStringsSep "," definition.cargoFeatures}";
             in
             assert definition.rustService;
             r5CraneLib.buildPackage {
@@ -1791,7 +1927,7 @@
                 "-Z emit-stack-sizes"
                 "--remap-path-prefix=${r5RustSource}=."
               ];
-              cargoExtraArgs = "--locked --lib --no-default-features";
+              cargoExtraArgs = "--locked --lib --no-default-features${featureArgs}";
               dummyrs = r5CraneDummySource;
               dummyBuildrs = craneDummySource;
               doCheck = false;
@@ -1910,6 +2046,7 @@
                   --argjson materializerWorkspaceBytes "$(jq -er \
                     '.graph.materializer.projectedWorkspaceBytes' \
                     ${graphContractRoot}/graph-service-contract.json)" \
+                  --argjson features '${builtins.toJSON definition.cargoFeatures}' \
                   '{api:$api, graphId:$graphId, graphSha256:$graphSha256,
                     target:$target, toolchain:$toolchain, archive:$archive,
                     archiveSha256:$archiveSha256, buildIdentity:$buildIdentity,
@@ -1919,7 +2056,7 @@
                     materializer:{algorithm:"bounded-csr-dijkstra-xor-edge-bitmap",
                       graphRodataBytes:$graphRodataBytes,
                       projectedWorkspaceBytes:$materializerWorkspaceBytes},
-                    features:[], defaultFeatures:false, serviceModel:false,
+                    features:$features, defaultFeatures:false, serviceModel:false,
                     stackFrames:{path:"analysis/rust-stack-sizes.txt",
                       scope:"compiler-emitted-fixed-frames-only"},
                     allocator:false, unwind:false, panic:"abort"}' \
@@ -1953,10 +2090,11 @@
               graphContract = graphServiceContracts.${name};
               graphContractRoot = "${graphContract}/share/microblossom/r5-service/${definition.spec.id}-v1";
               graphModule = "${graphContractRoot}/microblossom_graph.rs";
-              rtlRoot = "${
-                graphMatrix.${definition.spec.id}.rtl
-              }/share/microblossom/rtl/${definition.spec.id}-v1";
-              expectedCases = if name == "circuit-level-d3" then 7 else 6;
+              rtlRoot = "${definition.graphEntry.rtl}/share/microblossom/rtl/${definition.spec.id}-v1";
+              expectedCases = if definition.spec.id == "circuit-level-d3" then 7 else 6;
+              featureArgs = lib.optionalString (
+                definition.cargoFeatures != [ ]
+              ) " --features ${lib.concatStringsSep "," definition.cargoFeatures}";
             in
             craneLib.mkCargoDerivation {
               pname = "${definition.outputPrefix}-r5-rust-materializer-test";
@@ -2008,11 +2146,11 @@
                 )"
                 printf '%s\n' "$MICROBLOSSOM_R5_ACTUAL_HARDWARE_INFO_WORD_1" \
                   > actual-hardware-info-word-1.txt
-                cargo test --profile release --locked --lib --no-run
+                cargo test --profile release --locked --lib${featureArgs} --no-run
               '';
               doCheck = true;
               checkPhaseCargoCommand = ''
-                cargo test --profile release --locked --lib -- --nocapture 2>&1 \
+                cargo test --profile release --locked --lib${featureArgs} -- --nocapture 2>&1 \
                   | tee materializer-test.log
                 grep -F \
                   'MICROBLOSSOM_R5_MATERIALIZER_PASS graph=${definition.spec.id}-v1 cases=${toString expectedCases}' \
@@ -2020,6 +2158,11 @@
                 grep -F \
                   "MICROBLOSSOM_R5_HARDWARE_IDENTITY_PASS graph=${definition.spec.id}-v1 word_1=0x$MICROBLOSSOM_R5_ACTUAL_HARDWARE_INFO_WORD_1 layers=" \
                   materializer-test.log >/dev/null
+                ${lib.optionalString definition.offloading ''
+                  grep -E \
+                    '^MICROBLOSSOM_R5_PREMATCH_MODEL_PASS graph=${definition.spec.id}-v1 .* equal_weight=0$' \
+                    materializer-test.log >/dev/null
+                ''}
               '';
               doInstallCargoArtifacts = false;
               installPhaseCommand = ''
@@ -2056,7 +2199,9 @@
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
               MICROBLOSSOM_SKIP_CBINDGEN = "1";
               RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
-              buildPhaseCargoCommand = "cargo build --profile release --locked --lib --features service-model";
+              buildPhaseCargoCommand = "cargo build --profile release --locked --lib --features ${
+                lib.concatStringsSep "," ([ "service-model" ] ++ definition.cargoFeatures)
+              }";
               doCheck = false;
               doInstallCargoArtifacts = false;
               installPhaseCommand = ''
@@ -2311,7 +2456,7 @@
                     "$out/metadata/rust-service.json"
                 ''}
               '';
-              firmwareAbi = "microblossom-${definition.spec.id}-coprocessor-v1";
+              firmwareAbi = "microblossom-${definition.abiId}-coprocessor-v1";
               firmwareBase = r5CoyoteNix.lib.mkCoyoteR5FirmwarePackage {
                 inherit pkgs;
                 tools = r5CoyoteTools;
@@ -2887,11 +3032,16 @@
               '';
 
           mkCircuitR5ApplicationEntry =
-            name:
+            {
+              serviceKey,
+              graphEntry ? r5FirmwareEntries.${serviceKey}.graphEntry,
+              outputPrefix ? r5FirmwareEntries.${serviceKey}.outputPrefix,
+            }:
             let
-              service = r5FirmwareEntries.${name};
-              inherit (service) spec outputPrefix runnerBinary;
-              baseHwSource = graphMatrix.${spec.id}.hwSource;
+              service = r5FirmwareEntries.${serviceKey};
+              inherit (service) spec runnerBinary abiId;
+              appId = graphEntry.id or spec.id;
+              baseHwSource = graphEntry.hwSource;
               hwSource = pkgs.runCommand "${outputPrefix}-qshell-coprocessor-app-hw-source" { } ''
                 cp -R ${baseHwSource}/. "$out"
                 chmod -R u+w "$out"
@@ -2912,7 +3062,7 @@
                   '/load_apps(/i set(FPLAN_PATH "${microblossomV80Floorplan}")' \
                   "$out/CMakeLists.txt"
                 ${pkgs.jq}/bin/jq \
-                  --arg applicationMmioAbi "microblossom-${spec.id}-accelerator-v1" \
+                  --arg applicationMmioAbi "microblossom-${abiId}-accelerator-v1" \
                   --arg graphServiceContract "metadata/graph-service-contract.json" \
                   --argjson requestPacketBytes ${toString service.requestPacketBytes} \
                   --argjson responsePacketBytes ${toString service.responsePacketBytes} \
@@ -2953,7 +3103,7 @@
                 ];
                 implementation.resources.cores = 1;
                 provenance = {
-                  application = "microblossom-${spec.id}-coprocessor-integration";
+                  application = "microblossom-${appId}-coprocessor-integration";
                   graphSha256 = spec.graphSha256;
                   qshellRecordAbi = qshellAbiSpec.version;
                   mbqProtocol = 1;
@@ -2981,6 +3131,7 @@
                       --application-metadata ${application}/metadata/app.json \
                       --firmware-metadata ${service.firmware}/metadata/firmware.json \
                       --output "$out" \
+                      --abi-id ${abiId} \
                       --qshell-revision ${v80R5QshellRevision} \
                       --coyote-revision ${v80R5CoyoteRevision} \
                       --coyote-nix-revision ${v80R5CoyoteNixRevision} \
@@ -3015,7 +3166,7 @@
                     mkdir -p "$out/bitstreams" "$out/firmware" "$out/bin" \
                       "$out/metadata" "$out/packages"
                     ln -s ${application}/bitstreams/config_0/vfpga_c0_0.pdi \
-                      "$out/bitstreams/${spec.id}-v80-r5.pdi"
+                      "$out/bitstreams/${appId}-v80-r5.pdi"
                     ln -s ${service.firmware}/firmware/r5.elf "$out/firmware/r5.elf"
                     ln -s ${service.runnerPackage}/bin/${runnerBinary} \
                       "$out/bin/${runnerBinary}"
@@ -3034,13 +3185,13 @@
                     cp ${service.firmware}/metadata/firmware.json "$out/metadata/"
                     cp ${service.contractRoot}/graph-service-contract.json "$out/metadata/"
                     cat > "$out/README.txt" <<EOF
-                    MicroBlossom ${spec.id} V80 R5 application for QShell
+                    MicroBlossom ${appId} V80 R5 application for QShell
 
                     This graph-specific package contains ${toString service.requestBeats}-beat
                     requests, ${toString service.responseBeats}-beat responses, the independently
                     packaged R5 firmware and vFPGA application, and their immutable contracts.
                     Deploy the matching qshell-v80-r5-shell separately, load
-                    bitstreams/${spec.id}-v80-r5.pdi, start firmware/r5.elf, bind the exact
+                    bitstreams/${appId}-v80-r5.pdi, start firmware/r5.elf, bind the exact
                     provider generation, and run bin/${runnerBinary} through the packaged bridge.
                     EOF
                     (cd "$out" && find bitstreams firmware bin metadata \
@@ -3050,17 +3201,123 @@
             in
             service
             // {
+              rtlCosim = mkR5RtlCosim {
+                inherit service graphEntry outputPrefix;
+              };
               inherit
+                outputPrefix
+                graphEntry
                 hwSource
                 application
                 compatibilityBundle
                 v80R5App
                 ;
             };
-          circuitR5Applications = lib.genAttrs [
-            "circuit-level-d3"
-            "circuit-level-d9"
-          ] mkCircuitR5ApplicationEntry;
+          # The production decoder (host build) against the generated
+          # accelerator RTL in Verilator: corpus plus seeded random syndromes,
+          # SolverSerial weights, and with offloading the recovered pairs equal
+          # the accelerator's own pre-matchings.
+          mkR5RtlCosim =
+            {
+              service,
+              graphEntry,
+              outputPrefix,
+            }:
+            let
+              inherit (service) spec;
+              graphContractRoot = "${service.graphContract}/share/microblossom/r5-service/${spec.id}-v1";
+              accelerator = graphEntry.accelerator or defaultGraphAccelerator;
+              timing = graphTimingFor spec accelerator;
+              isD3 = spec.id == "circuit-level-d3";
+              cosimConfig = {
+                inherit (timing) broadcastDelay convergecastDelay maxGrowablePipelineLatency;
+                injectRegisters = timing.injectedRegisters;
+                inherit (accelerator) supportOffloading;
+              };
+              featureArgs = lib.optionalString (
+                service.cargoFeatures != [ ]
+              ) " --features ${lib.concatStringsSep "," service.cargoFeatures}";
+            in
+            assert accelerator.supportOffloading == service.offloading;
+            craneLib.mkCargoDerivation {
+              pname = "${outputPrefix}-r5-rtl-cosim";
+              version = "0.1.0";
+              src = r5RustSource;
+              cargoLock = ./src/cpu/r5-service-rust/Cargo.lock;
+              cargoArtifacts = null;
+              strictDeps = true;
+              nativeBuildInputs = [
+                pkgs.coreutils
+                pkgs.gnumake
+                pkgs.jdk11
+                pkgs.stdenv.cc
+                verilator_5_014
+              ];
+              postUnpack = ''
+                sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
+              '';
+              MICROBLOSSOM_R5_GRAPH_MODULE = "${graphContractRoot}/microblossom_graph.rs";
+              MICROBLOSSOM_SKIP_CBINDGEN = "1";
+              RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
+              buildPhaseCargoCommand = "cargo test --profile release --locked --lib${featureArgs} --no-run";
+              doCheck = true;
+              checkPhaseCargoCommand = ''
+                export JAVA=${pkgs.jdk11}/bin/java
+                export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
+                export MICROBLOSSOM_SIM_WORKDIR="$TMPDIR/sim"
+                export MICROBLOSSOM_JAVA_HEAP=16G
+                export NO_WAVEFORM=1 NO_DEBUGGER_FILES=1
+                export MICROBLOSSOM_R5_COSIM_GRAPH=${graphEntry.fixture}/share/microblossom/fixtures/${spec.id}-v1/graph.json
+                export MICROBLOSSOM_R5_COSIM_RTL=${graphEntry.rtl}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v
+                export MICROBLOSSOM_R5_COSIM_CONFIG='${builtins.toJSON cosimConfig}'
+                export MICROBLOSSOM_R5_COSIM_CASES=${if isD3 then "1000" else "300"}
+                export MICROBLOSSOM_R5_COSIM_RATE=${if isD3 then "0.03" else "0.003"}
+                export MICROBLOSSOM_R5_COSIM_SEED=${if isD3 then "3" else "9"}
+                export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-out"
+                mkdir -p "$MICROBLOSSOM_SIM_WORKDIR"
+                cargo test --profile release --locked --lib${featureArgs} rtl_cosim -- \
+                  --ignored --nocapture 2>&1 | tee cosim.log
+                grep -E '^MICROBLOSSOM_R5_COSIM_RTL_PARITY identical ' cosim.log >/dev/null
+                grep -E '^MICROBLOSSOM_R5_COSIM .* mismatches=0 ' cosim.log >/dev/null
+              '';
+              doInstallCargoArtifacts = false;
+              installPhaseCommand = ''
+                mkdir -p "$out"
+                cp cosim.log "$out/"
+                cp -R "$TMPDIR/cosim-out"/. "$out/"
+                printf '%s\n' '${builtins.toJSON cosimConfig}' > "$out/accelerator-config.json"
+                sha256sum ${graphEntry.rtl}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v \
+                  > "$out/rtl.sha256"
+                verilator --version > "$out/verilator-version.txt"
+              '';
+              meta = {
+                description = "R5 decoder against the ${outputPrefix} accelerator RTL in simulation";
+                license = lib.licenses.mit;
+                platforms = systems;
+              };
+            };
+          circuitR5Applications = {
+            circuit-level-d3 = mkCircuitR5ApplicationEntry { serviceKey = "circuit-level-d3"; };
+            circuit-level-d9 = mkCircuitR5ApplicationEntry { serviceKey = "circuit-level-d9"; };
+            circuit-level-d3-offloading = mkCircuitR5ApplicationEntry {
+              serviceKey = "circuit-level-d3-offloading";
+            };
+            circuit-level-d9-offloading = mkCircuitR5ApplicationEntry {
+              serviceKey = "circuit-level-d9-offloading";
+            };
+            # The same firmware and ABI; one more pipeline register in the
+            # accelerator's offloading stages.
+            circuit-level-d3-offloading-registered = mkCircuitR5ApplicationEntry {
+              serviceKey = "circuit-level-d3-offloading";
+              graphEntry = graphVariants."circuit-level-d3-offloading-registered";
+              outputPrefix = "microblossom-circuit-level-d3-offloading-registered";
+            };
+            circuit-level-d9-offloading-registered = mkCircuitR5ApplicationEntry {
+              serviceKey = "circuit-level-d9-offloading";
+              graphEntry = graphVariants."circuit-level-d9-offloading-registered";
+              outputPrefix = "microblossom-circuit-level-d9-offloading-registered";
+            };
+          };
 
           microblossomQshellCoyoteBridge = pkgs.stdenv.mkDerivation {
             pname = "microblossom-qshell-coyote-bridge";
@@ -3215,6 +3472,7 @@
               "${prefix}-v80-r5-app-synth" = service.application.coyoteTwoStage.stages.synth;
               "${prefix}-v80-r5-app-routed" = service.application.coyoteTwoStage.stages.routed;
               "${prefix}-v80-r5-firmware" = service.firmware;
+              "${prefix}-r5-rtl-cosim" = service.rtlCosim;
             }
           ) { } (lib.attrValues circuitR5Applications);
 
@@ -3304,6 +3562,7 @@
           verilator-5_014 = verilator_5_014;
         }
         // graphMatrixPackages
+        // graphVariantPackages
         // circuitR5Packages
         // coyoteDriverPackages
       );
@@ -3459,13 +3718,49 @@
               exactCapacity = true;
               rustService = true;
             }
+            {
+              name = "circuit-d3-offloading";
+              graphId = "circuit-level-d3";
+              packagePrefix = "microblossom-circuit-level-d3-offloading";
+              graphSha256 = "3e6bfdfeb3cfdb3d47bf29c5da334d84849aacfc548e0145b8db60d7f992b019";
+              requestPayloadBytes = 64;
+              responsePayloadBytes = 122;
+              requestPacketBytes = 112;
+              responsePacketBytes = 170;
+              requestBeats = 2;
+              responseBeats = 3;
+              exactCapacity = true;
+              rustService = true;
+              offloading = true;
+              abiId = "circuit-level-d3-offloading";
+            }
+            {
+              name = "circuit-d9-offloading";
+              graphId = "circuit-level-d9";
+              packagePrefix = "microblossom-circuit-level-d9-offloading";
+              graphSha256 = "9582b1c0539c72a7ea76e1a7ca7290df36ff89f8e84f53f65f77d86899bba41a";
+              requestPayloadBytes = 760;
+              responsePayloadBytes = 3518;
+              requestPacketBytes = 808;
+              responsePacketBytes = 3566;
+              requestBeats = 13;
+              responseBeats = 56;
+              exactCapacity = true;
+              rustService = true;
+              offloading = true;
+              abiId = "circuit-level-d9-offloading";
+            }
           ];
           r5CasePackages =
             service:
             let
               prefix = service.packagePrefix;
             in
-            service
+            {
+              offloading = false;
+              abiId = service.graphId;
+            }
+            // service
             // {
               contract = self.packages.${system}."${prefix}-r5-service-contract";
               source = self.packages.${system}."${prefix}-r5-service-source";
@@ -3489,8 +3784,11 @@
               decoderFlags =
                 if service.rustService then
                   "-DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 -DMICROBLOSSOM_SERVICE_MODEL=1 -I${service.rustArchive}/include"
+                  + lib.optionalString service.offloading " -DMICROBLOSSOM_OFFLOADING=1"
                 else
                   "-DMICROBLOSSOM_TEST_SMOKE_DECODER=1";
+              singletonTrace =
+                if service.offloading then "operations=15 reads=8 writes=7" else "operations=20 reads=10 writes=10";
               decoderLibrary =
                 if service.rustService then
                   "${rustModelLibrary}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm"
@@ -3536,7 +3834,7 @@
                     'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=empty operations=14 reads=8 writes=6 correction_edges=0 weight=0' \
                     service-test.log >/dev/null
                   grep -F \
-                    'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=singleton-smoke operations=20 reads=10 writes=10 correction_edges=1 weight=12' \
+                    'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=singleton-smoke ${singletonTrace} correction_edges=1 weight=12' \
                     service-test.log >/dev/null
                 ''}
                 mkdir -p "$out"
@@ -4112,6 +4410,7 @@
                       --application-metadata ${service.name}/app.json \
                       --firmware-metadata ${service.name}/firmware.json \
                       --output ${service.name}/generated \
+                      --abi-id ${service.abiId} \
                       --qshell-revision ${v80R5QshellRevision} \
                       --coyote-revision ${v80R5CoyoteRevision} \
                       --coyote-nix-revision ${v80R5CoyoteNixRevision} \
@@ -4141,6 +4440,24 @@
                       --coyote-nix-revision ${v80R5CoyoteNixRevision} \
                       --implementation-revision ${bundleTestRevision}; then
                       echo 'bundle builder accepted a graph-mismatched application' >&2
+                      exit 1
+                    fi
+                    test "$(jq -er '.abi.applicationMmio' "$generated/manifest.json")" = \
+                      'microblossom-${service.abiId}-accelerator-v1'
+                    if PYTHONPATH=${./src/qshell/host}:$PYTHONPATH python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
+                      --template "$template" \
+                      --graph-contract ${contractRoot}/graph-service-contract.json \
+                      --schema ${qshellContractSource}/contracts/decoder-contract.schema.json \
+                      --abi-spec ${qshellContractSource}/abi/qshell-abi.json \
+                      --application-metadata ${service.name}/app.json \
+                      --firmware-metadata ${service.name}/firmware.json \
+                      --output ${service.name}/wrong-abi-generated \
+                      --abi-id ${if service.offloading then service.graphId else "${service.graphId}-offloading"} \
+                      --qshell-revision ${v80R5QshellRevision} \
+                      --coyote-revision ${v80R5CoyoteRevision} \
+                      --coyote-nix-revision ${v80R5CoyoteNixRevision} \
+                      --implementation-revision ${bundleTestRevision}; then
+                      echo 'bundle builder accepted firmware of another accelerator variant' >&2
                       exit 1
                     fi
                     cp -r "$generated" "$out/${service.name}"
@@ -4178,12 +4495,26 @@
           r5-service-model = mkR5ServiceModelCheck (r5ServiceByName "legacy-d3");
           r5-service-model-circuit-d3 = mkR5ServiceModelCheck (r5ServiceByName "circuit-d3");
           r5-service-model-circuit-d9 = mkR5ServiceModelCheck (r5ServiceByName "circuit-d9");
+          r5-service-model-circuit-d3-offloading = mkR5ServiceModelCheck (
+            r5ServiceByName "circuit-d3-offloading"
+          );
+          r5-service-model-circuit-d9-offloading = mkR5ServiceModelCheck (
+            r5ServiceByName "circuit-d9-offloading"
+          );
           r5-rust-service-circuit-d3 = (r5ServiceByName "circuit-d3").rustArchive;
           r5-rust-service-circuit-d9 = (r5ServiceByName "circuit-d9").rustArchive;
           r5-rust-materializer-circuit-d3 =
             self.packages.${system}.microblossom-circuit-level-d3-r5-rust-materializer-test;
           r5-rust-materializer-circuit-d9 =
             self.packages.${system}.microblossom-circuit-level-d9-r5-rust-materializer-test;
+          r5-rust-materializer-circuit-d3-offloading =
+            self.packages.${system}.microblossom-circuit-level-d3-offloading-r5-rust-materializer-test;
+          r5-rust-materializer-circuit-d9-offloading =
+            self.packages.${system}.microblossom-circuit-level-d9-offloading-r5-rust-materializer-test;
+          r5-service-firmware-circuit-d3-offloading = (r5ServiceByName "circuit-d3-offloading").firmware;
+          r5-service-firmware-circuit-d9-offloading = (r5ServiceByName "circuit-d9-offloading").firmware;
+          r5-rtl-cosim-circuit-d3-offloading =
+            self.packages.${system}.microblossom-circuit-level-d3-offloading-r5-rtl-cosim;
           r5-service-firmware = (r5ServiceByName "legacy-d3").firmware;
           r5-service-firmware-circuit-d3 = (r5ServiceByName "circuit-d3").firmware;
           r5-service-firmware-circuit-d9 = (r5ServiceByName "circuit-d9").firmware;
@@ -4220,6 +4551,8 @@
                   [
                     (r5ServiceByName "circuit-d3")
                     (r5ServiceByName "circuit-d9")
+                    (r5ServiceByName "circuit-d3-offloading")
+                    (r5ServiceByName "circuit-d9-offloading")
                   ]
                 }
                 touch "$out"
@@ -4937,29 +5270,31 @@
               '';
 
           microblossom-v80-clock-config =
-            pkgs.runCommand "microblossom-v80-clock-config" {
-              nativeBuildInputs = [
-                pkgs.coreutils
-                coyoteTools.vivado
-                doctor.xilinxShell
-              ];
-              COYOTE_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
-              COYOTE_NIX_XILINX_VERSION = "2025.1";
-              COYOTE_NIX_XILINX_SHARE_ROOT = toString xilinxShareRoot;
-              __impureHostDeps = [ (toString xilinxShareRoot) ];
-            } ''
-              set -euo pipefail
-              export HOME="$TMPDIR/home"
-              mkdir -p "$HOME" "$TMPDIR/run" "$out"
-              vivado -mode batch -source ${./nix/ooc/check_microblossom_v80_clock_config.tcl} \
-                -notrace -tclargs \
-                ${qshellAppHwSource}/src/microblossom \
-                ${./nix/ooc/microblossom_v80_clock_config_top.sv} \
-                "$TMPDIR/run" 2>&1 | tee "$TMPDIR/run/vivado.log"
-              grep -Fx 'MICROBLOSSOM_V80_CLOCK_CONFIG_PASS' \
-                "$TMPDIR/run/configuration.txt" >/dev/null
-              cp -R "$TMPDIR/run/." "$out/"
-            '';
+            pkgs.runCommand "microblossom-v80-clock-config"
+              {
+                nativeBuildInputs = [
+                  pkgs.coreutils
+                  coyoteTools.vivado
+                  doctor.xilinxShell
+                ];
+                COYOTE_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
+                COYOTE_NIX_XILINX_VERSION = "2025.1";
+                COYOTE_NIX_XILINX_SHARE_ROOT = toString xilinxShareRoot;
+                __impureHostDeps = [ (toString xilinxShareRoot) ];
+              }
+              ''
+                set -euo pipefail
+                export HOME="$TMPDIR/home"
+                mkdir -p "$HOME" "$TMPDIR/run" "$out"
+                vivado -mode batch -source ${./nix/ooc/check_microblossom_v80_clock_config.tcl} \
+                  -notrace -tclargs \
+                  ${qshellAppHwSource}/src/microblossom \
+                  ${./nix/ooc/microblossom_v80_clock_config_top.sv} \
+                  "$TMPDIR/run" 2>&1 | tee "$TMPDIR/run/vivado.log"
+                grep -Fx 'MICROBLOSSOM_V80_CLOCK_CONFIG_PASS' \
+                  "$TMPDIR/run/configuration.txt" >/dev/null
+                cp -R "$TMPDIR/run/." "$out/"
+              '';
 
           toolchain-contract = pkgs.runCommand "microblossom-toolchain-contract" { } ''
             grep -Fx 'channel = "nightly-2023-11-16"' \

@@ -2,6 +2,8 @@ use crate::graph;
 use crate::materializer::{
     materialize_correction, MatchingEndpoint, MaterializationError, MaterializerWorkspace,
 };
+#[cfg(feature = "offloading")]
+use crate::prematch::{self, CompletionWorkspace};
 use crate::{
     MicroblossomRustMmio, MAX_MMIO_OPERATIONS, MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE,
     MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE, MICROBLOSSOM_DECODE_INVALID_SYNDROME,
@@ -28,7 +30,16 @@ const HARDWARE_VERSION: u32 = 0x2401_23c0;
 const HARDWARE_CONTEXT_DEPTH: u32 = 1;
 const HARDWARE_CONFLICT_CHANNELS: u8 = 1;
 const HARDWARE_INSTRUCTION_BUFFER_DEPTH: u8 = 4;
-const HARDWARE_FLAGS: u16 = (1 << 0) | (1 << 3) | (1 << 5);
+/// add-defect-vertex, hard-coded weights and 64-bit bus, plus offloading
+/// (pre-matching) exactly when the firmware recovers the pre-matched pairs.
+const HARDWARE_FLAGS: u16 = (1 << 0)
+    | (1 << 3)
+    | (1 << 5)
+    | if cfg!(feature = "offloading") {
+        1 << 1
+    } else {
+        0
+    };
 const HARDWARE_NUM_LAYERS: u8 = graph::NUM_LAYERS;
 
 const MMIO_HARDWARE_INFO_0: u16 = 0x000;
@@ -160,7 +171,6 @@ impl CallbackDriver {
             && weight_bits == expected_weight_bits()
             && instruction_buffer_depth == HARDWARE_INSTRUCTION_BUFFER_DEPTH
             && flags == HARDWARE_FLAGS
-            && flags & (1 << 1) == 0
             && num_layers == HARDWARE_NUM_LAYERS
             && reserved == 0;
         if !valid {
@@ -349,6 +359,8 @@ struct ServiceWorkspace {
     materializer: MaterializerWorkspace,
     defects: [u16; graph::MAX_DEFECTS],
     matching: [MatchingEndpoint; graph::MAX_DEFECTS],
+    #[cfg(feature = "offloading")]
+    completion: CompletionWorkspace,
 }
 
 pub(crate) const SERVICE_WORKSPACE_BYTES: usize = mem::size_of::<ServiceWorkspace>();
@@ -384,6 +396,8 @@ impl ServiceWorkspace {
                 (*destination).materializer
             ));
             ptr::write_bytes(ptr::addr_of_mut!((*destination).defects), 0, 1);
+            #[cfg(feature = "offloading")]
+            ptr::addr_of_mut!((*destination).completion).write(CompletionWorkspace::new());
 
             let matching = ptr::addr_of_mut!((*destination).matching).cast::<MatchingEndpoint>();
             let mut index = 0;
@@ -458,6 +472,8 @@ fn decode_with_workspace(
     if correction_edges.len() != graph::MAX_CORRECTION_EDGES {
         return outcome(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, 0, 0);
     }
+    #[cfg(feature = "offloading")]
+    record_prematched(&[], &[]);
     let mut previous = None;
     let mut index = 0usize;
     while index < defect_count {
@@ -589,6 +605,28 @@ fn decode_with_workspace(
             correction_edges,
         );
     }
+    #[cfg(feature = "offloading")]
+    {
+        let primal_count = matching_count;
+        if prematch::complete(
+            &mut workspace.completion,
+            &workspace.defects[..defect_count],
+            &mut workspace.matching,
+            &mut matching_count,
+        )
+        .is_err()
+        {
+            return failed_cleanup(
+                workspace,
+                MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE,
+                correction_edges,
+            );
+        }
+        record_prematched(
+            &workspace.defects[..defect_count],
+            &workspace.matching[primal_count..matching_count],
+        );
+    }
 
     let materialization = materialize_correction(
         &mut workspace.materializer,
@@ -615,6 +653,33 @@ fn decode_with_workspace(
         workspace.dual.driver.driver.operations as u16,
     )
 }
+
+/// Pairs the last successful offloading decode recovered, as
+/// (defect vertex, peer defect or virtual vertex, peer is a defect).
+#[cfg(all(feature = "offloading", any(test, feature = "service-model")))]
+pub(crate) static LAST_PREMATCHED: std::sync::Mutex<Vec<(u16, u16, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(feature = "offloading", any(test, feature = "service-model")))]
+fn record_prematched(defects: &[u16], pairs: &[MatchingEndpoint]) {
+    let pairs = pairs
+        .iter()
+        .map(|endpoint| {
+            let source = defects[endpoint.source_node as usize];
+            if endpoint.target_kind == crate::materializer::MATCH_TARGET_PEER_NODE {
+                (source, defects[endpoint.target as usize], true)
+            } else {
+                (source, endpoint.target, false)
+            }
+        })
+        .collect();
+    *LAST_PREMATCHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = pairs;
+}
+
+#[cfg(all(feature = "offloading", not(any(test, feature = "service-model"))))]
+fn record_prematched(_defects: &[u16], _pairs: &[MatchingEndpoint]) {}
 
 fn failed_cleanup(
     workspace: &mut ServiceWorkspace,
