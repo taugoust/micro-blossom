@@ -16,6 +16,8 @@ mod graph {
 mod correction_table;
 mod decoder;
 pub mod materializer;
+#[cfg(feature = "offloading")]
+pub mod prematch;
 
 #[cfg(feature = "service-model")]
 mod software_accelerator;
@@ -354,6 +356,9 @@ fn test_decode_guard() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod callback_oracle;
+
+#[cfg(test)]
+mod rtl_cosim;
 
 #[cfg(test)]
 mod tests {
