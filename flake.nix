@@ -505,6 +505,13 @@
             # pairs itself and never reports them, so fewer obstacles cross the
             # bus. The A72 decoder completes those pairs from the graph.
             supportOffloading = true;
+            # Pipeline registers (`--inject-registers`). null selects upstream
+            # MicroBlossom's choice for the offloading setting: with offloading
+            # the execute/update/offload/convergecast chain is too long for one
+            # accelerator cycle (lattice-surgery, 125 MHz: 26 LUT levels,
+            # -1.7 ns), so offloading builds register "execute" and "update" as
+            # upstream's offloading configurations do; without offloading none.
+            injectRegisters = null;
             # simulation settings that select the same accelerator
             # (offloading is added from `supportOffloading`)
             simEnv = {
@@ -519,14 +526,29 @@
           };
 
           mkA72Accelerator =
-            prefix: a72Accelerator:
+            prefix: requested:
             let
+              a72Accelerator = requested // {
+                injectRegisters =
+                  if requested.injectRegisters or null != null then
+                    requested.injectRegisters
+                  else if requested.supportOffloading then
+                    [
+                      "execute"
+                      "update"
+                    ]
+                  else
+                    [ ];
+              };
               decoder = mkMicroblossomA72 { inherit (a72Accelerator) supportOffloading; };
               simEnv =
                 a72Accelerator.simEnv
                 // (
                   if a72Accelerator.supportOffloading then { SUPPORT_OFFLOADING = "1"; } else { NO_OFFLOADING = "1"; }
-                );
+                )
+                // lib.optionalAttrs (a72Accelerator.injectRegisters != [ ]) {
+                  INJECT_REGISTERS = lib.concatStringsSep "," a72Accelerator.injectRegisters;
+                };
               microblossomA72AcceleratorRtl =
                 pkgs.runCommand "${prefix}-accelerator-rtl"
                   {
@@ -553,7 +575,10 @@
                       --context-depth ${toString a72Accelerator.contextDepth} \
                       --conflict-channels ${toString a72Accelerator.conflictChannels} \
                       --clock-divide-by ${toString a72Accelerator.clockDivideBy} \
-                      ${lib.optionalString a72Accelerator.supportOffloading "--support-offloading"}
+                      ${lib.optionalString a72Accelerator.supportOffloading "--support-offloading"} \
+                      ${lib.optionalString (
+                        a72Accelerator.injectRegisters != [ ]
+                      ) "--inject-registers ${lib.escapeShellArgs a72Accelerator.injectRegisters}"}
                     test -s "$TMPDIR/generated/MicroBlossomBus.v"
                     cp -R "$TMPDIR/generated"/. "$out/"
                     cp ${a72Accelerator.graph} "$out/graph.json"
@@ -563,10 +588,14 @@
                       --arg rtlSha256 "$(sha256sum "$out/MicroBlossomBus.v" | cut -d' ' -f1)" \
                       --argjson config '${
                         builtins.toJSON (
-                          removeAttrs a72Accelerator [
-                            "graph"
-                            "simEnv"
-                          ]
+                          removeAttrs a72Accelerator (
+                            [
+                              "graph"
+                              "simEnv"
+                            ]
+                            # configurations without pipeline registers keep their manifest
+                            ++ lib.optional (a72Accelerator.injectRegisters == [ ]) "injectRegisters"
+                          )
                         )
                       }' \
                       '$config + {topModule: "MicroBlossomBus", graphSha256: $graphSha256, rtlSha256: $rtlSha256}' \
@@ -612,7 +641,7 @@
                   export MICROBLOSSOM_A72_MAX_DEFECTS=${toString a72Accelerator.maxDefects}
                   export MICROBLOSSOM_A72_APP_RTL=${microblossomA72AcceleratorRtl}/MicroBlossomBus.v
                 ''
-                + "unset SUPPORT_OFFLOADING NO_OFFLOADING\n"
+                + "unset SUPPORT_OFFLOADING NO_OFFLOADING INJECT_REGISTERS\n"
                 + lib.concatStrings (lib.mapAttrsToList (name: value: "export ${name}=${value}\n") simEnv)
                 + builtins.readFile ./nix/a72-sim-e2e.sh;
               };
