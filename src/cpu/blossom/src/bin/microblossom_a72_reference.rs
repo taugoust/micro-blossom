@@ -6,6 +6,7 @@
 //! microblossom_a72_reference compare GRAPH.json CASES.defects A72.log
 //! microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt
 //! microblossom_a72_reference canonical GRAPH.json CASES.defects A72.log OBSERVED.txt
+//! microblossom_a72_reference corrections GRAPH.json CASES.defects A72.log CORRECTIONS.jsonl
 //! ```
 //!
 //! `expected` writes one line per case with the minimum matching and
@@ -13,6 +14,11 @@
 //! writes the same line for the A72's matching after checking that it is a
 //! valid perfect matching whose correction reproduces the syndrome, so a
 //! correct decoder's file is byte-identical to the expected file.
+//!
+//! `corrections` writes one JSON line per case with the correction edges of the
+//! A72's matching (edge indices of the graph), its counters (MMIO accesses,
+//! obstacles) and fusion-blossom's correction. It fails unless every matching
+//! is a valid perfect matching of minimum weight.
 //!
 //! The defects file uses the embedded firmware format: little-endian `u32`
 //! vertex indices, each syndrome terminated by `0xffffffff`.
@@ -501,7 +507,7 @@ fn a72_weights(
     virtual_vertices: &BTreeSet<usize>,
     expected_defects: &[VertexIndex],
     result: &CaseResult,
-) -> Result<(Weight, Weight), String> {
+) -> Result<(Weight, Weight, Vec<EdgeIndex>), String> {
     let expected: Vec<usize> = expected_defects.iter().map(|&v| v as usize).collect();
     if result.defects != expected {
         return Err(format!("decoded defects {:?}", result.defects));
@@ -549,7 +555,7 @@ fn a72_weights(
     if syndrome != expected_syndrome {
         return Err("correction does not reproduce the syndrome".to_string());
     }
-    Ok((matching_weight(distances, &matching)?, correction_weight))
+    Ok((matching_weight(distances, &matching)?, correction_weight, correction))
 }
 
 fn write_lines(path: &str, lines: &[String]) -> Result<(), String> {
@@ -590,7 +596,8 @@ fn canonical(args: &[String]) -> Result<bool, String> {
     let mut lines = vec![];
     for (index, defects) in cases.iter().enumerate() {
         let weights = match results.get(&index) {
-            Some(result) => a72_weights(&initializer, &distances, &virtual_vertices, defects, result),
+            Some(result) => a72_weights(&initializer, &distances, &virtual_vertices, defects, result)
+                .map(|(matching, correction, _)| (matching, correction)),
             None => Err("missing result".to_string()),
         };
         lines.push(canonical_line(index, defects, weights));
@@ -608,12 +615,78 @@ fn canonical(args: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+fn corrections(args: &[String]) -> Result<bool, String> {
+    let graph = load_graph(&args[0])?;
+    let cases = read_cases(&args[1])?;
+    let log = std::fs::read_to_string(&args[2]).map_err(|error| format!("cannot read {}: {error}", args[2]))?;
+    let initializer = graph.get_initializer();
+    let distances = Distances::new(&initializer);
+    let virtual_vertices: BTreeSet<usize> = graph.virtual_vertices.iter().cloned().collect();
+    let mut builder = SubGraphBuilder::new(&initializer);
+    let mut reference = SolverSerial::new(&initializer);
+    let mut results = BTreeMap::new();
+    for line in log.lines().filter(|line| line.starts_with("A72_CASE ")) {
+        let (index, result) = parse_case_line(line)?;
+        if results.insert(index, result).is_some() {
+            return Err(format!("duplicate result for case {index}"));
+        }
+    }
+    if results.len() != cases.len() || results.keys().any(|&index| index >= cases.len()) {
+        return Err(format!("{} results for {} cases", results.len(), cases.len()));
+    }
+    let mut lines = vec![];
+    let mut invalid = 0usize;
+    for (index, defects) in cases.iter().enumerate() {
+        let result = &results[&index];
+        let (reference_matching, reference_correction_weight) =
+            reference_weights(&distances, &mut builder, &mut reference, defects)?;
+        let reference_correction = reference.subgraph_visualizer(None);
+        let line = match a72_weights(&initializer, &distances, &virtual_vertices, defects, result) {
+            Ok((matching, correction_weight, correction))
+                if matching == reference_matching && correction_weight == reference_correction_weight =>
+            {
+                serde_json::json!({
+                    "index": index,
+                    "correction": correction,
+                    "matching_weight": matching,
+                    "correction_weight": correction_weight,
+                    "reference_correction": reference_correction,
+                    "counters": result.fields,
+                })
+            }
+            Ok((matching, correction_weight, _)) => {
+                invalid += 1;
+                println!(
+                    "A72_MISMATCH index={index} matching weight {matching} vs reference {reference_matching}, \
+                     correction weight {correction_weight} vs reference {reference_correction_weight}"
+                );
+                continue;
+            }
+            Err(reason) => {
+                invalid += 1;
+                println!("A72_MISMATCH index={index} {reason}");
+                continue;
+            }
+        };
+        lines.push(format!("{line}\n"));
+    }
+    write_lines(&args[3], &lines)?;
+    println!(
+        "A72_CORRECTIONS cases={} valid={} invalid={invalid} output={}",
+        cases.len(),
+        lines.len(),
+        args[3]
+    );
+    Ok(invalid == 0)
+}
+
 fn usage() -> String {
     "usage:\n  microblossom_a72_reference generate GRAPH.json OUT.defects [--cases N] [--seed S] [--error-rate P] \
      [--edge-cases MAX_DEFECTS]\n  \
      microblossom_a72_reference compare GRAPH.json CASES.defects A72_OUTPUT.log\n  \
      microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt\n  \
-     microblossom_a72_reference canonical GRAPH.json CASES.defects A72_OUTPUT.log OBSERVED.txt"
+     microblossom_a72_reference canonical GRAPH.json CASES.defects A72_OUTPUT.log OBSERVED.txt\n  \
+     microblossom_a72_reference corrections GRAPH.json CASES.defects A72_OUTPUT.log CORRECTIONS.jsonl"
         .to_string()
 }
 
@@ -624,6 +697,7 @@ fn main() -> ExitCode {
         Some("compare") if args.len() == 4 => compare(&args[1..]),
         Some("expected") if args.len() == 4 => expected(&args[1..]),
         Some("canonical") if args.len() == 5 => canonical(&args[1..]),
+        Some("corrections") if args.len() == 5 => corrections(&args[1..]),
         _ => Err(usage()),
     };
     match outcome {

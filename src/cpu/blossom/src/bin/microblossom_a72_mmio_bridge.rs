@@ -14,6 +14,10 @@
 //! wrapper (`microblossom_a72_vfpga_bridge.sv`) exposes it in a vFPGA's 64 KiB
 //! user control window: offsets below 0x8000 pass through (registers and the
 //! instruction array) and 0x8000..0xffff alias the readout block at 0x20000.
+//!
+//! `--cycle-trace PATH` writes one line per access, `R|W offset cycles`, with
+//! the accelerator clock cycles the simulated bus transaction took (the
+//! simulation does not advance between accesses).
 
 use micro_blossom::resources::MicroBlossomSingle;
 use micro_blossom::simulation_tcp_client::{SimulationConfig, SimulationTcpClient};
@@ -33,6 +37,13 @@ fn read32(client: &SimulationTcpClient, offset: u32) -> std::io::Result<u32> {
         .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, format!("bad read response {line:?}: {error}")))
 }
 
+fn cycle(client: &SimulationTcpClient) -> std::io::Result<u64> {
+    let line = client.read_line("cycle()".to_string())?;
+    line.trim()
+        .parse::<u64>()
+        .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, format!("bad cycle response {line:?}: {error}")))
+}
+
 /// Window offset to accelerator bus address, as decoded by the vFPGA wrapper.
 fn coyote_user_64k(offset: u32) -> Result<u32, String> {
     match offset {
@@ -45,6 +56,13 @@ fn coyote_user_64k(offset: u32) -> Result<u32, String> {
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut translate: fn(u32) -> Result<u32, String> = Ok;
+    let mut cycle_trace = None;
+    if let Some(index) = args.iter().position(|arg| arg == "--cycle-trace") {
+        let path = args.get(index + 1).cloned().ok_or("--cycle-trace requires a value")?;
+        let file = std::fs::File::create(&path).map_err(|error| format!("cannot create {path}: {error}"))?;
+        cycle_trace = Some(BufWriter::new(file));
+        args.drain(index..index + 2);
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--window") {
         let window = args.get(index + 1).cloned().ok_or("--window requires a value")?;
         translate = match window.as_str() {
@@ -56,7 +74,9 @@ fn run() -> Result<(), String> {
     }
     if args.len() != 2 {
         return Err(
-            "usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH [--window direct|coyote-user-64k]".to_string(),
+            "usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH [--window direct|coyote-user-64k] \
+             [--cycle-trace PATH]"
+                .to_string(),
         );
     }
     let graph_json = std::fs::read_to_string(&args[0]).map_err(|error| format!("cannot read {}: {error}", args[0]))?;
@@ -84,6 +104,10 @@ fn run() -> Result<(), String> {
     let mut writer = BufWriter::new(stream);
 
     let (mut reads, mut writes) = (0u64, 0u64);
+    let mut last_cycle = match cycle_trace {
+        Some(_) => cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?,
+        None => 0,
+    };
     let mut request = [0u8; 12];
     loop {
         match reader.read_exact(&mut request) {
@@ -114,6 +138,15 @@ fn run() -> Result<(), String> {
             }
             other => return Err(format!("unknown opcode {other:#x}")),
         }
+        if let Some(trace) = cycle_trace.as_mut() {
+            let now = cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?;
+            let kind = if opcode == OP_READ32 { 'R' } else { 'W' };
+            writeln!(trace, "{kind} {offset:#x} {}", now - last_cycle).map_err(|error| error.to_string())?;
+            last_cycle = now;
+        }
+    }
+    if let Some(mut trace) = cycle_trace.take() {
+        trace.flush().map_err(|error| error.to_string())?;
     }
     drop(writer);
     let _ = std::fs::remove_file(socket_path);

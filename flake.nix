@@ -82,6 +82,8 @@
             "src/cpu/blossom/src/bin/generate_nix_fixture.rs"
             "src/cpu/blossom/src/bin/microblossom_a72_mmio_bridge.rs"
             "src/cpu/blossom/src/bin/microblossom_a72_reference.rs"
+            "src/cpu/blossom/src/bin/microblossom_graph_from_initializer.rs"
+            "src/cpu/blossom/src/bin/microblossom_qshell_bench_decode.rs"
             "src/cpu/blossom/src/bin/microblossom_d3_qshell_coyote.rs"
             "src/cpu/blossom/src/dual_module_qshell.rs"
             "src/cpu/blossom/src/util.rs"
@@ -454,7 +456,7 @@
             // {
               pname = "microblossom-a72-sim-tools";
               cargoArtifacts = hostCargoArtifacts;
-              cargoExtraArgs = "--locked --bin microblossom_a72_mmio_bridge --bin microblossom_a72_reference";
+              cargoExtraArgs = "--locked --bin microblossom_a72_mmio_bridge --bin microblossom_a72_reference --bin microblossom_graph_from_initializer --bin microblossom_qshell_bench_decode";
               doCheck = false;
               meta = {
                 description = "32-bit MMIO simulation bridge and MWPM reference checker for the A72 decoder";
@@ -500,95 +502,125 @@
             };
           };
 
-          microblossomA72AcceleratorRtl =
-            pkgs.runCommand "microblossom-a72-accelerator-rtl"
-              {
-                nativeBuildInputs = [
-                  pkgs.coreutils
-                  pkgs.jdk11
-                  pkgs.jq
-                ];
-              }
-              ''
-                export HOME="$TMPDIR/home"
-                mkdir -p "$HOME" "$TMPDIR/generated" "$out"
-                java -Xmx8G \
-                  -cp ${microblossomScala}/share/java/microblossom.jar \
-                  microblossom.MicroBlossomBusGenerator \
-                  --graph ${a72Accelerator.graph} \
-                  --output-dir "$TMPDIR/generated" \
-                  --bus-type ${a72Accelerator.busType} \
-                  --language-hdl verilog \
-                  --base-address 0 \
-                  --broadcast-delay ${toString a72Accelerator.broadcastDelay} \
-                  --convergecast-delay ${toString a72Accelerator.convergecastDelay} \
-                  --max-growable-pipeline-latency ${toString a72Accelerator.maxGrowablePipelineLatency} \
-                  --context-depth ${toString a72Accelerator.contextDepth} \
-                  --conflict-channels ${toString a72Accelerator.conflictChannels} \
-                  --clock-divide-by ${toString a72Accelerator.clockDivideBy}
-                test -s "$TMPDIR/generated/MicroBlossomBus.v"
-                cp -R "$TMPDIR/generated"/. "$out/"
-                cp ${a72Accelerator.graph} "$out/graph.json"
-                jq -n \
-                  --arg graphId ${a72Accelerator.graphId} \
-                  --arg graphSha256 "$(sha256sum ${a72Accelerator.graph} | cut -d' ' -f1)" \
-                  --arg rtlSha256 "$(sha256sum "$out/MicroBlossomBus.v" | cut -d' ' -f1)" \
-                  --argjson config '${
-                    builtins.toJSON (
-                      removeAttrs a72Accelerator [
-                        "graph"
-                        "simEnv"
-                      ]
-                    )
-                  }' \
-                  '$config + {topModule: "MicroBlossomBus", graphSha256: $graphSha256, rtlSha256: $rtlSha256}' \
-                  > "$out/accelerator-manifest.json"
+          mkA72Accelerator =
+            prefix: a72Accelerator:
+            let
+              microblossomA72AcceleratorRtl =
+                pkgs.runCommand "${prefix}-accelerator-rtl"
+                  {
+                    nativeBuildInputs = [
+                      pkgs.coreutils
+                      pkgs.jdk11
+                      pkgs.jq
+                    ];
+                  }
+                  ''
+                    export HOME="$TMPDIR/home"
+                    mkdir -p "$HOME" "$TMPDIR/generated" "$out"
+                    java -Xmx8G \
+                      -cp ${microblossomScala}/share/java/microblossom.jar \
+                      microblossom.MicroBlossomBusGenerator \
+                      --graph ${a72Accelerator.graph} \
+                      --output-dir "$TMPDIR/generated" \
+                      --bus-type ${a72Accelerator.busType} \
+                      --language-hdl verilog \
+                      --base-address 0 \
+                      --broadcast-delay ${toString a72Accelerator.broadcastDelay} \
+                      --convergecast-delay ${toString a72Accelerator.convergecastDelay} \
+                      --max-growable-pipeline-latency ${toString a72Accelerator.maxGrowablePipelineLatency} \
+                      --context-depth ${toString a72Accelerator.contextDepth} \
+                      --conflict-channels ${toString a72Accelerator.conflictChannels} \
+                      --clock-divide-by ${toString a72Accelerator.clockDivideBy}
+                    test -s "$TMPDIR/generated/MicroBlossomBus.v"
+                    cp -R "$TMPDIR/generated"/. "$out/"
+                    cp ${a72Accelerator.graph} "$out/graph.json"
+                    jq -n \
+                      --arg graphId ${a72Accelerator.graphId} \
+                      --arg graphSha256 "$(sha256sum ${a72Accelerator.graph} | cut -d' ' -f1)" \
+                      --arg rtlSha256 "$(sha256sum "$out/MicroBlossomBus.v" | cut -d' ' -f1)" \
+                      --argjson config '${
+                        builtins.toJSON (
+                          removeAttrs a72Accelerator [
+                            "graph"
+                            "simEnv"
+                          ]
+                        )
+                      }' \
+                      '$config + {topModule: "MicroBlossomBus", graphSha256: $graphSha256, rtlSha256: $rtlSha256}' \
+                      > "$out/accelerator-manifest.json"
+                  '';
+
+              # vFPGA body for a Coyote V80 shell with the A72: the accelerator
+              # RTL behind the folded 64 KiB user window (src/a72/coyote).
+              microblossomA72VfpgaSource = pkgs.runCommand "${prefix}-vfpga-source" { } ''
+                cp -R ${./src/a72/coyote}/. "$out"
+                chmod -R u+w "$out"
+                cp ${microblossomA72AcceleratorRtl}/MicroBlossomBus.v "$out/hdl/"
+                cp ${./src/qshell/rtl/microblossom_qshell_clock_div2.sv} "$out/hdl/microblossom_qshell_clock_div2.sv"
+                cp ${microblossomA72AcceleratorRtl}/accelerator-manifest.json "$out/"
               '';
 
-          # vFPGA body for a Coyote V80 shell with the A72: the accelerator
-          # RTL behind the folded 64 KiB user window (src/a72/coyote).
-          microblossomA72VfpgaSource = pkgs.runCommand "microblossom-a72-vfpga-source" { } ''
-            cp -R ${./src/a72/coyote}/. "$out"
-            chmod -R u+w "$out"
-            cp ${microblossomA72AcceleratorRtl}/MicroBlossomBus.v "$out/hdl/"
-            cp ${./src/qshell/rtl/microblossom_qshell_clock_div2.sv} "$out/hdl/microblossom_qshell_clock_div2.sv"
-            cp ${microblossomA72AcceleratorRtl}/accelerator-manifest.json "$out/"
-          '';
+              microblossomA72SimE2e = pkgs.writeShellApplication {
+                name = "${prefix}-sim-e2e";
+                runtimeInputs = [
+                  microblossomA72SimTools
+                  pkgs.coreutils
+                  pkgs.file
+                  pkgs.gnugrep
+                  pkgs.gnumake
+                  pkgs.gnused
+                  pkgs.diffutils
+                  pkgs.findutils
+                  pkgs.jdk11
+                  pkgs.qemu-user
+                  pkgs.stdenv.cc
+                  verilator_5_014
+                ];
+                text = ''
+                  export JAVA=${pkgs.jdk11}/bin/java
+                  export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
+                  export MICROBLOSSOM_A72_BIN="''${MICROBLOSSOM_A72_BIN:-${microblossomA72}/bin/microblossom-a72}"
+                  export MICROBLOSSOM_A72_RUNNER="''${MICROBLOSSOM_A72_RUNNER-qemu-aarch64}"
+                  export MICROBLOSSOM_A72_CONTRACT_GRAPH=${d3Fixture}/share/microblossom/fixtures/code-capacity-repetition-d3-v1/graph.json
+                  export MICROBLOSSOM_A72_DECODE_GRAPH=${a72Accelerator.graph}
+                  export MICROBLOSSOM_A72_WINDOW=${a72Accelerator.window}
+                  export MICROBLOSSOM_A72_WINDOW_BYTES=${a72Accelerator.windowBytes}
+                  export MICROBLOSSOM_A72_READOUT_BASE=${a72Accelerator.readoutBase}
+                  export MICROBLOSSOM_A72_MAX_DEFECTS=${toString a72Accelerator.maxDefects}
+                  export MICROBLOSSOM_A72_APP_RTL=${microblossomA72AcceleratorRtl}/MicroBlossomBus.v
+                ''
+                + lib.concatStrings (
+                  lib.mapAttrsToList (name: value: "export ${name}=${value}\n") a72Accelerator.simEnv
+                )
+                + builtins.readFile ./nix/a72-sim-e2e.sh;
+              };
+            in
+            {
+              rtl = microblossomA72AcceleratorRtl;
+              vfpgaSource = microblossomA72VfpgaSource;
+              simE2e = microblossomA72SimE2e;
+            };
 
-          microblossomA72SimE2e = pkgs.writeShellApplication {
-            name = "microblossom-a72-sim-e2e";
-            runtimeInputs = [
-              microblossomA72SimTools
-              pkgs.coreutils
-              pkgs.file
-              pkgs.gnugrep
-              pkgs.gnumake
-              pkgs.gnused
-              pkgs.diffutils
-              pkgs.findutils
-              pkgs.jdk11
-              pkgs.qemu-user
-              pkgs.stdenv.cc
-              verilator_5_014
-            ];
-            text = ''
-              export JAVA=${pkgs.jdk11}/bin/java
-              export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
-              export MICROBLOSSOM_A72_BIN="''${MICROBLOSSOM_A72_BIN:-${microblossomA72}/bin/microblossom-a72}"
-              export MICROBLOSSOM_A72_RUNNER="''${MICROBLOSSOM_A72_RUNNER-qemu-aarch64}"
-              export MICROBLOSSOM_A72_CONTRACT_GRAPH=${d3Fixture}/share/microblossom/fixtures/code-capacity-repetition-d3-v1/graph.json
-              export MICROBLOSSOM_A72_DECODE_GRAPH=${a72Accelerator.graph}
-              export MICROBLOSSOM_A72_WINDOW=${a72Accelerator.window}
-              export MICROBLOSSOM_A72_WINDOW_BYTES=${a72Accelerator.windowBytes}
-              export MICROBLOSSOM_A72_READOUT_BASE=${a72Accelerator.readoutBase}
-              export MICROBLOSSOM_A72_MAX_DEFECTS=${toString a72Accelerator.maxDefects}
-              export MICROBLOSSOM_A72_APP_RTL=${microblossomA72AcceleratorRtl}/MicroBlossomBus.v
-            ''
-            + lib.concatStrings (
-              lib.mapAttrsToList (name: value: "export ${name}=${value}\n") a72Accelerator.simEnv
-            )
-            + builtins.readFile ./nix/a72-sim-e2e.sh;
-          };
+          a72Default = mkA72Accelerator "microblossom-a72" a72Accelerator;
+          microblossomA72AcceleratorRtl = a72Default.rtl;
+          microblossomA72VfpgaSource = a72Default.vfpgaSource;
+          microblossomA72SimE2e = a72Default.simE2e;
+
+          # The same accelerator configuration for the decoding graph of a
+          # distance-3 Z-Z lattice-surgery program (two rotated patches: 3
+          # memory, 3 merged, 3 memory rounds; SI1000 noise at p = 0.001;
+          # 152 detectors, one virtual vertex per boundary edge, even weights
+          # up to 14), decoded as one window.
+          a72LatticeSurgery = mkA72Accelerator "microblossom-a72-lattice-surgery" (
+            a72Accelerator
+            // {
+              graphId = "lattice-surgery-zz-d3-si1000-p0.001";
+              graph = ./nix/fixtures/lattice-surgery-zz-d3-si1000-p0.001.json;
+              # the largest syndromes of the shipped sets stay far below the
+              # primal module's limit of 2^10 / 2 nodes
+              maxDefects = 152;
+            }
+          );
 
           d3GoldenDecode = craneLib.mkCargoDerivation (
             hostCommonArgs
@@ -2125,6 +2157,9 @@
           microblossom-a72-sim-e2e = microblossomA72SimE2e;
           microblossom-a72-accelerator-rtl = microblossomA72AcceleratorRtl;
           microblossom-a72-vfpga-source = microblossomA72VfpgaSource;
+          microblossom-a72-lattice-surgery-accelerator-rtl = a72LatticeSurgery.rtl;
+          microblossom-a72-lattice-surgery-vfpga-source = a72LatticeSurgery.vfpgaSource;
+          microblossom-a72-lattice-surgery-sim-e2e = a72LatticeSurgery.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2187,6 +2222,17 @@
             v80Apu.mkApplication {
               name = "microblossom_a72";
               vfpgaSource = self.packages.${system}.microblossom-a72-vfpga-source;
+            }
+          else
+            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+        microblossom-a72-lattice-surgery-coyote-application =
+          let
+            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+          in
+          if v80Apu ? mkApplication then
+            v80Apu.mkApplication {
+              name = "microblossom_a72_lattice_surgery";
+              vfpgaSource = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source;
             }
           else
             throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";

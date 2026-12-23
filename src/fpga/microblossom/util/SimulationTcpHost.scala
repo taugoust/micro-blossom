@@ -40,6 +40,7 @@ class SimulationTcpHost(val simulationName: String, val cleanFileOnDisconnect: B
   val port = Integer.parseInt(args(1))
   val name = args(2)
   val socket = new Socket(hostname, port)
+  socket.setTcpNoDelay(true) // one short line per command: do not wait for delayed ACKs
   val workspacePath = s"./simWorkspace/${simulationName}"
   val outStream = new PrintWriter(socket.getOutputStream, true)
   val inStream = new BufferedReader(new InputStreamReader(socket.getInputStream))
@@ -92,6 +93,9 @@ case class SimulationConfig(
       .withConfig(Config.spinal())
       .workspacePath(workspacePath)
       .workspaceName(name)
+    // compiled simulations are cached by design hash; a shared cache lets concurrent hosts of
+    // the same accelerator skip the Verilator build
+    sys.env.get("MICROBLOSSOM_SIM_CACHE").foreach(path => simConfig.cachePath(path))
     if (withWaveform) {
       println("view waveform: `gtkwave %s/%s/hosted.fst`".format(workspacePath, name))
       simConfig.withFstWave

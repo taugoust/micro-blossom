@@ -103,6 +103,8 @@ impl SimulationTcpClient {
             [format!("{hostname}"), format!("{port}"), format!("{name}")],
         )?;
         let (socket, _addr) = listener.accept()?;
+        // one short line per bus access: send it at once instead of waiting for the peer's delayed ACK
+        socket.set_nodelay(true)?;
         let mut reader = BufReader::new(socket.try_clone()?);
         let mut writer = LineWriter::new(socket.try_clone()?);
         let mut line = String::new();
