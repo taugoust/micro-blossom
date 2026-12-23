@@ -322,6 +322,7 @@ dependencies = [
  "embedded-blossom",
  "libc",
  "micro-blossom-nostd",
+ "serde_json",
 ]
 
 [[package]]

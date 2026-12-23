@@ -418,38 +418,48 @@
               ./src/cpu/embedded
             ];
           };
-          microblossomA72 = a72CraneLib.buildPackage {
-            pname = "microblossom-a72";
-            version = "0.1.0";
-            src = a72Source;
-            cargoLock = ./src/cpu/a72/Cargo.lock;
-            postUnpack = ''
-              sourceRoot="$sourceRoot/src/cpu/a72"
-            '';
-            strictDeps = true;
-            # path dependencies carry build scripts; build in one derivation
-            cargoArtifacts = null;
-            doCheck = false;
-            depsBuildBuild = [ pkgs.stdenv.cc ];
-            nativeBuildInputs = [ a72CrossPkgs.stdenv.cc ];
-            CARGO_BUILD_TARGET = a72Target;
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${a72CrossPkgs.stdenv.cc.targetPrefix}cc";
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static -L native=${a72CrossPkgs.glibc.static}/lib";
-            HOST_CC = "cc";
-            MICROBLOSSOM_SKIP_CBINDGEN = "1";
-            # `contract` runs the embedded accelerator test main for the
-            # canonical d3 graph (edge 1-2 with weight 2).
-            EMBEDDED_BLOSSOM_MAIN = "test_micro_blossom";
-            EDGE_0_LEFT = "1";
-            EDGE_0_VIRTUAL = "2";
-            EDGE_0_WEIGHT = "2";
-            meta = {
-              description = "MicroBlossom primal decoder for Linux on the Versal Cortex-A72 (32-bit MMIO)";
-              license = lib.licenses.mit;
-              platforms = systems;
-              mainProgram = "microblossom-a72";
-            };
-          };
+          # `supportOffloading` only selects what the compiled-in embedded
+          # contract test expects of the accelerator; `decode` follows the
+          # hardware flags at run time.
+          mkMicroblossomA72 =
+            {
+              supportOffloading,
+            }:
+            a72CraneLib.buildPackage (
+              {
+                pname = "microblossom-a72";
+                version = "0.1.0";
+                src = a72Source;
+                cargoLock = ./src/cpu/a72/Cargo.lock;
+                postUnpack = ''
+                  sourceRoot="$sourceRoot/src/cpu/a72"
+                '';
+                strictDeps = true;
+                # path dependencies carry build scripts; build in one derivation
+                cargoArtifacts = null;
+                doCheck = false;
+                depsBuildBuild = [ pkgs.stdenv.cc ];
+                nativeBuildInputs = [ a72CrossPkgs.stdenv.cc ];
+                CARGO_BUILD_TARGET = a72Target;
+                CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${a72CrossPkgs.stdenv.cc.targetPrefix}cc";
+                CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static -L native=${a72CrossPkgs.glibc.static}/lib";
+                HOST_CC = "cc";
+                MICROBLOSSOM_SKIP_CBINDGEN = "1";
+                # `contract` runs the embedded accelerator test main for the
+                # canonical d3 graph (edge 1-2 with weight 2).
+                EMBEDDED_BLOSSOM_MAIN = "test_micro_blossom";
+                EDGE_0_LEFT = "1";
+                EDGE_0_VIRTUAL = "2";
+                EDGE_0_WEIGHT = "2";
+                meta = {
+                  description = "MicroBlossom primal decoder for Linux on the Versal Cortex-A72 (32-bit MMIO)";
+                  license = lib.licenses.mit;
+                  platforms = systems;
+                  mainProgram = "microblossom-a72";
+                };
+              }
+              // lib.optionalAttrs supportOffloading { SUPPORT_OFFLOADING = "1"; }
+            );
 
           microblossomA72SimTools = craneLib.buildPackage (
             hostCommonArgs
@@ -490,7 +500,13 @@
             # vertices, below the primal module's limit of half the
             # accelerator's node space (2^6 / 2 with 6 vertex bits).
             maxDefects = 20;
+            # Pre-matching in hardware (MicroBlossom's offloading): the
+            # accelerator matches isolated defect pairs and defect-boundary
+            # pairs itself and never reports them, so fewer obstacles cross the
+            # bus. The A72 decoder completes those pairs from the graph.
+            supportOffloading = true;
             # simulation settings that select the same accelerator
+            # (offloading is added from `supportOffloading`)
             simEnv = {
               BUS_TYPE = "AxiLite4";
               USE_32_BUS = "1";
@@ -505,6 +521,12 @@
           mkA72Accelerator =
             prefix: a72Accelerator:
             let
+              decoder = mkMicroblossomA72 { inherit (a72Accelerator) supportOffloading; };
+              simEnv =
+                a72Accelerator.simEnv
+                // (
+                  if a72Accelerator.supportOffloading then { SUPPORT_OFFLOADING = "1"; } else { NO_OFFLOADING = "1"; }
+                );
               microblossomA72AcceleratorRtl =
                 pkgs.runCommand "${prefix}-accelerator-rtl"
                   {
@@ -530,7 +552,8 @@
                       --max-growable-pipeline-latency ${toString a72Accelerator.maxGrowablePipelineLatency} \
                       --context-depth ${toString a72Accelerator.contextDepth} \
                       --conflict-channels ${toString a72Accelerator.conflictChannels} \
-                      --clock-divide-by ${toString a72Accelerator.clockDivideBy}
+                      --clock-divide-by ${toString a72Accelerator.clockDivideBy} \
+                      ${lib.optionalString a72Accelerator.supportOffloading "--support-offloading"}
                     test -s "$TMPDIR/generated/MicroBlossomBus.v"
                     cp -R "$TMPDIR/generated"/. "$out/"
                     cp ${a72Accelerator.graph} "$out/graph.json"
@@ -579,7 +602,7 @@
                 text = ''
                   export JAVA=${pkgs.jdk11}/bin/java
                   export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
-                  export MICROBLOSSOM_A72_BIN="''${MICROBLOSSOM_A72_BIN:-${microblossomA72}/bin/microblossom-a72}"
+                  export MICROBLOSSOM_A72_BIN="''${MICROBLOSSOM_A72_BIN:-${decoder}/bin/microblossom-a72}"
                   export MICROBLOSSOM_A72_RUNNER="''${MICROBLOSSOM_A72_RUNNER-qemu-aarch64}"
                   export MICROBLOSSOM_A72_CONTRACT_GRAPH=${d3Fixture}/share/microblossom/fixtures/code-capacity-repetition-d3-v1/graph.json
                   export MICROBLOSSOM_A72_DECODE_GRAPH=${a72Accelerator.graph}
@@ -589,19 +612,39 @@
                   export MICROBLOSSOM_A72_MAX_DEFECTS=${toString a72Accelerator.maxDefects}
                   export MICROBLOSSOM_A72_APP_RTL=${microblossomA72AcceleratorRtl}/MicroBlossomBus.v
                 ''
-                + lib.concatStrings (
-                  lib.mapAttrsToList (name: value: "export ${name}=${value}\n") a72Accelerator.simEnv
-                )
+                + "unset SUPPORT_OFFLOADING NO_OFFLOADING\n"
+                + lib.concatStrings (lib.mapAttrsToList (name: value: "export ${name}=${value}\n") simEnv)
                 + builtins.readFile ./nix/a72-sim-e2e.sh;
               };
             in
             {
+              inherit decoder;
+              config = a72Accelerator;
               rtl = microblossomA72AcceleratorRtl;
               vfpgaSource = microblossomA72VfpgaSource;
               simE2e = microblossomA72SimE2e;
+              # the vFPGA built into Coyote's V80 A72 static and shell
+              # (coyote-nix v80Apu.mkApplication): { hw, bootImage, software }
+              coyoteApplication =
+                let
+                  v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+                in
+                if v80Apu ? mkApplication then
+                  v80Apu.mkApplication {
+                    name = builtins.replaceStrings [ "-" ] [ "_" ] prefix;
+                    vfpgaSource = microblossomA72VfpgaSource;
+                  }
+                else
+                  throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
             };
 
-          a72Default = mkA72Accelerator "microblossom-a72" a72Accelerator;
+          # An accelerator whose configuration can be overridden, e.g.
+          # `.override { supportOffloading = false; }`.
+          mkOverridableA72Accelerator =
+            prefix: config: lib.makeOverridable (overrides: mkA72Accelerator prefix (config // overrides)) { };
+
+          a72Default = mkOverridableA72Accelerator "microblossom-a72" a72Accelerator;
+          microblossomA72 = a72Default.decoder;
           microblossomA72AcceleratorRtl = a72Default.rtl;
           microblossomA72VfpgaSource = a72Default.vfpgaSource;
           microblossomA72SimE2e = a72Default.simE2e;
@@ -611,7 +654,7 @@
           # memory, 3 merged, 3 memory rounds; SI1000 noise at p = 0.001;
           # 152 detectors, one virtual vertex per boundary edge, even weights
           # up to 14), decoded as one window.
-          a72LatticeSurgery = mkA72Accelerator "microblossom-a72-lattice-surgery" (
+          a72LatticeSurgery = mkOverridableA72Accelerator "microblossom-a72-lattice-surgery" (
             a72Accelerator
             // {
               graphId = "lattice-surgery-zz-d3-si1000-p0.001";
@@ -2156,9 +2199,14 @@
           microblossom-a72-sim-tools = microblossomA72SimTools;
           microblossom-a72-sim-e2e = microblossomA72SimE2e;
           microblossom-a72-accelerator-rtl = microblossomA72AcceleratorRtl;
-          microblossom-a72-vfpga-source = microblossomA72VfpgaSource;
+          microblossom-a72-vfpga-source = microblossomA72VfpgaSource // {
+            accelerator = a72Default;
+          };
           microblossom-a72-lattice-surgery-accelerator-rtl = a72LatticeSurgery.rtl;
-          microblossom-a72-lattice-surgery-vfpga-source = a72LatticeSurgery.vfpgaSource;
+          # `.accelerator` is the overridable accelerator these packages come from
+          microblossom-a72-lattice-surgery-vfpga-source = a72LatticeSurgery.vfpgaSource // {
+            accelerator = a72LatticeSurgery;
+          };
           microblossom-a72-lattice-surgery-sim-e2e = a72LatticeSurgery.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
@@ -2210,33 +2258,26 @@
         // coyoteDriverPackages
       );
 
-      # The A72 vFPGA built with the static layer and shell of Coyote's V80 A72
-      # example (coyote-nix v80Apu.mkApplication): { hw, bootImage, software }.
-      # It uses the coyote-nix input's own Coyote, which has A72 support.
-      legacyPackages = forAllSystems (system: {
-        microblossom-a72-coyote-application =
-          let
-            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
-          in
-          if v80Apu ? mkApplication then
-            v80Apu.mkApplication {
-              name = "microblossom_a72";
-              vfpgaSource = self.packages.${system}.microblossom-a72-vfpga-source;
-            }
-          else
-            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
-        microblossom-a72-lattice-surgery-coyote-application =
-          let
-            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
-          in
-          if v80Apu ? mkApplication then
-            v80Apu.mkApplication {
-              name = "microblossom_a72_lattice_surgery";
-              vfpgaSource = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source;
-            }
-          else
-            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
-      });
+      # The A72 vFPGAs built with the static layer and shell of Coyote's V80
+      # A72 example (coyote-nix v80Apu.mkApplication): { hw, bootImage,
+      # software }. They use the coyote-nix input's own Coyote, which has A72
+      # support. `microblossom-a72-accelerator` and
+      # `microblossom-a72-lattice-surgery` are the accelerators themselves
+      # ({ config, decoder, rtl, vfpgaSource, simE2e, coyoteApplication }),
+      # overridable as in `.override { supportOffloading = false; }`.
+      legacyPackages = forAllSystems (
+        system:
+        let
+          defaultAccelerator = self.packages.${system}.microblossom-a72-vfpga-source.accelerator;
+          latticeSurgery = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source.accelerator;
+        in
+        {
+          microblossom-a72-accelerator = defaultAccelerator;
+          microblossom-a72-lattice-surgery = latticeSurgery;
+          microblossom-a72-coyote-application = defaultAccelerator.coyoteApplication;
+          microblossom-a72-lattice-surgery-coyote-application = latticeSurgery.coyoteApplication;
+        }
+      );
 
       checks = forAllSystems (
         system:

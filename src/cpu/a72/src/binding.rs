@@ -57,6 +57,11 @@ pub fn install(window: CountingWindow, timer_hz: f64) {
     TIMER_HZ.with(|hz| hz.set(timer_hz));
 }
 
+/// Wait for every posted write to complete.
+pub fn drain_writes() {
+    with_window(|w| w.drain())
+}
+
 pub fn access_counts() -> AccessCounts {
     WINDOW.with(|slot| slot.borrow().as_ref().expect("MMIO window not installed").counts)
 }

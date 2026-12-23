@@ -7,6 +7,7 @@
 //! microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt
 //! microblossom_a72_reference canonical GRAPH.json CASES.defects A72.log OBSERVED.txt
 //! microblossom_a72_reference corrections GRAPH.json CASES.defects A72.log CORRECTIONS.jsonl
+//! microblossom_a72_reference prematch GRAPH.json CASES.defects A72.log PRE_MATCHINGS.jsonl
 //! ```
 //!
 //! `expected` writes one line per case with the minimum matching and
@@ -20,6 +21,11 @@
 //! obstacles) and fusion-blossom's correction. It fails unless every matching
 //! is a valid perfect matching of minimum weight.
 //!
+//! `prematch` checks the pairs the A72 completed for an offloading
+//! accelerator (`prematched=` in its log) against the pairs the simulated
+//! accelerator really matched by itself (the bridge's `--pre-matchings` log):
+//! for every decode, the same defects and the same total weight.
+//!
 //! The defects file uses the embedded firmware format: little-endian `u32`
 //! vertex indices, each syndrome terminated by `0xffffffff`.
 
@@ -29,6 +35,7 @@ use fusion_blossom::pointers::*;
 use fusion_blossom::primal_module::{PerfectMatching, SubGraphBuilder};
 use fusion_blossom::util::*;
 use micro_blossom::resources::MicroBlossomSingle;
+use micro_blossom::simulation_tcp_client::PreMatchingData;
 use rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256StarStar;
 use std::cmp::Reverse;
@@ -205,13 +212,36 @@ enum Pair {
 struct CaseResult {
     defects: Vec<usize>,
     matching: Vec<Pair>,
+    /// pairs the A72 completed for an offloading accelerator (part of `matching`)
+    prematched: Vec<Pair>,
     fields: BTreeMap<String, u64>,
+}
+
+fn parse_pairs(value: &str) -> Result<Vec<Pair>, String> {
+    let mut pairs = vec![];
+    if value != "-" {
+        for item in value.split(';') {
+            let parts: Vec<&str> = item.split(':').collect();
+            if parts.len() != 3 {
+                return Err(format!("malformed matching {item:?}"));
+            }
+            let a = parts[1].parse::<usize>().map_err(|error| error.to_string())?;
+            let b = parts[2].parse::<usize>().map_err(|error| error.to_string())?;
+            pairs.push(match parts[0] {
+                "p" => Pair::Peer(a, b),
+                "v" => Pair::Virtual(a, b),
+                other => return Err(format!("unknown matching kind {other:?}")),
+            });
+        }
+    }
+    Ok(pairs)
 }
 
 fn parse_case_line(line: &str) -> Result<(usize, CaseResult), String> {
     let mut index = None;
     let mut defects = None;
     let mut matching = None;
+    let mut prematched = vec![];
     let mut fields = BTreeMap::new();
     for token in line.split_whitespace().skip(1) {
         let (key, value) = token.split_once('=').ok_or_else(|| format!("malformed token {token:?}"))?;
@@ -227,25 +257,8 @@ fn parse_case_line(line: &str) -> Result<(usize, CaseResult), String> {
         match key {
             "index" => index = Some(value.parse::<usize>().map_err(|error| error.to_string())?),
             "defects" => defects = Some(parse_list(value)?),
-            "matching" => {
-                let mut pairs = vec![];
-                if value != "-" {
-                    for item in value.split(';') {
-                        let parts: Vec<&str> = item.split(':').collect();
-                        if parts.len() != 3 {
-                            return Err(format!("malformed matching {item:?}"));
-                        }
-                        let a = parts[1].parse::<usize>().map_err(|error| error.to_string())?;
-                        let b = parts[2].parse::<usize>().map_err(|error| error.to_string())?;
-                        pairs.push(match parts[0] {
-                            "p" => Pair::Peer(a, b),
-                            "v" => Pair::Virtual(a, b),
-                            other => return Err(format!("unknown matching kind {other:?}")),
-                        });
-                    }
-                }
-                matching = Some(pairs);
-            }
+            "matching" => matching = Some(parse_pairs(value)?),
+            "prematched" => prematched = parse_pairs(value)?,
             other => {
                 fields.insert(
                     other.to_string(),
@@ -259,6 +272,7 @@ fn parse_case_line(line: &str) -> Result<(usize, CaseResult), String> {
         CaseResult {
             defects: defects.ok_or("missing defects")?,
             matching: matching.ok_or("missing matching")?,
+            prematched,
             fields,
         },
     ))
@@ -450,6 +464,15 @@ fn compare(args: &[String]) -> Result<bool, String> {
                 stats.entry(key).or_default().add(value);
             }
         }
+        let prematched_defects = result
+            .prematched
+            .iter()
+            .map(|pair| match pair {
+                Pair::Peer(..) => 2,
+                Pair::Virtual(..) => 1,
+            })
+            .sum::<u64>();
+        stats.entry("prematched_defects").or_default().add(prematched_defects);
         if let (Some(&reads), Some(&writes), false) =
             (result.fields.get("reads"), result.fields.get("writes"), defects.is_empty())
         {
@@ -680,13 +703,128 @@ fn corrections(args: &[String]) -> Result<bool, String> {
     Ok(invalid == 0)
 }
 
+/// Lightest direct edge between two vertices.
+fn direct_weight(graph: &MicroBlossomSingle, a: usize, b: usize) -> Option<isize> {
+    graph
+        .weighted_edges
+        .iter()
+        .filter(|edge| (edge.l == a && edge.r == b) || (edge.l == b && edge.r == a))
+        .map(|edge| edge.w)
+        .min()
+}
+
+fn prematch(args: &[String]) -> Result<bool, String> {
+    let graph = load_graph(&args[0])?;
+    let cases = read_cases(&args[1])?;
+    let log = std::fs::read_to_string(&args[2]).map_err(|error| format!("cannot read {}: {error}", args[2]))?;
+    let reports = std::fs::read_to_string(&args[3]).map_err(|error| format!("cannot read {}: {error}", args[3]))?;
+    let mut results = BTreeMap::new();
+    for line in log.lines().filter(|line| line.starts_with("A72_CASE ")) {
+        let (index, result) = parse_case_line(line)?;
+        results.insert(index, result);
+    }
+    // every decode (case and pass) is followed by one reset, so the last
+    // `samples` reports belong to the decodes in order; earlier ones to the
+    // initial resets
+    let samples: usize = log
+        .lines()
+        .find(|line| line.starts_with("A72_LATENCY phase=decode "))
+        .and_then(|line| line.split_whitespace().find_map(|token| token.strip_prefix("samples=")))
+        .ok_or("no A72_LATENCY decode line")?
+        .parse()
+        .map_err(|error| format!("bad samples: {error}"))?;
+    let reports: Vec<Vec<PreMatchingData>> = reports
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(|error| format!("bad pre-matching report {line:?}: {error}")))
+        .collect::<Result<_, _>>()?;
+    if results.len() != cases.len() || samples % cases.len().max(1) != 0 || reports.len() < samples {
+        return Err(format!(
+            "{} results, {} cases, {samples} decodes, {} pre-matching reports",
+            results.len(),
+            cases.len(),
+            reports.len()
+        ));
+    }
+    let virtual_vertices: BTreeSet<usize> = graph.virtual_vertices.iter().cloned().collect();
+    let pair_weight = |pair: &Pair| -> Option<isize> {
+        match *pair {
+            Pair::Peer(a, b) => direct_weight(&graph, a, b),
+            Pair::Virtual(a, v) => direct_weight(&graph, a, v).filter(|_| virtual_vertices.contains(&v)),
+        }
+    };
+    let (mut with_prematch, mut identical, mut equal_weight, mut mismatches, mut prematched_defects) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    for (decode, report) in reports[reports.len() - samples..].iter().enumerate() {
+        let index = decode % cases.len();
+        let result = &results[&index];
+        let mut actual: Vec<Pair> = vec![];
+        let mut actual_weight = 0isize;
+        for pre_matching in report.iter() {
+            let edge = graph
+                .weighted_edges
+                .get(pre_matching.edge_index)
+                .ok_or_else(|| format!("pre-matching edge {} out of range", pre_matching.edge_index))?;
+            actual_weight += edge.w;
+            let (a, b) = (pre_matching.vertex1 as usize, pre_matching.vertex2 as usize);
+            actual.push(if pre_matching.node2.is_some() {
+                Pair::Peer(a.min(b), a.max(b))
+            } else {
+                Pair::Virtual(a, b)
+            });
+        }
+        let normalize = |pairs: &[Pair]| -> BTreeSet<(usize, usize, bool)> {
+            pairs
+                .iter()
+                .map(|pair| match *pair {
+                    Pair::Peer(a, b) => (a.min(b), a.max(b), true),
+                    Pair::Virtual(a, v) => (a, v, false),
+                })
+                .collect()
+        };
+        let defects_of = |pairs: &[Pair]| -> BTreeSet<usize> {
+            pairs
+                .iter()
+                .flat_map(|pair| match *pair {
+                    Pair::Peer(a, b) => vec![a, b],
+                    Pair::Virtual(a, _) => vec![a],
+                })
+                .collect()
+        };
+        let completed_weight: Option<isize> = result.prematched.iter().map(pair_weight).sum();
+        if !actual.is_empty() || !result.prematched.is_empty() {
+            with_prematch += 1;
+        }
+        if decode < cases.len() {
+            prematched_defects += defects_of(&actual).len();
+        }
+        if normalize(&actual) == normalize(&result.prematched) {
+            identical += 1;
+        } else if defects_of(&actual) == defects_of(&result.prematched) && completed_weight == Some(actual_weight) {
+            equal_weight += 1;
+        } else {
+            mismatches += 1;
+            println!(
+                "A72_PREMATCH_MISMATCH decode={decode} index={index} accelerator={actual:?} (weight {actual_weight}) \
+                 a72={:?} (weight {completed_weight:?})",
+                result.prematched
+            );
+        }
+    }
+    println!(
+        "A72_PREMATCH decodes={samples} with_prematch={with_prematch} identical={identical} \
+         equal_weight={equal_weight} mismatches={mismatches} first_pass_prematched_defects={prematched_defects}"
+    );
+    Ok(mismatches == 0)
+}
+
 fn usage() -> String {
     "usage:\n  microblossom_a72_reference generate GRAPH.json OUT.defects [--cases N] [--seed S] [--error-rate P] \
      [--edge-cases MAX_DEFECTS]\n  \
      microblossom_a72_reference compare GRAPH.json CASES.defects A72_OUTPUT.log\n  \
      microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt\n  \
      microblossom_a72_reference canonical GRAPH.json CASES.defects A72_OUTPUT.log OBSERVED.txt\n  \
-     microblossom_a72_reference corrections GRAPH.json CASES.defects A72_OUTPUT.log CORRECTIONS.jsonl"
+     microblossom_a72_reference corrections GRAPH.json CASES.defects A72_OUTPUT.log CORRECTIONS.jsonl\n  \
+     microblossom_a72_reference prematch GRAPH.json CASES.defects A72_OUTPUT.log PRE_MATCHINGS.jsonl"
         .to_string()
 }
 
@@ -698,6 +836,7 @@ fn main() -> ExitCode {
         Some("expected") if args.len() == 4 => expected(&args[1..]),
         Some("canonical") if args.len() == 5 => canonical(&args[1..]),
         Some("corrections") if args.len() == 5 => corrections(&args[1..]),
+        Some("prematch") if args.len() == 5 => prematch(&args[1..]),
         _ => Err(usage()),
     };
     match outcome {

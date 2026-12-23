@@ -18,6 +18,12 @@
 //! `--cycle-trace PATH` writes one line per access, `R|W offset cycles`, with
 //! the accelerator clock cycles the simulated bus transaction took (the
 //! simulation does not advance between accesses).
+//!
+//! `--pre-matchings PATH` writes, right before every reset instruction reaches
+//! the accelerator, one JSON line with the pairs the accelerator has matched by
+//! itself (offloading) at that moment, as the simulator reports them. A decoder
+//! resets the context after each decode, so these are the pre-matchings of the
+//! decode that just finished. They are not visible on the register map.
 
 use micro_blossom::resources::MicroBlossomSingle;
 use micro_blossom::simulation_tcp_client::{SimulationConfig, SimulationTcpClient};
@@ -29,6 +35,10 @@ const OP_READ32: u32 = 0x3252_4d4d;
 const OP_WRITE32: u32 = 0x3257_4d4d;
 const REG_TRANSACTION_COUNTER: u32 = 40;
 const REG_ERROR_COUNTER: u32 = 48;
+/// 32-bit instruction array (one word per context) and the reset instruction
+const INSTRUCTION_BASE: u32 = 0x2000;
+const INSTRUCTION_END: u32 = 0x3000;
+const RESET_INSTRUCTION: u32 = 0x0000_0024;
 
 fn read32(client: &SimulationTcpClient, offset: u32) -> std::io::Result<u32> {
     let line = client.read_line(format!("read(4, {offset})"))?;
@@ -57,6 +67,13 @@ fn run() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut translate: fn(u32) -> Result<u32, String> = Ok;
     let mut cycle_trace = None;
+    let mut pre_matchings = None;
+    if let Some(index) = args.iter().position(|arg| arg == "--pre-matchings") {
+        let path = args.get(index + 1).cloned().ok_or("--pre-matchings requires a value")?;
+        let file = std::fs::File::create(&path).map_err(|error| format!("cannot create {path}: {error}"))?;
+        pre_matchings = Some(BufWriter::new(file));
+        args.drain(index..index + 2);
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--cycle-trace") {
         let path = args.get(index + 1).cloned().ok_or("--cycle-trace requires a value")?;
         let file = std::fs::File::create(&path).map_err(|error| format!("cannot create {path}: {error}"))?;
@@ -75,7 +92,7 @@ fn run() -> Result<(), String> {
     if args.len() != 2 {
         return Err(
             "usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH [--window direct|coyote-user-64k] \
-             [--cycle-trace PATH]"
+             [--cycle-trace PATH] [--pre-matchings PATH]"
                 .to_string(),
         );
     }
@@ -131,6 +148,18 @@ fn run() -> Result<(), String> {
                     .map_err(|error| format!("socket write failed: {error}"))?;
             }
             OP_WRITE32 => {
+                if let Some(log) = pre_matchings.as_mut() {
+                    if (INSTRUCTION_BASE..INSTRUCTION_END).contains(&offset) && value == RESET_INSTRUCTION {
+                        let line = client
+                            .read_line("pre_matchings()".to_string())
+                            .map_err(|error| format!("simulated pre-matching query failed: {error}"))?;
+                        writeln!(log, "{}", line.trim()).map_err(|error| error.to_string())?;
+                        if cycle_trace.is_some() {
+                            // keep the query out of the reset's cycle count
+                            last_cycle = cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?;
+                        }
+                    }
+                }
                 client
                     .write_line(format!("write(4, {offset}, {value})"))
                     .map_err(|error| format!("simulated write failed: {error}"))?;
@@ -147,6 +176,9 @@ fn run() -> Result<(), String> {
     }
     if let Some(mut trace) = cycle_trace.take() {
         trace.flush().map_err(|error| error.to_string())?;
+    }
+    if let Some(mut log) = pre_matchings.take() {
+        log.flush().map_err(|error| error.to_string())?;
     }
     drop(writer);
     let _ = std::fs::remove_file(socket_path);
