@@ -3095,6 +3095,39 @@
             };
           };
 
+          microblossomQshellRouteConfig = pkgs.stdenv.mkDerivation {
+            pname = "microblossom-qshell-route-config";
+            version = "0.1.0";
+            src = ./src/qshell/host/microblossom_qshell_route_config.cpp;
+            dontUnpack = true;
+            nativeBuildInputs = [ pkgs.patchelf ];
+            buildInputs = [ pkgs.boost ];
+            buildPhase = ''
+              runHook preBuild
+              $CXX -std=c++20 -O2 -Wall -Wextra -Werror \
+                -isystem ${qshellHostPackage}/include \
+                "$src" \
+                -L${qshellHostPackage}/lib -lqshell_host -lcoyote -pthread \
+                -o microblossom-qshell-route-config
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 microblossom-qshell-route-config \
+                "$out/bin/microblossom-qshell-route-config"
+              patchelf --set-rpath \
+                ${qshellHostPackage}/lib:${lib.makeLibraryPath [ pkgs.stdenv.cc.cc ]} \
+                "$out/bin/microblossom-qshell-route-config"
+              runHook postInstall
+            '';
+            meta = {
+              description = "QShell service and route configuration for a MicroBlossom co-processor decoder";
+              license = lib.licenses.mit;
+              platforms = systems;
+              mainProgram = "microblossom-qshell-route-config";
+            };
+          };
+
           microblossomD3QshellCoyoteRun = pkgs.writeShellApplication {
             name = "microblossom-d3-qshell-coyote-run";
             runtimeInputs = [
@@ -3240,6 +3273,7 @@
           microblossom-scala = microblossomScala;
           microblossom-qshell-protocol = microblossomQshellProtocol;
           microblossom-qshell-coyote-bridge = microblossomQshellCoyoteBridge;
+          microblossom-qshell-route-config = microblossomQshellRouteConfig;
           microblossom-d3-qshell-coyote-run = microblossomD3QshellCoyoteRun;
           microblossom-xdb-u280 = microblossomXdb.u280;
           microblossom-xdb-v80 = microblossomXdb.v80;
@@ -3996,6 +4030,14 @@
             ${coyoteBridge}/bin/microblossom-qshell-coyote-bridge --self-test \
               | tee bridge.log
             grep -F 'MICROBLOSSOM_QSHELL_COYOTE_BRIDGE_PASS' bridge.log >/dev/null
+            touch "$out"
+          '';
+
+          qshell-route-config = pkgs.runCommand "microblossom-qshell-route-config-check" { } ''
+            cd "$TMPDIR"
+            ${self.packages.${system}.microblossom-qshell-route-config}/bin/microblossom-qshell-route-config \
+              --self-test | tee route-config.log
+            grep -F 'MICROBLOSSOM_QSHELL_ROUTE_CONFIG_SELFTEST_PASS' route-config.log >/dev/null
             touch "$out"
           '';
 
