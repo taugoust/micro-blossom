@@ -19,6 +19,10 @@
 
 namespace {
 
+// MicroBlossom-owned decode-result schema (src/qshell/host/microblossom_schema.py
+// SCHEMA_DECODE_RESULT). The QShell host header does not generate it.
+constexpr std::uint32_t schema_microblossom_decode_result = 0x00020004U;
+
 constexpr std::uint8_t request_write = 1;
 constexpr std::uint8_t request_read = 2;
 constexpr std::size_t beat_bytes = ::qshell::abi::beat_bytes;
@@ -499,10 +503,10 @@ int self_test() {
   }
   const auto d3_first = make_first(
       122, ::qshell::abi::record_class::correction,
-      ::qshell::abi::schema_microblossom_decode_result);
+      schema_microblossom_decode_result);
   const auto d9_first = make_first(
       3518, ::qshell::abi::record_class::correction,
-      ::qshell::abi::schema_microblossom_decode_result);
+      schema_microblossom_decode_result);
   if (!same_shape(accepted_response_shape(d3_first.data(), d3_response),
                   d3_response) ||
       !same_shape(accepted_response_shape(d9_first.data(), d9_response),
