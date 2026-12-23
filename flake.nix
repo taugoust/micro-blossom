@@ -2328,7 +2328,11 @@
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
                 ];
-                extraAttrs = lib.optionalAttrs (rustService != null) {
+                # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
+                extraAttrs = {
+                  FPGA_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
+                }
+                // lib.optionalAttrs (rustService != null) {
                   postCheck = ''
                     python3 check_r5_binary.py \
                       --kind elf --input build/r5.elf \
