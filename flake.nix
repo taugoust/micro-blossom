@@ -653,18 +653,37 @@
             withLayerFusion a72LatticeSurgeryConfig
           );
           # d=3 circuit-level memory (3 rounds), the smallest graph with rounds
+          a72CircuitD3Config = a72Accelerator // {
+            graphId = "circuit-level-d3";
+            graph = "${
+              graphMatrix."circuit-level-d3".fixture
+            }/share/microblossom/fixtures/circuit-level-d3-v1/graph.json";
+            # every real vertex (12 of 19)
+            maxDefects = 12;
+          };
           a72CircuitD3LayerFusion = mkA72Accelerator "microblossom-a72-circuit-level-d3-layer-fusion" (
-            withLayerFusion (
-              a72Accelerator
-              // {
-                graphId = "circuit-level-d3";
-                graph = "${
-                  graphMatrix."circuit-level-d3".fixture
-                }/share/microblossom/fixtures/circuit-level-d3-v1/graph.json";
-                # every real vertex (12 of 19)
-                maxDefects = 12;
-              }
-            )
+            withLayerFusion a72CircuitD3Config
+          );
+
+          # A register between the looper's instruction (the loop-back grow
+          # computed from the convergecast maximum growth) and the dual
+          # module's control fanout (generator option --broadcast-delay 1).
+          # It takes that path out of one slow-clock cycle at the cost of one
+          # more cycle per instruction round trip.
+          withRegisteredBroadcast =
+            config:
+            config
+            // {
+              broadcastDelay = 1;
+              simEnv = config.simEnv // {
+                BROADCAST_DELAY = "1";
+              };
+            };
+          a72LatticeSurgeryLayerFusionRegisteredBroadcast = mkA72Accelerator "microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast" (
+            withRegisteredBroadcast (withLayerFusion a72LatticeSurgeryConfig)
+          );
+          a72CircuitD3LayerFusionRegisteredBroadcast = mkA72Accelerator "microblossom-a72-circuit-level-d3-layer-fusion-registered-broadcast" (
+            withRegisteredBroadcast (withLayerFusion a72CircuitD3Config)
           );
 
           d3GoldenDecode = craneLib.mkCargoDerivation (
@@ -2211,6 +2230,14 @@
           microblossom-a72-lattice-surgery-layer-fusion-sim-e2e = a72LatticeSurgeryLayerFusion.simE2e;
           microblossom-a72-circuit-level-d3-layer-fusion-accelerator-rtl = a72CircuitD3LayerFusion.rtl;
           microblossom-a72-circuit-level-d3-layer-fusion-sim-e2e = a72CircuitD3LayerFusion.simE2e;
+          microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-accelerator-rtl =
+            a72LatticeSurgeryLayerFusionRegisteredBroadcast.rtl;
+          microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-vfpga-source =
+            a72LatticeSurgeryLayerFusionRegisteredBroadcast.vfpgaSource;
+          microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-sim-e2e =
+            a72LatticeSurgeryLayerFusionRegisteredBroadcast.simE2e;
+          microblossom-a72-circuit-level-d3-layer-fusion-registered-broadcast-sim-e2e =
+            a72CircuitD3LayerFusionRegisteredBroadcast.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2295,6 +2322,18 @@
             v80Apu.mkApplication {
               name = "microblossom_a72_lattice_surgery_layer_fusion";
               vfpgaSource = self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-vfpga-source;
+            }
+          else
+            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+        microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-coyote-application =
+          let
+            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+          in
+          if v80Apu ? mkApplication then
+            v80Apu.mkApplication {
+              name = "microblossom_a72_lattice_surgery_layer_fusion_registered_broadcast";
+              vfpgaSource =
+                self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-vfpga-source;
             }
           else
             throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
