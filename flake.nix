@@ -530,7 +530,12 @@
                       --max-growable-pipeline-latency ${toString a72Accelerator.maxGrowablePipelineLatency} \
                       --context-depth ${toString a72Accelerator.contextDepth} \
                       --conflict-channels ${toString a72Accelerator.conflictChannels} \
-                      --clock-divide-by ${toString a72Accelerator.clockDivideBy}
+                      --clock-divide-by ${toString a72Accelerator.clockDivideBy} ${
+                        lib.optionalString (a72Accelerator.supportLayerFusion or false) "--support-layer-fusion"
+                      } ${
+                        lib.optionalString (a72Accelerator.supportLoadStallEmulator or false
+                        ) "--support-load-stall-emulator"
+                      }
                     test -s "$TMPDIR/generated/MicroBlossomBus.v"
                     cp -R "$TMPDIR/generated"/. "$out/"
                     cp ${a72Accelerator.graph} "$out/graph.json"
@@ -543,6 +548,7 @@
                           removeAttrs a72Accelerator [
                             "graph"
                             "simEnv"
+                            "modelTime"
                           ]
                         )
                       }' \
@@ -589,6 +595,9 @@
                   export MICROBLOSSOM_A72_MAX_DEFECTS=${toString a72Accelerator.maxDefects}
                   export MICROBLOSSOM_A72_APP_RTL=${microblossomA72AcceleratorRtl}/MicroBlossomBus.v
                 ''
+                + lib.optionalString (a72Accelerator ? modelTime) ''
+                  export MICROBLOSSOM_A72_MODEL_TIME="''${MICROBLOSSOM_A72_MODEL_TIME-${a72Accelerator.modelTime}}"
+                ''
                 + lib.concatStrings (
                   lib.mapAttrsToList (name: value: "export ${name}=${value}\n") a72Accelerator.simEnv
                 )
@@ -611,15 +620,51 @@
           # memory, 3 merged, 3 memory rounds; SI1000 noise at p = 0.001;
           # 152 detectors, one virtual vertex per boundary edge, even weights
           # up to 14), decoded as one window.
-          a72LatticeSurgery = mkA72Accelerator "microblossom-a72-lattice-surgery" (
-            a72Accelerator
+          a72LatticeSurgeryConfig = a72Accelerator // {
+            graphId = "lattice-surgery-zz-d3-si1000-p0.001";
+            graph = ./nix/fixtures/lattice-surgery-zz-d3-si1000-p0.001.json;
+            # the largest syndromes of the shipped sets stay far below the
+            # primal module's limit of 2^10 / 2 nodes
+            maxDefects = 152;
+          };
+          a72LatticeSurgery = mkA72Accelerator "microblossom-a72-lattice-surgery" a72LatticeSurgeryConfig;
+
+          # MicroBlossom's layer fusion on an A72 accelerator: the vertices of
+          # every measurement round stay virtual until the decoder loads the
+          # round (LoadDefectsExternal), and the load-stall emulator releases
+          # round k only at arrival + k * interval, so the decoder solves the
+          # rounds received so far while later ones are still being measured.
+          # The simulation models the A72's time with the per-access costs
+          # fitted to rose run r02 (ns per read, ns per posted write, ns per
+          # accelerator cycle), so the accelerator's timer measures modeled time.
+          withLayerFusion =
+            config:
+            config
             // {
-              graphId = "lattice-surgery-zz-d3-si1000-p0.001";
-              graph = ./nix/fixtures/lattice-surgery-zz-d3-si1000-p0.001.json;
-              # the largest syndromes of the shipped sets stay far below the
-              # primal module's limit of 2^10 / 2 nodes
-              maxDefects = 152;
-            }
+              supportLayerFusion = true;
+              supportLoadStallEmulator = true;
+              modelTime = "362.0,153.3,4";
+              simEnv = config.simEnv // {
+                SUPPORT_LAYER_FUSION = "1";
+                SUPPORT_LOAD_STALL_EMULATOR = "1";
+              };
+            };
+          a72LatticeSurgeryLayerFusion = mkA72Accelerator "microblossom-a72-lattice-surgery-layer-fusion" (
+            withLayerFusion a72LatticeSurgeryConfig
+          );
+          # d=3 circuit-level memory (3 rounds), the smallest graph with rounds
+          a72CircuitD3LayerFusion = mkA72Accelerator "microblossom-a72-circuit-level-d3-layer-fusion" (
+            withLayerFusion (
+              a72Accelerator
+              // {
+                graphId = "circuit-level-d3";
+                graph = "${
+                  graphMatrix."circuit-level-d3".fixture
+                }/share/microblossom/fixtures/circuit-level-d3-v1/graph.json";
+                # every real vertex (12 of 19)
+                maxDefects = 12;
+              }
+            )
           );
 
           d3GoldenDecode = craneLib.mkCargoDerivation (
@@ -2160,6 +2205,12 @@
           microblossom-a72-lattice-surgery-accelerator-rtl = a72LatticeSurgery.rtl;
           microblossom-a72-lattice-surgery-vfpga-source = a72LatticeSurgery.vfpgaSource;
           microblossom-a72-lattice-surgery-sim-e2e = a72LatticeSurgery.simE2e;
+          microblossom-a72-lattice-surgery-layer-fusion-accelerator-rtl = a72LatticeSurgeryLayerFusion.rtl;
+          microblossom-a72-lattice-surgery-layer-fusion-vfpga-source =
+            a72LatticeSurgeryLayerFusion.vfpgaSource;
+          microblossom-a72-lattice-surgery-layer-fusion-sim-e2e = a72LatticeSurgeryLayerFusion.simE2e;
+          microblossom-a72-circuit-level-d3-layer-fusion-accelerator-rtl = a72CircuitD3LayerFusion.rtl;
+          microblossom-a72-circuit-level-d3-layer-fusion-sim-e2e = a72CircuitD3LayerFusion.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2233,6 +2284,17 @@
             v80Apu.mkApplication {
               name = "microblossom_a72_lattice_surgery";
               vfpgaSource = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source;
+            }
+          else
+            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+        microblossom-a72-lattice-surgery-layer-fusion-coyote-application =
+          let
+            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+          in
+          if v80Apu ? mkApplication then
+            v80Apu.mkApplication {
+              name = "microblossom_a72_lattice_surgery_layer_fusion";
+              vfpgaSource = self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-vfpga-source;
             }
           else
             throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
@@ -3547,6 +3609,32 @@
                 grep -E '^A72_COMPARE cases=204 checked=204 mismatches=0$' "$out/e2e.log" >/dev/null
                 grep -E '^A72_EXPECTED_MATCH ' "$out/e2e.log" >/dev/null
                 grep -E '^A72_RTL_PARITY identical ' "$out/e2e.log" >/dev/null
+                cp "$TMPDIR"/a72/*.log "$TMPDIR"/a72/*.txt "$TMPDIR"/a72/cases.defects "$out/"
+              '';
+
+          # Layer fusion on the d=3 circuit-level memory graph: the rounds arrive
+          # one by one (load-stall emulator, modeled A72 time) and every decode
+          # must still be a minimum-weight perfect matching.
+          a72-layer-fusion-sim-e2e =
+            pkgs.runCommand "microblossom-a72-layer-fusion-sim-e2e"
+              {
+                nativeBuildInputs = [
+                  self.packages.${system}.microblossom-a72-circuit-level-d3-layer-fusion-sim-e2e
+                  pkgs.coreutils
+                  pkgs.gnugrep
+                ];
+              }
+              ''
+                set -o pipefail
+                mkdir -p "$out"
+                microblossom-a72-circuit-level-d3-layer-fusion-sim-e2e --workdir "$TMPDIR/a72" --skip-contract \
+                  --cases 100 --error-rate 0.05 --layer-fusion 2>&1 | tee "$out/e2e.log"
+                # 100 random syndromes and 4 edge cases (none, one, a pair, all 12 vertices)
+                grep -E '^A72_COMPARE cases=104 checked=104 mismatches=0$' "$out/e2e.log" >/dev/null
+                grep -E '^A72_EXPECTED_MATCH ' "$out/e2e.log" >/dev/null
+                grep -E '^A72_LAYER_FUSION layers=3 .* modeled_time=1$' "$out/e2e.log" >/dev/null
+                grep -E '^A72_LATENCY phase=last_round samples=208 ' "$out/e2e.log" >/dev/null
+                grep -E '^A72_SUMMARY .* repeat_mismatches=0$' "$out/e2e.log" >/dev/null
                 cp "$TMPDIR"/a72/*.log "$TMPDIR"/a72/*.txt "$TMPDIR"/a72/cases.defects "$out/"
               '';
 

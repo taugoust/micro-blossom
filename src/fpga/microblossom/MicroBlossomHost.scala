@@ -104,6 +104,11 @@ object MicroBlossomHost extends SimulationTcpHost("MicroBlossomHost") {
             } else if (command == "cycle()") {
               // fast-clock edges since the simulation started; time only advances while a command executes
               outStream.println(s"$cycleCounter")
+            } else if (command.startsWith("idle(")) {
+              // format: idle(cycles): let the clock run for the given number of fast-clock cycles
+              // with an idle bus, e.g. to model the time a CPU spends between two bus accesses
+              val cycles = command.substring("idle(".length, command.length - 1).toLong
+              for (idx <- 0L until cycles) { dut.clockDomain.waitSampling() }
             } else if (command == "pre_matchings()") {
               outStream.println(dut.simPreMatchings().asJson.noSpacesSortKeys)
             } else {

@@ -52,6 +52,12 @@ pub trait Mmio32 {
         self.write32(offset, value as u32);
         self.write32(offset + 4, (value >> 32) as u32);
     }
+
+    /// Modeled CPU time in ns, when the window is a simulation that models the
+    /// CPU's timeline (not an access; costs nothing). `None` on hardware.
+    fn modeled_time_ns(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 fn check_access(offset: u32, size: usize) {
@@ -138,10 +144,13 @@ impl Drop for DevMemWindow {
 /// Wire format of the socket transport (all fields little-endian):
 /// request = `opcode: u32, offset: u32, value: u32`; a read request is
 /// answered with `value: u32`, a write request has no response (posted, but
-/// ordered with respect to every later request on the same stream).
+/// ordered with respect to every later request on the same stream). A time
+/// request is answered with `u64`.
 pub mod wire {
     pub const OP_READ32: u32 = 0x3252_4d4d; // "MMR2"
     pub const OP_WRITE32: u32 = 0x3257_4d4d; // "MMW2"
+    /// Modeled time request, answered with `u64` ns (`u64::MAX`: not modeled).
+    pub const OP_TIME: u32 = 0x454d_4954; // "TIME"
     pub const REQUEST_BYTES: usize = 12;
     pub const RESPONSE_BYTES: usize = 4;
 }
@@ -194,6 +203,12 @@ impl Mmio32 for SocketWindow {
         check_access(offset, self.size);
         self.send(wire::OP_WRITE32, offset, value);
     }
+    fn modeled_time_ns(&mut self) -> Option<u64> {
+        self.send(wire::OP_TIME, 0, 0);
+        let mut response = [0u8; 8];
+        self.stream.read_exact(&mut response).expect("MMIO socket read failed");
+        Some(u64::from_le_bytes(response)).filter(|&time| time != u64::MAX)
+    }
 }
 
 /// Number of 32-bit accesses issued through a [`CountingWindow`].
@@ -237,5 +252,8 @@ impl Mmio32 for CountingWindow {
     fn write32(&mut self, offset: u32, value: u32) {
         self.counts.writes += 1;
         self.inner.write32(offset, value)
+    }
+    fn modeled_time_ns(&mut self) -> Option<u64> {
+        self.inner.modeled_time_ns()
     }
 }

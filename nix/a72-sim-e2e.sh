@@ -23,7 +23,16 @@
 #   MICROBLOSSOM_A72_MAX_DEFECTS  largest syndrome the accelerator accepts (edge cases)
 #   MICROBLOSSOM_A72_APP_RTL      accelerator RTL of the vFPGA build (optional parity check)
 #   BUS_TYPE, USE_32_BUS, CLOCK_DIVIDE_BY, BROADCAST_DELAY, CONVERGECAST_DELAY,
-#   CONTEXT_DEPTH, CONFLICT_CHANNELS  simulated accelerator configuration
+#   CONTEXT_DEPTH, CONFLICT_CHANNELS, SUPPORT_LAYER_FUSION, SUPPORT_LOAD_STALL_EMULATOR
+#                                 simulated accelerator configuration
+#   MICROBLOSSOM_A72_MODEL_TIME   default CPU cost model READ_NS,WRITE_NS,CYCLE_NS (optional)
+#
+# With SUPPORT_LAYER_FUSION=1 the decode session passes the decode graph's
+# layer table (--layers) to the A72 binary; --layer-fusion decodes with the
+# rounds arriving one by one (MicroBlossom's layer fusion), which needs the
+# load-stall emulator. --model-time runs the simulated accelerator on the
+# modeled A72 timeline (r02 per-access costs), so the accelerator's timer, the
+# round arrivals and the A72's own timestamps measure modeled time.
 
 usage() {
   cat <<EOF
@@ -31,7 +40,9 @@ usage: microblossom-a72-sim-e2e [--cases N] [--seed S] [--error-rate P] [--workd
                                 [--decode-graph GRAPH.json] [--contract-graph GRAPH.json]
                                 [--skip-contract] [--timeout SECONDS] [--repeat N]
                                 [--cases-file CASES.defects] [--cycle-trace] [--corrections]
-       microblossom-a72-sim-e2e --serve SOCKET [--workdir DIR]
+                                [--model-time READ_NS,WRITE_NS,CYCLE_NS | --no-model-time]
+                                [--layer-fusion] [--decode-arg ARG]...
+       microblossom-a72-sim-e2e --serve SOCKET [--workdir DIR] [--model-time ...]
          serve the simulated vFPGA accelerator (decode graph, vFPGA window) at
          SOCKET for one external A72 client, then exit with the bridge
 
@@ -41,6 +52,12 @@ usage: microblossom-a72-sim-e2e [--cases N] [--seed S] [--error-rate P] [--workd
                  access in WORKDIR/decode.cycles
   --corrections  write the correction edges and counters of every decoded case
                  to WORKDIR/corrections.jsonl
+  --model-time   model the A72's time: READ_NS per read plus the bus transaction,
+                 WRITE_NS per posted write, CYCLE_NS per accelerator cycle
+                 (default \$MICROBLOSSOM_A72_MODEL_TIME); the A72 timer then runs
+                 at 1/CYCLE_NS
+  --layer-fusion decode with layer fusion (rounds arrive one by one)
+  --decode-arg   extra argument for the A72 decode (e.g. --round-interval-ns 1000)
 EOF
 }
 
@@ -55,6 +72,9 @@ serve=""
 cases_file=""
 cycle_trace=0
 write_corrections=0
+model_time="${MICROBLOSSOM_A72_MODEL_TIME:-}"
+layer_fusion=0
+decode_extra=()
 contract_graph="${MICROBLOSSOM_A72_CONTRACT_GRAPH:?}"
 decode_graph="${MICROBLOSSOM_A72_DECODE_GRAPH:?}"
 while [ $# -gt 0 ]; do
@@ -72,6 +92,10 @@ while [ $# -gt 0 ]; do
     --cases-file) cases_file="$2"; shift 2 ;;
     --cycle-trace) cycle_trace=1; shift ;;
     --corrections) write_corrections=1; shift ;;
+    --model-time) model_time="$2"; shift 2 ;;
+    --no-model-time) model_time=""; shift ;;
+    --layer-fusion) layer_fusion=1; shift ;;
+    --decode-arg) decode_extra+=("$2"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -98,11 +122,18 @@ fi
 max_defects="${MICROBLOSSOM_A72_MAX_DEFECTS:-}"
 export NO_WAVEFORM=1
 export NO_DEBUGGER_FILES=1
+model_args=()
+timer_args=()
+if [ -n "$model_time" ]; then
+  model_args=(--model-time "$model_time")
+  cycle_ns="${model_time##*,}"
+  timer_args=(--timer-hz "$(awk -v c="$cycle_ns" 'BEGIN{printf "%.0f", 1e9 / c}')")
+fi
 
 if [ -n "$serve" ]; then
-  echo "[a72-sim] serving the decode graph accelerator (window $window) at $serve"
+  echo "[a72-sim] serving the decode graph accelerator (window $window${model_time:+, modeled time $model_time}) at $serve"
   cd "$workdir"
-  exec microblossom_a72_mmio_bridge "$decode_graph" "$serve" --window "$window"
+  exec microblossom_a72_mmio_bridge "$decode_graph" "$serve" --window "$window" "${model_args[@]}"
 fi
 
 read -r -a runner <<<"${MICROBLOSSOM_A72_RUNNER:-}"
@@ -177,12 +208,22 @@ else
     --cases "$cases" --seed "$seed" --error-rate "$error_rate" "${edge_args[@]}"
 fi
 microblossom_a72_reference expected "$decode_graph" "$workdir/cases.defects" "$workdir/expected.txt"
-decode_bridge_args=()
+decode_bridge_args=("${model_args[@]}")
 if [ "$cycle_trace" -eq 1 ]; then
-  decode_bridge_args=(--cycle-trace "$workdir/decode.cycles")
+  decode_bridge_args+=(--cycle-trace "$workdir/decode.cycles")
 fi
-run_session decode "$decode_graph" "$window" "${decode_bridge_args[@]}" -- "${window_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
-grep -h -e '^A72_HARDWARE ' -e '^A72_SUMMARY ' -e '^A72_LATENCY ' "$workdir/decode.a72.log"
+decode_args=("${timer_args[@]}")
+if [ "${SUPPORT_LAYER_FUSION:-0}" = 1 ]; then
+  microblossom_a72_reference layers "$decode_graph" "$workdir/layers.txt"
+  decode_args+=(--layers "$workdir/layers.txt")
+fi
+if [ "$layer_fusion" -eq 1 ]; then
+  decode_args+=(--layer-fusion)
+fi
+decode_args+=("${decode_extra[@]}")
+run_session decode "$decode_graph" "$window" "${decode_bridge_args[@]}" -- "${window_args[@]}" "${decode_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
+grep -h -e '^A72_HARDWARE ' -e '^A72_SUMMARY ' -e '^A72_LATENCY ' -e '^A72_LAYER_FUSION' "$workdir/decode.a72.log"
+grep -h '^A72_BRIDGE_MODEL ' "$workdir/decode.bridge.log" || true
 microblossom_a72_reference canonical "$decode_graph" "$workdir/cases.defects" \
   "$workdir/decode.a72.log" "$workdir/observed.txt"
 if cmp "$workdir/expected.txt" "$workdir/observed.txt"; then
