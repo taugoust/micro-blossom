@@ -8,8 +8,11 @@
 mod binding;
 mod decode;
 mod mmio;
+mod offload;
 
-use mmio::{CountingWindow, DevMemWindow, Mmio32, SocketWindow, DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE};
+use mmio::{
+    CountingWindow, DevMemWindow, Mmio32, ReadOrder, SocketWindow, DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE, STRICT_DEVICE,
+};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -24,7 +27,11 @@ commands:
                        (u32 little-endian vertex indices, each syndrome terminated by 0xffffffff)
 
 options (environment variable in brackets):
-  --mmio-dev PATH      device node mapped for MMIO [MICROBLOSSOM_MMIO_DEV] (default /dev/mem)
+  --mmio-dev PATH      device node mapped for MMIO [MICROBLOSSOM_MMIO_DEV] (default /dev/vfpga-user,
+                       the posted Device-nGnRE window, if present, else the strict /dev/mem)
+  --mmio-order ORDER   posted windows: `dsb` issues DSB SY before the first read after writes,
+                       `device` relies on the Device non-Reordering attribute alone
+                       [MICROBLOSSOM_MMIO_ORDER] (default dsb)
   --mmio-base ADDR     physical base of the register window [MICROBLOSSOM_MMIO_BASE] (default 0x400120000)
   --mmio-size BYTES    size of the register window [MICROBLOSSOM_MMIO_SIZE] (default 0x40000)
   --mmio-socket EP     forward MMIO to a bridge at unix:PATH or tcp:HOST:PORT instead of mapping
@@ -37,10 +44,17 @@ options (environment variable in brackets):
                        must reproduce the first pass exactly (default 1)
   --readout-base OFF   offset of the per-context readout block in the window
                        [MICROBLOSSOM_READOUT_BASE] (default 0x20000, the accelerator's own map)
+  --graph GRAPH.json   decoding graph of the accelerator; `decode` needs it when the accelerator
+                       pre-matches defects (offloading) [MICROBLOSSOM_GRAPH]
 ";
+
+/// The posted window the A72 kernel's `coyote,mmio-window` driver creates for
+/// the vFPGA user windows.
+const POSTED_DEVICE: &str = "/dev/vfpga-user";
 
 struct Options {
     mmio_dev: String,
+    mmio_order: ReadOrder,
     mmio_base: u64,
     mmio_size: usize,
     mmio_socket: Option<String>,
@@ -49,6 +63,7 @@ struct Options {
     max_cases: usize,
     repeat: usize,
     readout_base: u32,
+    graph: Option<String>,
     command: Vec<String>,
 }
 
@@ -65,7 +80,17 @@ fn parse_integer(text: &str) -> Result<u64, String> {
 fn parse_options() -> Result<Options, String> {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let mut options = Options {
-        mmio_dev: env("MICROBLOSSOM_MMIO_DEV").unwrap_or_else(|| "/dev/mem".to_string()),
+        mmio_dev: env("MICROBLOSSOM_MMIO_DEV").unwrap_or_else(|| {
+            if std::path::Path::new(POSTED_DEVICE).exists() {
+                POSTED_DEVICE.to_string()
+            } else {
+                STRICT_DEVICE.to_string()
+            }
+        }),
+        mmio_order: env("MICROBLOSSOM_MMIO_ORDER")
+            .map(|value| ReadOrder::parse(&value))
+            .transpose()?
+            .unwrap_or(ReadOrder::Barrier),
         mmio_base: env("MICROBLOSSOM_MMIO_BASE")
             .map(|value| parse_integer(&value))
             .transpose()?
@@ -92,6 +117,7 @@ fn parse_options() -> Result<Options, String> {
             .transpose()?
             .map(|value| value as u32)
             .unwrap_or(binding::READOUT_BASE),
+        graph: env("MICROBLOSSOM_GRAPH"),
         command: vec![],
     };
     let mut args = std::env::args().skip(1);
@@ -103,6 +129,7 @@ fn parse_options() -> Result<Options, String> {
                 std::process::exit(0);
             }
             "--mmio-dev" => options.mmio_dev = value("--mmio-dev")?,
+            "--mmio-order" => options.mmio_order = ReadOrder::parse(&value("--mmio-order")?)?,
             "--mmio-base" => options.mmio_base = parse_integer(&value("--mmio-base")?)?,
             "--mmio-size" => options.mmio_size = parse_integer(&value("--mmio-size")?)? as usize,
             "--mmio-socket" => options.mmio_socket = Some(value("--mmio-socket")?),
@@ -118,6 +145,7 @@ fn parse_options() -> Result<Options, String> {
             "--max-cases" => options.max_cases = parse_integer(&value("--max-cases")?)? as usize,
             "--repeat" => options.repeat = parse_integer(&value("--repeat")?)? as usize,
             "--readout-base" => options.readout_base = parse_integer(&value("--readout-base")?)? as u32,
+            "--graph" => options.graph = Some(value("--graph")?),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             _ => {
                 options.command.push(arg);
@@ -136,18 +164,29 @@ fn open_window(options: &Options) -> Result<Box<dyn Mmio32>, String> {
             "[mmio] socket {endpoint}, window {:#x} bytes, 32-bit accesses",
             options.mmio_size
         );
+        println!("A72_MAPPING kind=socket");
         Ok(Box::new(window))
     } else {
-        let window = DevMemWindow::open(&options.mmio_dev, options.mmio_base, options.mmio_size).map_err(|error| {
-            format!(
-                "cannot map {:#x} bytes at {:#x} from {}: {error}",
-                options.mmio_size, options.mmio_base, options.mmio_dev
-            )
-        })?;
+        let window = DevMemWindow::open(&options.mmio_dev, options.mmio_base, options.mmio_size, options.mmio_order)
+            .map_err(|error| {
+                format!(
+                    "cannot map {:#x} bytes at {:#x} from {}: {error}",
+                    options.mmio_size, options.mmio_base, options.mmio_dev
+                )
+            })?;
         eprintln!(
             "[mmio] {} base {:#x}, window {:#x} bytes, 32-bit accesses",
             options.mmio_dev, options.mmio_base, options.mmio_size
         );
+        if window.is_posted() {
+            println!(
+                "A72_MAPPING kind=posted device={} order={}",
+                options.mmio_dev,
+                options.mmio_order.name()
+            );
+        } else {
+            println!("A72_MAPPING kind=strict device={}", options.mmio_dev);
+        }
         Ok(Box::new(window))
     }
 }
@@ -207,7 +246,26 @@ fn run() -> Result<(), String> {
         }
         ["decode", path] => {
             let defects = read_defects(path)?;
-            let cases = decode::run(&defects, options.context_id, options.max_cases, options.repeat)?;
+            let graph = options
+                .graph
+                .as_deref()
+                .map(|path| {
+                    let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+                    offload::DirectEdges::from_graph_json(&text).map_err(|error| format!("{path}: {error}"))
+                })
+                .transpose()?;
+            if let Some(graph) = &graph {
+                if let Some(&vertex) = defects.iter().find(|&&v| v != u32::MAX && v as usize >= graph.vertex_num()) {
+                    return Err(format!("defect {vertex} is outside the {}-vertex graph", graph.vertex_num()));
+                }
+            }
+            let cases = decode::run(
+                &defects,
+                options.context_id,
+                options.max_cases,
+                options.repeat,
+                graph.as_ref(),
+            )?;
             if cases == 0 {
                 return Err("no syndrome decoded".to_string());
             }

@@ -6,6 +6,11 @@
 #   2. a decode of generated syndromes on the decode graph, compared against
 #      the serial minimum-weight perfect matching reference.
 #
+# With an offloading accelerator the A72 completes the pairs the accelerator
+# matched by itself from the decoding graph; the bridge records the pairs the
+# simulated accelerator really matched (WORKDIR/decode.pre-matchings.jsonl) and
+# the completed pairs must cover the same defects with the same weight.
+#
 # The decode session runs the accelerator configuration of the Coyote vFPGA
 # build (MICROBLOSSOM_A72_* and the simulator settings below come from the
 # same Nix attribute set) and reaches it through the same folded vFPGA user
@@ -33,7 +38,8 @@ usage: microblossom-a72-sim-e2e [--cases N] [--seed S] [--error-rate P] [--workd
                                 [--cases-file CASES.defects] [--cycle-trace] [--corrections]
        microblossom-a72-sim-e2e --serve SOCKET [--workdir DIR]
          serve the simulated vFPGA accelerator (decode graph, vFPGA window) at
-         SOCKET for one external A72 client, then exit with the bridge
+         SOCKET for one external A72 client, then exit with the bridge; the
+         accelerator's own pre-matchings go to DIR/serve.pre-matchings.jsonl
 
   --cases-file   decode the given syndromes (embedded defects format) instead
                  of generated ones
@@ -102,7 +108,8 @@ export NO_DEBUGGER_FILES=1
 if [ -n "$serve" ]; then
   echo "[a72-sim] serving the decode graph accelerator (window $window) at $serve"
   cd "$workdir"
-  exec microblossom_a72_mmio_bridge "$decode_graph" "$serve" --window "$window"
+  exec microblossom_a72_mmio_bridge "$decode_graph" "$serve" --window "$window" \
+    --pre-matchings "$workdir/serve.pre-matchings.jsonl"
 fi
 
 read -r -a runner <<<"${MICROBLOSSOM_A72_RUNNER:-}"
@@ -177,11 +184,12 @@ else
     --cases "$cases" --seed "$seed" --error-rate "$error_rate" "${edge_args[@]}"
 fi
 microblossom_a72_reference expected "$decode_graph" "$workdir/cases.defects" "$workdir/expected.txt"
-decode_bridge_args=()
+decode_bridge_args=(--pre-matchings "$workdir/decode.pre-matchings.jsonl")
 if [ "$cycle_trace" -eq 1 ]; then
-  decode_bridge_args=(--cycle-trace "$workdir/decode.cycles")
+  decode_bridge_args+=(--cycle-trace "$workdir/decode.cycles")
 fi
-run_session decode "$decode_graph" "$window" "${decode_bridge_args[@]}" -- "${window_args[@]}" --repeat "$repeat" decode "$workdir/cases.defects"
+run_session decode "$decode_graph" "$window" "${decode_bridge_args[@]}" -- "${window_args[@]}" --repeat "$repeat" \
+  --graph "$decode_graph" decode "$workdir/cases.defects"
 grep -h -e '^A72_HARDWARE ' -e '^A72_SUMMARY ' -e '^A72_LATENCY ' "$workdir/decode.a72.log"
 microblossom_a72_reference canonical "$decode_graph" "$workdir/cases.defects" \
   "$workdir/decode.a72.log" "$workdir/observed.txt"
@@ -202,7 +210,7 @@ if [ -n "${MICROBLOSSOM_A72_APP_RTL:-}" ] && [ "$decode_graph" = "$MICROBLOSSOM_
     echo "[a72-sim] no simulated MicroBlossomBus.v found under $workdir" >&2
     exit 1
   fi
-  normalize() { sed -e 's# /\* verilator public[a-z_]* \*/ ;$#;#' "$1"; }
+  normalize() { sed -e 's# /\* verilator public[a-z_]* \*/ \([;,]\)$#\1#' "$1"; }
   if diff <(normalize "$MICROBLOSSOM_A72_APP_RTL") <(normalize "$sim_rtl") >"$workdir/rtl-parity.diff"; then
     echo "A72_RTL_PARITY identical app_rtl_sha256=$(sha256sum "$MICROBLOSSOM_A72_APP_RTL" | cut -d' ' -f1) sim_rtl=$sim_rtl"
   else
@@ -214,6 +222,11 @@ fi
 
 microblossom_a72_reference compare "$decode_graph" "$workdir/cases.defects" \
   "$workdir/decode.a72.log" | tee "$workdir/compare.log"
+
+if grep -q '^A72_HARDWARE .* offloading=1' "$workdir/decode.a72.log"; then
+  microblossom_a72_reference prematch "$decode_graph" "$workdir/cases.defects" \
+    "$workdir/decode.a72.log" "$workdir/decode.pre-matchings.jsonl" | tee "$workdir/prematch.log"
+fi
 
 if [ "$write_corrections" -eq 1 ]; then
   microblossom_a72_reference corrections "$decode_graph" "$workdir/cases.defects" \

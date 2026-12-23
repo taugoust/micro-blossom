@@ -3,9 +3,11 @@
 
 use crate::binding;
 use crate::mmio::AccessCounts;
+use crate::offload::{DirectEdges, Pair};
 use core::cell::UnsafeCell;
 use embedded_blossom::defects_reader::DefectsReader;
 use embedded_blossom::dual_driver::DualDriver;
+use embedded_blossom::extern_c::MicroBlossomHardwareFlags;
 use micro_blossom_nostd::dual_driver_tracked::DualDriverTracked;
 use micro_blossom_nostd::dual_module_stackless::DualModuleStackless;
 use micro_blossom_nostd::interface::{DualInterface, PrimalInterface};
@@ -85,19 +87,34 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
 /// pass's matching exactly. Each decode (loading the defects, resolving every
 /// obstacle and reading out the perfect matching) is timed with the CPU
 /// counter, and `A72_LATENCY` reports the distribution over all passes.
-pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usize) -> Result<usize, String> {
+///
+/// An accelerator with offloading matches some defects by itself; the decode
+/// then completes the matching from `graph` (see [`crate::offload`]), inside
+/// the timed decode, and reports those pairs again in `prematched`.
+pub fn run(
+    defects_words: &[u32],
+    context_id: u16,
+    max_cases: usize,
+    repeat: usize,
+    graph: Option<&DirectEdges>,
+) -> Result<usize, String> {
     let hardware_info = binding::checked_hardware_info()?;
     let words = binding::hardware_info_words();
+    let offloading = hardware_info.flags.contains(MicroBlossomHardwareFlags::SUPPORT_OFFLOADING);
     println!(
-        "A72_HARDWARE info={:08x},{:08x},{:08x},{:08x} context_depth={} vertex_bits={} readout_base={:#x}",
+        "A72_HARDWARE info={:08x},{:08x},{:08x},{:08x} context_depth={} vertex_bits={} readout_base={:#x} offloading={}",
         words[0],
         words[1],
         words[2],
         words[3],
         hardware_info.context_depth,
         hardware_info.vertex_bits,
-        binding::readout_base()
+        binding::readout_base(),
+        offloading as u8
     );
+    if offloading && graph.is_none() {
+        return Err("the accelerator pre-matches defects (offloading); pass the decoding graph with --graph".to_string());
+    }
     unsafe { hardware_info.reset_all() };
     if context_id as u32 >= hardware_info.context_depth {
         return Err(format!(
@@ -124,6 +141,11 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
     let mut sum = PhaseCounts::default();
     let mut max_total = AccessCounts::default();
     let mut matching = String::new();
+    let mut prematched_text = String::new();
+    let mut covered: Vec<bool> = vec![];
+    let mut missing: Vec<u32> = vec![];
+    let mut prematched: Vec<Pair> = vec![];
+    let mut total_prematched = 0usize;
     for pass in 0..repeat {
         let mut reader = DefectsReader::new(defects_words);
         let mut case_index = 0usize;
@@ -159,13 +181,17 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
             counts.solve = solved - loaded;
 
             matching.clear();
+            covered.clear();
+            covered.resize(defects.len(), false);
             primal.iterate_perfect_matching(|_, node_index, target, _| {
                 let vertex = defects[node_index.get() as usize];
+                covered[node_index.get() as usize] = true;
                 if !matching.is_empty() {
                     matching.push(';');
                 }
                 match target {
                     CompactMatchTarget::Peer(peer) => {
+                        covered[peer.get() as usize] = true;
                         let _ = write!(matching, "p:{vertex}:{}", defects[peer.get() as usize]);
                     }
                     CompactMatchTarget::VirtualVertex(virtual_vertex) => {
@@ -173,6 +199,38 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
                     }
                 }
             });
+            // defects the accelerator matched by itself (offloading)
+            missing.clear();
+            missing.extend(
+                defects
+                    .iter()
+                    .zip(covered.iter())
+                    .filter(|(_, &is_covered)| !is_covered)
+                    .map(|(&vertex, _)| vertex),
+            );
+            prematched.clear();
+            if !missing.is_empty() {
+                let graph = graph
+                    .filter(|_| offloading)
+                    .ok_or_else(|| format!("case {case_index}: the primal matching leaves defects {missing:?} unmatched"))?;
+                missing.sort_unstable();
+                graph
+                    .complete(&missing, &mut prematched)
+                    .map_err(|error| format!("case {case_index}: {error}"))?;
+                for pair in prematched.iter() {
+                    if !matching.is_empty() {
+                        matching.push(';');
+                    }
+                    match *pair {
+                        Pair::Peer(a, b) => {
+                            let _ = write!(matching, "p:{a}:{b}");
+                        }
+                        Pair::Virtual(a, v) => {
+                            let _ = write!(matching, "v:{a}:{v}");
+                        }
+                    }
+                }
+            }
             if matching.is_empty() {
                 matching.push('-');
             }
@@ -181,6 +239,8 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
             primal.reset();
             dual.reset();
             counts.reset = binding::access_counts() - solved;
+            // the reset is complete once its posted writes are
+            binding::drain_writes();
             let end_time = timestamp();
             decode_ticks.push(decoded_time.wrapping_sub(start_time));
             total_ticks.push(end_time.wrapping_sub(start_time));
@@ -195,9 +255,23 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
             }
             first_pass_matchings.push(matching.clone());
 
+            prematched_text.clear();
+            for pair in prematched.iter() {
+                if !prematched_text.is_empty() {
+                    prematched_text.push(';');
+                }
+                let _ = match *pair {
+                    Pair::Peer(a, b) => write!(prematched_text, "p:{a}:{b}"),
+                    Pair::Virtual(a, v) => write!(prematched_text, "v:{a}:{v}"),
+                };
+            }
+            if prematched_text.is_empty() {
+                prematched_text.push('-');
+            }
+            total_prematched += missing.len();
             let total = counts.total();
             println!(
-                "A72_CASE index={cases} defects={} matching={matching} obstacles={} \
+                "A72_CASE index={cases} defects={} matching={matching} prematched={prematched_text} obstacles={} \
              load_reads={} load_writes={} solve_reads={} solve_writes={} \
              reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}",
                 join_defects(defects),
@@ -250,8 +324,8 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
     let mean = |value: u64| if cases == 0 { 0.0 } else { value as f64 / cases as f64 };
     println!(
         "A72_SUMMARY cases={cases} reads={} writes={} mean_reads={:.2} mean_writes={:.2} \
-         max_reads={} max_writes={} mean_obstacles={:.2} accelerator_errors={error_counter} \
-         repeat_mismatches={repeat_mismatches}",
+         max_reads={} max_writes={} mean_obstacles={:.2} mean_prematched={:.2} \
+         accelerator_errors={error_counter} repeat_mismatches={repeat_mismatches}",
         total.reads,
         total.writes,
         mean(total.reads),
@@ -259,6 +333,7 @@ pub fn run(defects_words: &[u32], context_id: u16, max_cases: usize, repeat: usi
         max_total.reads,
         max_total.writes,
         mean(sum.obstacles),
+        mean(total_prematched as u64),
     );
     if error_counter != 0 {
         return Err(format!("accelerator error counter is {error_counter}"));

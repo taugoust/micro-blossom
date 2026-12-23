@@ -7,12 +7,58 @@
 //! the APU `M_AXI_FPD` port into the programmable logic).
 //!
 //! Two window implementations exist:
-//! - [`DevMemWindow`]: a physical window mapped from `/dev/mem` (or another
-//!   mmap-able device node such as a UIO device) and accessed with volatile
-//!   32-bit loads/stores. This is the hardware path.
+//! - [`DevMemWindow`]: a physical window mapped from a device node and accessed
+//!   with volatile 32-bit loads/stores. This is the hardware path.
 //! - [`SocketWindow`]: each access is forwarded over a stream socket to a
 //!   host-side bridge that owns a simulated accelerator. This lets the exact
 //!   same binary run under an instruction-set emulator against RTL simulation.
+//!
+//! # Strict and posted mappings
+//!
+//! On arm64 Linux, `/dev/mem` maps every address outside RAM as
+//! Device-nGnRnE, with or without `O_SYNC`. No early write acknowledgement is
+//! allowed: a store completes only when the accelerator's write response
+//! returns. This is the *strict* mapping.
+//!
+//! A device-memory window node (`/dev/vfpga-user`, from the A72 kernel's
+//! `coyote,mmio-window` driver) maps the same addresses as Device-nGnRE. The
+//! accesses are the same, but a store is *posted*: the core continues once the
+//! store is issued, later stores follow without waiting, and the interconnect
+//! may acknowledge it early.
+//!
+//! The ordering MicroBlossom needs, and how the posted mapping keeps it:
+//!
+//! 1. **Write → write.** Instructions and control writes must reach the
+//!    accelerator once each and in program order. Both Device types are
+//!    non-Gathering, so every aligned 32-bit store is exactly one bus write.
+//!    They are also non-Reordering, and the stores leave the core in program
+//!    order on one AXI ID. AXI keeps same-ID writes in order through every
+//!    interconnect, and the vFPGA bridge handles one write at a time. No
+//!    barrier is needed.
+//! 2. **Write → read.** A readout read (the obstacle, maximum growth,
+//!    timestamps, counters) must observe every earlier write. The accelerator
+//!    stalls an obstacle read until all of the context's instructions have
+//!    executed, but only the instructions that reached it before the read.
+//!    So the read must not overtake a write. The architecture's
+//!    non-Reordering attribute orders arrival at one peripheral, with or
+//!    without early acknowledgement. Linux relies on the same property for
+//!    `writel()` then `readl()` on ioremap (also Device-nGnRE) mappings. But
+//!    the peripheral size it covers is IMPLEMENTATION DEFINED, and the
+//!    accelerator's instruction array (0x2000) and readout block (0x8000) are
+//!    32 KiB apart. By default ([`ReadOrder::Barrier`]) the window therefore
+//!    issues `DSB SY` before the first read that follows a write. The read
+//!    leaves the core only after every earlier write has been acknowledged.
+//!    On this path the acknowledgement comes from the vFPGA bridge, which
+//!    returns it only after the accelerator accepted the write.
+//!    [`ReadOrder::Device`] drops that DSB and relies on non-Reordering
+//!    alone. Writes still overlap each other and the CPU's own work in both
+//!    modes.
+//! 3. **Completion.** [`Mmio32::drain`] (`DSB SY`) waits for every posted
+//!    write. The decoder drains before taking a timestamp that must include
+//!    its writes, and a window drains before it is unmapped.
+//!
+//! The window uses no normal-memory buffers, so no ordering between MMIO and
+//! normal memory (DMB) is involved.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -27,6 +73,9 @@ pub const DEFAULT_MMIO_SIZE: usize = 0x4_0000;
 pub trait Mmio32 {
     fn read32(&mut self, offset: u32) -> u32;
     fn write32(&mut self, offset: u32, value: u32);
+
+    /// Wait until every earlier write has completed (posted mappings).
+    fn drain(&mut self) {}
 
     /// Read a 64-bit register as two 32-bit words, low word first.
     fn read64_words(&mut self, offset: u32) -> u64 {
@@ -62,16 +111,62 @@ fn check_access(offset: u32, size: usize) {
     );
 }
 
+/// `DSB SY`: completes every earlier memory access, device writes included.
+#[inline(always)]
+fn dsb() {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags))
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// How a posted window orders a read after earlier writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOrder {
+    /// `DSB SY` before the first read after a write
+    Barrier,
+    /// the Device non-Reordering attribute alone
+    Device,
+}
+
+impl ReadOrder {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "dsb" => Ok(Self::Barrier),
+            "device" => Ok(Self::Device),
+            other => Err(format!("unknown MMIO read order {other:?}; use dsb or device")),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Barrier => "dsb",
+            Self::Device => "device",
+        }
+    }
+}
+
+/// The device node whose mapping is strict (Device-nGnRnE) on arm64 Linux.
+pub const STRICT_DEVICE: &str = "/dev/mem";
+
 /// Physical register window mapped through a device node.
 pub struct DevMemWindow {
     mapping: *mut libc::c_void,
     mapping_len: usize,
     window: *mut u8,
     size: usize,
+    /// writes may still be in flight after a store (any node but `/dev/mem`)
+    posted: bool,
+    order: ReadOrder,
+    pending_writes: bool,
 }
 
 impl DevMemWindow {
-    pub fn open(device: &str, physical_base: u64, size: usize) -> io::Result<Self> {
+    /// Map `size` bytes at `physical_base` through `device`. `/dev/mem` gives
+    /// the strict mapping; any other node (a `coyote,mmio-window` device) is
+    /// taken as posted and ordered by `order`.
+    pub fn open(device: &str, physical_base: u64, size: usize, order: ReadOrder) -> io::Result<Self> {
         if size == 0 || size % 4 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -88,7 +183,11 @@ impl DevMemWindow {
         let mapping_len = ((delta + size) as u64).div_ceil(page) as usize * page as usize;
         let path = std::ffi::CString::new(device)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "device path contains NUL"))?;
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_SYNC | libc::O_CLOEXEC) };
+        let posted = device != STRICT_DEVICE;
+        // O_SYNC keeps /dev/mem's long-standing flags; it does not change the
+        // memory type of addresses outside RAM
+        let sync = if posted { 0 } else { libc::O_SYNC };
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | sync | libc::O_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -112,7 +211,14 @@ impl DevMemWindow {
             mapping_len,
             window: unsafe { (mapping as *mut u8).add(delta) },
             size,
+            posted,
+            order,
+            pending_writes: false,
         })
+    }
+
+    pub fn is_posted(&self) -> bool {
+        self.posted
     }
 }
 
@@ -120,17 +226,30 @@ impl Mmio32 for DevMemWindow {
     #[inline]
     fn read32(&mut self, offset: u32) -> u32 {
         check_access(offset, self.size);
+        if self.pending_writes && self.order == ReadOrder::Barrier {
+            dsb();
+        }
+        self.pending_writes = false;
         unsafe { core::ptr::read_volatile(self.window.add(offset as usize) as *const u32) }
     }
     #[inline]
     fn write32(&mut self, offset: u32, value: u32) {
         check_access(offset, self.size);
-        unsafe { core::ptr::write_volatile(self.window.add(offset as usize) as *mut u32, value) }
+        unsafe { core::ptr::write_volatile(self.window.add(offset as usize) as *mut u32, value) };
+        self.pending_writes = self.posted;
+    }
+    #[inline]
+    fn drain(&mut self) {
+        if self.pending_writes {
+            dsb();
+            self.pending_writes = false;
+        }
     }
 }
 
 impl Drop for DevMemWindow {
     fn drop(&mut self) {
+        self.drain();
         unsafe { libc::munmap(self.mapping, self.mapping_len) };
     }
 }
@@ -237,5 +356,9 @@ impl Mmio32 for CountingWindow {
     fn write32(&mut self, offset: u32, value: u32) {
         self.counts.writes += 1;
         self.inner.write32(offset, value)
+    }
+    #[inline]
+    fn drain(&mut self) {
+        self.inner.drain()
     }
 }
