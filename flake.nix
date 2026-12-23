@@ -2973,7 +2973,7 @@
                   }
                   ''
                     mkdir -p "$out/metadata" "$out/packages"
-                    python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
+                    PYTHONPATH=${./src/qshell/host}:$PYTHONPATH python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
                       --template ${coprocessorContractTemplate} \
                       --graph-contract ${service.contractRoot}/graph-service-contract.json \
                       --schema ${qshellContractSource}/contracts/decoder-contract.schema.json \
@@ -4104,7 +4104,7 @@
                       --arg runtimeIdentity ${runtimeIdentity} \
                       '{firmwareAbi: $firmwareAbi, runtimeIdentity: $runtimeIdentity}' \
                       > ${service.name}/firmware.json
-                    python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
+                    PYTHONPATH=${./src/qshell/host}:$PYTHONPATH python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
                       --template "$template" \
                       --graph-contract ${contractRoot}/graph-service-contract.json \
                       --schema ${qshellContractSource}/contracts/decoder-contract.schema.json \
@@ -4128,7 +4128,7 @@
                     test "$(jq -er '.dependencies.qshell' "$generated/manifest.json")" = ${v80R5QshellRevision}
                     jq '.provenance.caller.graphSha256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"' \
                       ${service.name}/app.json > ${service.name}/wrong-app.json
-                    if python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
+                    if PYTHONPATH=${./src/qshell/host}:$PYTHONPATH python3 ${./src/qshell/tools/build_coprocessor_bundle.py} \
                       --template "$template" \
                       --graph-contract ${contractRoot}/graph-service-contract.json \
                       --schema ${qshellContractSource}/contracts/decoder-contract.schema.json \
