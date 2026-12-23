@@ -55,3 +55,51 @@ window, and checks that the simulated RTL is the vFPGA's RTL. The vFPGA built
 with Coyote's A72 example (`legacyPackages.<system>.microblossom-a72-coyote-application`)
 needs a coyote-nix with `v80Apu.mkApplication` and a Coyote with A72 support,
 given with `--override-input`.
+
+## Layer fusion
+
+An accelerator generated with `--support-layer-fusion --support-load-stall-emulator`
+(`microblossom-a72-lattice-surgery-layer-fusion-*`, `microblossom-a72-circuit-level-d3-layer-fusion-*`)
+keeps the vertices of every measurement round virtual until the round is loaded
+(`LoadDefectsExternal`). `decode` then needs the graph's layer table
+(`microblossom_a72_reference layers GRAPH.json layers.txt`), given with `--layers`.
+Without `--layer-fusion` every round is loaded before solving (batch decoding).
+
+`--layer-fusion` decodes the way MicroBlossom measures its latency. The defects
+of a syndrome are staged in the accelerator first. The decoder reads the
+accelerator's timer, and the load-stall emulator releases round `k` at
+`arrival + k * interval` (`--arrival-delay-ns`, default 1000; `--round-interval-ns`,
+default 1000). The decoder loads each round as soon as it arrives, fuses it in
+the primal module and solves; rounds that have arrived while it was solving are
+fused together before the next solve (`--single-fusion` disables that). Two
+latencies are reported, both on the accelerator's timer (`--timer-hz`):
+
+- `A72_LATENCY phase=last_round`: from the arrival of the last round to the
+  decode result (the last `FindObstacle` that reports no obstacle). This is
+  MicroBlossom's latency.
+- `A72_LATENCY phase=total`: from the arrival of the first round to the result.
+- `A72_LATENCY phase=last_round_cpu` (modeled time only): from the arrival of
+  the last round until the CPU has read out the matching.
+
+`A72_CASE` lines add `fusion_steps`, `latency_cycles`, `total_cycles`,
+`last_load_delay_cycles` (how long after its arrival the last round was loaded)
+and, with modeled time, `cpu_latency_ns`. The decoder decides which rounds have
+arrived with its own clock, aligned to the middle of its (three-word) read of
+the accelerator's timer.
+
+```sh
+microblossom-a72 --mmio-base 0x400120000 --mmio-size 0x10000 --readout-base 0x8000 \
+  --timer-hz 250e6 --layers layers.txt --layer-fusion --repeat 100 decode cases.defects
+```
+
+In simulation, `--model-time READ_NS,WRITE_NS,CYCLE_NS` (the default of the
+layer-fusion simulations is rose run r02's fit, `362.0,153.3,4`) makes the
+bridge run the simulated accelerator on a modeled A72 timeline. Each read costs
+`READ_NS` plus its bus transaction, each posted write `WRITE_NS`, and the
+simulation idles until the next access is issued. The accelerator's timer, the
+round arrivals and the A72's own timestamps then measure modeled time:
+
+```sh
+nix run .#microblossom-a72-lattice-surgery-layer-fusion-sim-e2e -- --layer-fusion \
+  --cases-file cases.defects --decode-arg --round-interval-ns --decode-arg 1000
+```

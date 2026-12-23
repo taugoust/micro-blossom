@@ -281,10 +281,10 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
   // state for the emulate load stall module
   var loadStall = (config.supportLoadStallEmulator) generate new Area {
     val startTime = new Area {
-      val lower = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0))
-      val upper = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0))
+      val lower = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0, 32 bits))
+      val upper = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0, 32 bits))
     }
-    val interval = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0))
+    val interval = OneMem(UInt(32 bits), config.contextDepth) init List.fill(config.contextDepth)(U(0, 32 bits))
   }
 
   def getSimDriver(): TypedDriver = {
