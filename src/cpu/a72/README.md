@@ -78,9 +78,14 @@ latencies are reported, both on the accelerator's timer (`--timer-hz`):
   decode result (the last `FindObstacle` that reports no obstacle). This is
   MicroBlossom's latency.
 - `A72_LATENCY phase=total`: from the arrival of the first round to the result.
+- `A72_LATENCY phase=last_round_cpu` (modeled time only): from the arrival of
+  the last round until the CPU has read out the matching.
 
-`A72_CASE` lines add `fusion_steps`, `latency_cycles`, `total_cycles` and
-`last_load_delay_cycles` (how long after its arrival the last round was loaded).
+`A72_CASE` lines add `fusion_steps`, `latency_cycles`, `total_cycles`,
+`last_load_delay_cycles` (how long after its arrival the last round was loaded)
+and, with modeled time, `cpu_latency_ns`. The decoder decides which rounds have
+arrived with its own clock, aligned to the middle of its (three-word) read of
+the accelerator's timer.
 
 ```sh
 microblossom-a72 --mmio-base 0x400120000 --mmio-size 0x10000 --readout-base 0x8000 \

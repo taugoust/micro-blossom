@@ -202,6 +202,9 @@ struct FusionTiming {
     schedule: Vec<u8>,
     /// accelerator time at which the first round arrives
     first_arrival: u64,
+    /// modeled time only: ns from the arrival of the last round until the CPU
+    /// has read out the matching
+    cpu_latency_ns: Option<u64>,
 }
 
 /// Decode every syndrome of an embedded-format defects stream, printing one
@@ -314,6 +317,7 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
     let mut total_ticks: Vec<u64> = vec![];
     let mut latency_cycles: Vec<u64> = vec![];
     let mut fusion_total_cycles: Vec<u64> = vec![];
+    let mut cpu_latency_ns: Vec<u64> = vec![];
     let mut repeat_mismatches = 0usize;
     let mut schedule_variants = 0usize;
     let mut late_last_loads = 0usize;
@@ -352,8 +356,13 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
                 }
                 loaded = binding::access_counts();
                 counts.load = loaded - start;
+                // The 64-bit timer is read as three 32-bit words, so the CPU
+                // aligns its own clock to the middle of the read when it
+                // decides which rounds have already arrived.
+                let before_timer = timestamp();
                 let native_start = binding::get_native_time();
                 start_time = timestamp();
+                let timer_sample = before_timer + start_time.wrapping_sub(before_timer) / 2;
                 let first_arrival = native_start + arrival_delay_cycles;
                 binding::setup_load_stall_emulator(first_arrival, interval_cycles as u32, context_id);
                 let mut fusion_timing = FusionTiming {
@@ -370,7 +379,7 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
                         // fuse every further round that has already arrived
                         if !fusion.multiple_fusion
                             || layer >= hardware_layers
-                            || ns_since(start_time) <= fusion.arrival_delay_ns + layer as u64 * fusion.interval_ns
+                            || ns_since(timer_sample) <= fusion.arrival_delay_ns + layer as u64 * fusion.interval_ns
                         {
                             break;
                         }
@@ -442,6 +451,14 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
                 fusion_timing.latency = finish - last_arrival;
                 fusion_timing.total = finish - first_arrival;
                 fusion_timing.last_load_delay = last_load - last_arrival;
+                if binding::time_is_modeled() {
+                    // the modeled CPU time (ns) and the simulated accelerator's
+                    // timer share their origin
+                    let last_arrival_ns = (last_arrival as f64 * 1e9 / timer_hz).round() as u64;
+                    let latency = decoded_time.saturating_sub(last_arrival_ns);
+                    fusion_timing.cpu_latency_ns = Some(latency);
+                    cpu_latency_ns.push(latency);
+                }
                 if fusion_timing.last_load_delay > interval_cycles {
                     late_last_loads += 1;
                 }
@@ -476,8 +493,15 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
             let fusion_fields = match &timing {
                 None => String::new(),
                 Some(timing) => format!(
-                    " fusion_steps={} latency_cycles={} total_cycles={} last_load_delay_cycles={}",
-                    timing.steps, timing.latency, timing.total, timing.last_load_delay
+                    " fusion_steps={} latency_cycles={} total_cycles={} last_load_delay_cycles={}{}",
+                    timing.steps,
+                    timing.latency,
+                    timing.total,
+                    timing.last_load_delay,
+                    timing
+                        .cpu_latency_ns
+                        .map(|latency| format!(" cpu_latency_ns={latency}"))
+                        .unwrap_or_default()
                 ),
             };
             println!(
@@ -520,6 +544,10 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions) -> Result<usize, Stri
         let timer = timer_hz.round() as u64;
         print_latency("last_round", &mut latency_cycles, repeat, timer);
         print_latency("total", &mut fusion_total_cycles, repeat, timer);
+        if !cpu_latency_ns.is_empty() {
+            // modeled time: from the last round's arrival until the CPU holds the matching
+            print_latency("last_round_cpu", &mut cpu_latency_ns, repeat, 1_000_000_000);
+        }
         println!(
             "A72_LAYER_FUSION_SUMMARY decodes={} late_last_loads={late_last_loads} schedule_variants={schedule_variants}",
             latency_cycles.len()
