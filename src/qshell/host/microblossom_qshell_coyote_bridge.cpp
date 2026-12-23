@@ -4,7 +4,10 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -86,6 +89,29 @@ std::size_t valid_bytes(std::uint64_t keep) {
     throw std::runtime_error("keep must be one non-empty contiguous low-lane mask");
   }
   return count;
+}
+
+// Diagnostic record log: when a path is given, append the accepted response record
+// as one lowercase hex line. Nothing is written otherwise, and a failed write
+// fails the response (the bridge poisons itself), so an unlogged record is never
+// delivered.
+void append_accepted_record(const std::uint8_t *record, std::size_t bytes,
+                            const std::string &path) {
+  if (path.empty()) {
+    return;
+  }
+  std::ofstream log(path, std::ios::app);
+  if (!log) {
+    throw std::runtime_error("cannot open MICROBLOSSOM_RESPONSE_LOG");
+  }
+  static constexpr char digits[] = "0123456789abcdef";
+  for (std::size_t index = 0; index < bytes; ++index) {
+    log << digits[record[index] >> 4U] << digits[record[index] & 0xFU];
+  }
+  log << '\n';
+  if (!log) {
+    throw std::runtime_error("cannot write MICROBLOSSOM_RESPONSE_LOG");
+  }
 }
 
 packet_shape shape_for_bytes(std::size_t bytes) {
@@ -374,6 +400,9 @@ private:
           thread_.invoke(coyote::CoyoteOper::LOCAL_WRITE, sg, true);
         },
         [this]() { wait_for(coyote::CoyoteOper::LOCAL_WRITE); });
+    if (const char *log = std::getenv("MICROBLOSSOM_RESPONSE_LOG")) {
+      append_accepted_record(rx_memory(), rx_shape_.bytes, log);
+    }
 
     // The driver exposes neither source tkeep/tlast nor a completed byte count.
     // Reconstruct beat metadata only from the fixed descriptor after QShell's
@@ -407,6 +436,25 @@ void write_error(const std::string &message) {
 }
 
 int self_test() {
+  {
+    // The record log appends exactly the bytes it is given, one hex line each.
+    const std::array<std::uint8_t, 4> record{0x00, 0x7f, 0xab, 0xff};
+    const auto path = std::string("microblossom-response-log-self-test-") +
+                      std::to_string(getpid()) + ".hex";
+    std::remove(path.c_str());
+    append_accepted_record(record.data(), record.size(), path);
+    append_accepted_record(record.data(), 2, path);
+    std::ifstream in(path);
+    std::string first;
+    std::string second;
+    std::getline(in, first);
+    std::getline(in, second);
+    std::remove(path.c_str());
+    if (first != "007fabff" || second != "007f") {
+      return 1;
+    }
+    append_accepted_record(record.data(), record.size(), std::string());
+  }
   if (valid_bytes(low_keep(48)) != 48 ||
       valid_bytes(~std::uint64_t{0}) != beat_bytes) {
     return 1;
