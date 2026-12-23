@@ -64,8 +64,35 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 
-/// Default physical base of the accelerator window as seen by the A72.
-pub const DEFAULT_MMIO_BASE: u64 = 0x4_0012_0000;
+/// vFPGA 0's user window in Coyote's shell control window as seen by the A72
+/// (M_AXI_FPD; the host's BAR4 + 0x12_0000).
+pub const SHELL_USER_WINDOW_BASE: u64 = 0x4_0012_0000;
+/// vFPGA 0's user window in Coyote's direct A72 control window
+/// (`EN_APU_DIRECT_CTRL`): one clock crossing instead of the shell's control
+/// interconnect.
+pub const DIRECT_USER_WINDOW_BASE: u64 = 0x4_1012_0000;
+/// Distance between the user windows of consecutive vFPGAs in both windows.
+pub const VFPGA_WINDOW_STRIDE: u64 = 0x4_0000;
+/// vFPGAs a Coyote shell can have.
+pub const MAX_VFPGAS: u64 = 16;
+/// The direct window's port register: identity word (low: "APUC", high:
+/// version), answered by the port in the static layer.
+pub const DIRECT_PORT_IDENTITY: u64 = 0x4_1000_0000;
+
+/// Whether `identity` (the 64-bit word at [`DIRECT_PORT_IDENTITY`]) is a
+/// direct window this decoder knows: "APUC", version 1 or later.
+pub fn is_direct_window_identity(identity: u64) -> bool {
+    identity as u32 == 0x4150_5543 && (identity >> 32) >= 1
+}
+
+/// Read the direct window's identity word through the strict `/dev/mem`
+/// mapping (two 32-bit reads, no writes). On an image without the direct
+/// window the access is not answered and the A72 raises an external abort,
+/// so call this only on images that may have the window.
+pub fn direct_window_identity() -> io::Result<u64> {
+    let mut port = DevMemWindow::open(STRICT_DEVICE, DIRECT_PORT_IDENTITY, 8, ReadOrder::Barrier)?;
+    Ok(port.read64_words(0))
+}
 /// The accelerator decodes a 256 KiB register map: 128 KiB control block and
 /// 128 KiB of per-context readout blocks.
 pub const DEFAULT_MMIO_SIZE: usize = 0x4_0000;

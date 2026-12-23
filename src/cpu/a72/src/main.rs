@@ -1,18 +1,17 @@
 //! MicroBlossom primal decoder for Linux userspace on a Versal Cortex-A72.
 //!
-//! The process maps the accelerator register window (by default through
-//! `/dev/mem`) and runs the embedded MicroBlossom primal module against it
-//! using only 32-bit MMIO accesses. For simulation, the window can instead be
-//! forwarded over a socket to a host-side bridge.
+//! The process maps the accelerator register window (by default through the
+//! posted `/dev/vfpga-user`, else `/dev/mem`) and runs the embedded
+//! MicroBlossom primal module against it using only 32-bit MMIO accesses. For
+//! simulation, the window can instead be forwarded over a socket to a
+//! host-side bridge.
 
 mod binding;
 mod decode;
 mod mmio;
 mod offload;
 
-use mmio::{
-    CountingWindow, DevMemWindow, Mmio32, ReadOrder, SocketWindow, DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE, STRICT_DEVICE,
-};
+use mmio::{CountingWindow, DevMemWindow, Mmio32, ReadOrder, SocketWindow, DEFAULT_MMIO_SIZE, STRICT_DEVICE};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -28,11 +27,19 @@ commands:
 
 options (environment variable in brackets):
   --mmio-dev PATH      device node mapped for MMIO [MICROBLOSSOM_MMIO_DEV] (default /dev/vfpga-user,
-                       the posted Device-nGnRE window, if present, else the strict /dev/mem)
+                       the posted Device-nGnRE window, if present and if it maps the window,
+                       else the strict /dev/mem)
   --mmio-order ORDER   posted windows: `dsb` issues DSB SY before the first read after writes,
                        `device` relies on the Device non-Reordering attribute alone
                        [MICROBLOSSOM_MMIO_ORDER] (default dsb)
-  --mmio-base ADDR     physical base of the register window [MICROBLOSSOM_MMIO_BASE] (default 0x400120000)
+  --mmio-window PATH   Coyote control path to the vFPGA [MICROBLOSSOM_MMIO_WINDOW]: `shell` (default),
+                       the shell control window at 0x4_0012_0000 + vFPGA * 0x4_0000; `direct`, the
+                       direct A72 control window at 0x4_1012_0000 + vFPGA * 0x4_0000, used after its
+                       identity word at 0x4_1000_0000 reads back, else the shell window. Only select
+                       `direct` on images that may have it: other images do not answer there
+  --vfpga N            vFPGA whose user window is used [MICROBLOSSOM_VFPGA] (default 0)
+  --mmio-base ADDR     physical base of the register window, instead of --mmio-window
+                       [MICROBLOSSOM_MMIO_BASE]
   --mmio-size BYTES    size of the register window [MICROBLOSSOM_MMIO_SIZE] (default 0x40000)
   --mmio-socket EP     forward MMIO to a bridge at unix:PATH or tcp:HOST:PORT instead of mapping
                        a device [MICROBLOSSOM_MMIO_SOCKET]
@@ -66,9 +73,12 @@ layer fusion (`decode` on an accelerator built with layer fusion and the load-st
 const POSTED_DEVICE: &str = "/dev/vfpga-user";
 
 struct Options {
-    mmio_dev: String,
+    /// `--mmio-dev`/`MICROBLOSSOM_MMIO_DEV`; None selects the posted window if present
+    mmio_dev: Option<String>,
+    mmio_window: ControlPath,
+    vfpga: u64,
     mmio_order: ReadOrder,
-    mmio_base: u64,
+    mmio_base: Option<u64>,
     mmio_size: usize,
     mmio_socket: Option<String>,
     timer_hz: f64,
@@ -98,21 +108,20 @@ fn parse_integer(text: &str) -> Result<u64, String> {
 fn parse_options() -> Result<Options, String> {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let mut options = Options {
-        mmio_dev: env("MICROBLOSSOM_MMIO_DEV").unwrap_or_else(|| {
-            if std::path::Path::new(POSTED_DEVICE).exists() {
-                POSTED_DEVICE.to_string()
-            } else {
-                STRICT_DEVICE.to_string()
-            }
-        }),
+        mmio_dev: env("MICROBLOSSOM_MMIO_DEV"),
+        mmio_window: env("MICROBLOSSOM_MMIO_WINDOW")
+            .map(|value| ControlPath::parse(&value))
+            .transpose()?
+            .unwrap_or(ControlPath::Shell),
+        vfpga: env("MICROBLOSSOM_VFPGA")
+            .map(|value| parse_integer(&value))
+            .transpose()?
+            .unwrap_or(0),
         mmio_order: env("MICROBLOSSOM_MMIO_ORDER")
             .map(|value| ReadOrder::parse(&value))
             .transpose()?
             .unwrap_or(ReadOrder::Barrier),
-        mmio_base: env("MICROBLOSSOM_MMIO_BASE")
-            .map(|value| parse_integer(&value))
-            .transpose()?
-            .unwrap_or(DEFAULT_MMIO_BASE),
+        mmio_base: env("MICROBLOSSOM_MMIO_BASE").map(|value| parse_integer(&value)).transpose()?,
         mmio_size: env("MICROBLOSSOM_MMIO_SIZE")
             .map(|value| parse_integer(&value))
             .transpose()?
@@ -151,9 +160,11 @@ fn parse_options() -> Result<Options, String> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
-            "--mmio-dev" => options.mmio_dev = value("--mmio-dev")?,
+            "--mmio-dev" => options.mmio_dev = Some(value("--mmio-dev")?),
+            "--mmio-window" => options.mmio_window = ControlPath::parse(&value("--mmio-window")?)?,
+            "--vfpga" => options.vfpga = parse_integer(&value("--vfpga")?)?,
             "--mmio-order" => options.mmio_order = ReadOrder::parse(&value("--mmio-order")?)?,
-            "--mmio-base" => options.mmio_base = parse_integer(&value("--mmio-base")?)?,
+            "--mmio-base" => options.mmio_base = Some(parse_integer(&value("--mmio-base")?)?),
             "--mmio-size" => options.mmio_size = parse_integer(&value("--mmio-size")?)? as usize,
             "--mmio-socket" => options.mmio_socket = Some(value("--mmio-socket")?),
             "--timer-hz" => {
@@ -181,7 +192,70 @@ fn parse_options() -> Result<Options, String> {
             }
         }
     }
+    if options.vfpga >= mmio::MAX_VFPGAS {
+        return Err(format!("vFPGA {} out of range (0..{})", options.vfpga, mmio::MAX_VFPGAS));
+    }
     Ok(options)
+}
+
+/// Which Coyote control path reaches the vFPGA's user window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlPath {
+    Shell,
+    Direct,
+}
+
+impl ControlPath {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "shell" => Ok(Self::Shell),
+            "direct" => Ok(Self::Direct),
+            other => Err(format!("unknown MMIO window {other:?}; use shell or direct")),
+        }
+    }
+}
+
+/// The physical base of the register window: `--mmio-base`, or the vFPGA's
+/// user window in the selected control path. The direct window is used only
+/// once its identity word reads back; otherwise the shell window.
+fn window_base(options: &Options) -> u64 {
+    if let Some(base) = options.mmio_base {
+        println!("A72_WINDOW path=custom base={base:#x}");
+        return base;
+    }
+    let shell = mmio::SHELL_USER_WINDOW_BASE + options.vfpga * mmio::VFPGA_WINDOW_STRIDE;
+    match options.mmio_window {
+        ControlPath::Shell => {
+            println!("A72_WINDOW path=shell base={shell:#x} vfpga={}", options.vfpga);
+            shell
+        }
+        ControlPath::Direct => match mmio::direct_window_identity() {
+            Ok(identity) if mmio::is_direct_window_identity(identity) => {
+                let base = mmio::DIRECT_USER_WINDOW_BASE + options.vfpga * mmio::VFPGA_WINDOW_STRIDE;
+                println!(
+                    "A72_WINDOW path=direct base={base:#x} vfpga={} port_identity={identity:#018x}",
+                    options.vfpga
+                );
+                base
+            }
+            Ok(identity) => {
+                eprintln!("[mmio] direct window identity {identity:#018x} is not the expected one; using the shell window");
+                println!(
+                    "A72_WINDOW path=shell base={shell:#x} vfpga={} fallback=direct-identity:{identity:#018x}",
+                    options.vfpga
+                );
+                shell
+            }
+            Err(error) => {
+                eprintln!("[mmio] cannot read the direct window identity ({error}); using the shell window");
+                println!(
+                    "A72_WINDOW path=shell base={shell:#x} vfpga={} fallback=direct-unmapped",
+                    options.vfpga
+                );
+                shell
+            }
+        },
+    }
 }
 
 fn open_window(options: &Options) -> Result<Box<dyn Mmio32>, String> {
@@ -195,25 +269,37 @@ fn open_window(options: &Options) -> Result<Box<dyn Mmio32>, String> {
         println!("A72_MAPPING kind=socket");
         Ok(Box::new(window))
     } else {
-        let window = DevMemWindow::open(&options.mmio_dev, options.mmio_base, options.mmio_size, options.mmio_order)
-            .map_err(|error| {
+        let base = window_base(options);
+        let open = |device: &str| {
+            DevMemWindow::open(device, base, options.mmio_size, options.mmio_order).map_err(|error| {
                 format!(
-                    "cannot map {:#x} bytes at {:#x} from {}: {error}",
-                    options.mmio_size, options.mmio_base, options.mmio_dev
+                    "cannot map {:#x} bytes at {base:#x} from {device}: {error}",
+                    options.mmio_size
                 )
-            })?;
+            })
+        };
+        // an explicit device is used as given; by default the posted window,
+        // if the kernel provides it and it maps this window, else /dev/mem
+        let (device, window) = match &options.mmio_dev {
+            Some(device) => (device.clone(), open(device)?),
+            None if std::path::Path::new(POSTED_DEVICE).exists() => match open(POSTED_DEVICE) {
+                Ok(window) => (POSTED_DEVICE.to_string(), window),
+                Err(error) => {
+                    eprintln!("[mmio] {error}; using {STRICT_DEVICE}");
+                    println!("A72_MAPPING_FALLBACK from={POSTED_DEVICE} to={STRICT_DEVICE}");
+                    (STRICT_DEVICE.to_string(), open(STRICT_DEVICE)?)
+                }
+            },
+            None => (STRICT_DEVICE.to_string(), open(STRICT_DEVICE)?),
+        };
         eprintln!(
-            "[mmio] {} base {:#x}, window {:#x} bytes, 32-bit accesses",
-            options.mmio_dev, options.mmio_base, options.mmio_size
+            "[mmio] {device} base {base:#x}, window {:#x} bytes, 32-bit accesses",
+            options.mmio_size
         );
         if window.is_posted() {
-            println!(
-                "A72_MAPPING kind=posted device={} order={}",
-                options.mmio_dev,
-                options.mmio_order.name()
-            );
+            println!("A72_MAPPING kind=posted device={device} order={}", options.mmio_order.name());
         } else {
-            println!("A72_MAPPING kind=strict device={}", options.mmio_dev);
+            println!("A72_MAPPING kind=strict device={device}");
         }
         Ok(Box::new(window))
     }
