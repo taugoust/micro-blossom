@@ -23,7 +23,8 @@
 #   MICROBLOSSOM_A72_MAX_DEFECTS  largest syndrome the accelerator accepts (edge cases)
 #   MICROBLOSSOM_A72_APP_RTL      accelerator RTL of the vFPGA build (optional parity check)
 #   BUS_TYPE, USE_32_BUS, CLOCK_DIVIDE_BY, BROADCAST_DELAY, CONVERGECAST_DELAY,
-#   CONTEXT_DEPTH, CONFLICT_CHANNELS, SUPPORT_LAYER_FUSION, SUPPORT_LOAD_STALL_EMULATOR
+#   CONTEXT_DEPTH, CONFLICT_CHANNELS, SUPPORT_LAYER_FUSION, SUPPORT_LOAD_STALL_EMULATOR,
+#   MAX_GROWABLE_PIPELINE_LATENCY
 #                                 simulated accelerator configuration
 #   MICROBLOSSOM_A72_MODEL_TIME   default CPU cost model READ_NS,WRITE_NS,CYCLE_NS (optional)
 #

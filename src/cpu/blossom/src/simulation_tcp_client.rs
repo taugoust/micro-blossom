@@ -64,6 +64,10 @@ pub struct SimulationConfig {
     #[derivative(Default(value = "simulation_config_default::clock_divide_by()"))]
     #[serde(default = "simulation_config_default::clock_divide_by")]
     pub clock_divide_by: f64,
+    /// registered stages inside the max-growable convergecast tree
+    #[derivative(Default(value = "simulation_config_default::max_growable_pipeline_latency()"))]
+    #[serde(default = "simulation_config_default::max_growable_pipeline_latency")]
+    pub max_growable_pipeline_latency: usize,
 }
 
 pub struct SimulationTcpClient {
@@ -319,6 +323,9 @@ pub mod simulation_config_default {
     }
     pub fn clock_divide_by() -> f64 {
         env_f64("CLOCK_DIVIDE_BY", 1.0)
+    }
+    pub fn max_growable_pipeline_latency() -> usize {
+        env_usize("MAX_GROWABLE_PIPELINE_LATENCY", 0)
     }
 }
 

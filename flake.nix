@@ -686,6 +686,35 @@
             withRegisteredBroadcast (withLayerFusion a72CircuitD3Config)
           );
 
+          # Two register stages inside the max-growable convergecast tree
+          # (generator option --max-growable-pipeline-latency 2; one stage
+          # holds at most 256 candidates and the lattice-surgery graph has
+          # 900). They split the path from the control fanout through the
+          # vertices and edges into the selected maximum growth, at the cost
+          # of two more cycles per instruction round trip.
+          withPipelinedMaxGrowable =
+            config:
+            config
+            // {
+              maxGrowablePipelineLatency = 2;
+              simEnv = config.simEnv // {
+                MAX_GROWABLE_PIPELINE_LATENCY = "2";
+              };
+            };
+          a72LatticeSurgeryLayerFusionPipelinedMaxGrowable = mkA72Accelerator "microblossom-a72-lattice-surgery-layer-fusion-pipelined-max-growable" (
+            withPipelinedMaxGrowable (withLayerFusion a72LatticeSurgeryConfig)
+          );
+          a72CircuitD3LayerFusionPipelinedMaxGrowable = mkA72Accelerator "microblossom-a72-circuit-level-d3-layer-fusion-pipelined-max-growable" (
+            withPipelinedMaxGrowable (withLayerFusion a72CircuitD3Config)
+          );
+          # both registers of the instruction loop
+          a72LatticeSurgeryLayerFusionPipelinedLoop = mkA72Accelerator "microblossom-a72-lattice-surgery-layer-fusion-pipelined-loop" (
+            withRegisteredBroadcast (withPipelinedMaxGrowable (withLayerFusion a72LatticeSurgeryConfig))
+          );
+          a72CircuitD3LayerFusionPipelinedLoop = mkA72Accelerator "microblossom-a72-circuit-level-d3-layer-fusion-pipelined-loop" (
+            withRegisteredBroadcast (withPipelinedMaxGrowable (withLayerFusion a72CircuitD3Config))
+          );
+
           d3GoldenDecode = craneLib.mkCargoDerivation (
             hostCommonArgs
             // {
@@ -2238,6 +2267,18 @@
             a72LatticeSurgeryLayerFusionRegisteredBroadcast.simE2e;
           microblossom-a72-circuit-level-d3-layer-fusion-registered-broadcast-sim-e2e =
             a72CircuitD3LayerFusionRegisteredBroadcast.simE2e;
+          microblossom-a72-lattice-surgery-layer-fusion-pipelined-max-growable-vfpga-source =
+            a72LatticeSurgeryLayerFusionPipelinedMaxGrowable.vfpgaSource;
+          microblossom-a72-lattice-surgery-layer-fusion-pipelined-max-growable-sim-e2e =
+            a72LatticeSurgeryLayerFusionPipelinedMaxGrowable.simE2e;
+          microblossom-a72-circuit-level-d3-layer-fusion-pipelined-max-growable-sim-e2e =
+            a72CircuitD3LayerFusionPipelinedMaxGrowable.simE2e;
+          microblossom-a72-lattice-surgery-layer-fusion-pipelined-loop-vfpga-source =
+            a72LatticeSurgeryLayerFusionPipelinedLoop.vfpgaSource;
+          microblossom-a72-lattice-surgery-layer-fusion-pipelined-loop-sim-e2e =
+            a72LatticeSurgeryLayerFusionPipelinedLoop.simE2e;
+          microblossom-a72-circuit-level-d3-layer-fusion-pipelined-loop-sim-e2e =
+            a72CircuitD3LayerFusionPipelinedLoop.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2334,6 +2375,30 @@
               name = "microblossom_a72_lattice_surgery_layer_fusion_registered_broadcast";
               vfpgaSource =
                 self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-registered-broadcast-vfpga-source;
+            }
+          else
+            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+        microblossom-a72-lattice-surgery-layer-fusion-pipelined-max-growable-coyote-application =
+          let
+            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+          in
+          if v80Apu ? mkApplication then
+            v80Apu.mkApplication {
+              name = "microblossom_a72_lattice_surgery_layer_fusion_pipelined_max_growable";
+              vfpgaSource =
+                self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-pipelined-max-growable-vfpga-source;
+            }
+          else
+            throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";
+        microblossom-a72-lattice-surgery-layer-fusion-pipelined-loop-coyote-application =
+          let
+            v80Apu = inputs.coyote-nix.legacyPackages.${system}.v80Apu or { };
+          in
+          if v80Apu ? mkApplication then
+            v80Apu.mkApplication {
+              name = "microblossom_a72_lattice_surgery_layer_fusion_pipelined_loop";
+              vfpgaSource =
+                self.packages.${system}.microblossom-a72-lattice-surgery-layer-fusion-pipelined-loop-vfpga-source;
             }
           else
             throw "microblossom: the coyote-nix input has no v80Apu.mkApplication (A72 support)";

@@ -68,7 +68,8 @@ case class SimulationConfig(
     val supportLayerFusion: Boolean,
     val supportLoadStallEmulator: Boolean,
     val injectRegisters: Seq[String],
-    val clockDivideBy: Double
+    val clockDivideBy: Double,
+    val maxGrowablePipelineLatency: Int = 0
 ) {
   def dualConfig = {
     val config = DualConfig(
@@ -76,6 +77,7 @@ case class SimulationConfig(
       contextDepth = contextDepth,
       broadcastDelay = broadcastDelay,
       convergecastDelay = convergecastDelay,
+      maxGrowablePipelineLatency = maxGrowablePipelineLatency,
       conflictChannels = conflictChannels,
       hardCodeWeights = hardCodeWeights,
       supportAddDefectVertex = supportAddDefectVertex,
@@ -143,6 +145,7 @@ object SimulationConfig {
       case Left(ex)     => throw ex
     }
     val clockDivideBy = readNamedValue("clock_divide_by").toDouble
+    val maxGrowablePipelineLatency = readNamedValue("max_growable_pipeline_latency").toInt
     SimulationConfig(
       graph,
       withWaveform,
@@ -159,7 +162,8 @@ object SimulationConfig {
       supportLayerFusion,
       supportLoadStallEmulator,
       injectRegisters,
-      clockDivideBy
+      clockDivideBy,
+      maxGrowablePipelineLatency
     )
   }
 }
