@@ -7,7 +7,12 @@
 //! microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt
 //! microblossom_a72_reference canonical GRAPH.json CASES.defects A72.log OBSERVED.txt
 //! microblossom_a72_reference corrections GRAPH.json CASES.defects A72.log CORRECTIONS.jsonl
+//! microblossom_a72_reference layers GRAPH.json LAYERS.txt
 //! ```
+//!
+//! `layers` writes the graph's layer table for the A72 binary's `--layers`:
+//! `num_layers N`, then one `VERTEX LAYER` line per vertex of a measurement
+//! round (the graph's `layer_fusion.vertex_layer_id`).
 //!
 //! `expected` writes one line per case with the minimum matching and
 //! correction weights found by the serial fusion-blossom solver. `canonical`
@@ -686,8 +691,26 @@ fn usage() -> String {
      microblossom_a72_reference compare GRAPH.json CASES.defects A72_OUTPUT.log\n  \
      microblossom_a72_reference expected GRAPH.json CASES.defects EXPECTED.txt\n  \
      microblossom_a72_reference canonical GRAPH.json CASES.defects A72_OUTPUT.log OBSERVED.txt\n  \
-     microblossom_a72_reference corrections GRAPH.json CASES.defects A72_OUTPUT.log CORRECTIONS.jsonl"
+     microblossom_a72_reference corrections GRAPH.json CASES.defects A72_OUTPUT.log CORRECTIONS.jsonl\n  \
+     microblossom_a72_reference layers GRAPH.json LAYERS.txt"
         .to_string()
+}
+
+fn layers(args: &[String]) -> Result<bool, String> {
+    let graph = load_graph(&args[0])?;
+    let layer_fusion = graph
+        .layer_fusion
+        .as_ref()
+        .ok_or_else(|| format!("{} has no layer_fusion section", args[0]))?;
+    let mut text = format!("num_layers {}\n", layer_fusion.num_layers);
+    for (vertex, layer) in &layer_fusion.vertex_layer_id {
+        if *vertex >= graph.vertex_num || *layer >= layer_fusion.num_layers {
+            return Err(format!("invalid layer_fusion entry vertex {vertex} layer {layer}"));
+        }
+        text += &format!("{vertex} {layer}\n");
+    }
+    std::fs::write(&args[1], text).map_err(|error| format!("cannot write {}: {error}", args[1]))?;
+    Ok(true)
 }
 
 fn main() -> ExitCode {
@@ -698,6 +721,7 @@ fn main() -> ExitCode {
         Some("expected") if args.len() == 4 => expected(&args[1..]),
         Some("canonical") if args.len() == 5 => canonical(&args[1..]),
         Some("corrections") if args.len() == 5 => corrections(&args[1..]),
+        Some("layers") if args.len() == 3 => layers(&args[1..]),
         _ => Err(usage()),
     };
     match outcome {

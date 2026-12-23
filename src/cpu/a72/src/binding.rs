@@ -39,6 +39,7 @@ const FIND_OBSTACLE_INSTRUCTION: u32 = 0x0000_0004;
 
 thread_local! {
     static WINDOW: RefCell<Option<CountingWindow>> = RefCell::new(None);
+    static MODELED_TIME: Cell<bool> = Cell::new(false);
     static TIMER_HZ: Cell<f64> = Cell::new(200e6);
     static READOUT: Cell<u32> = Cell::new(READOUT_BASE);
 }
@@ -52,9 +53,28 @@ pub fn readout_base() -> u32 {
     READOUT.with(|base| base.get())
 }
 
-pub fn install(window: CountingWindow, timer_hz: f64) {
+pub fn install(mut window: CountingWindow, timer_hz: f64) {
+    let modeled = window.modeled_time_ns().is_some();
+    MODELED_TIME.with(|flag| flag.set(modeled));
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
     TIMER_HZ.with(|hz| hz.set(timer_hz));
+}
+
+/// Whether the CPU's time comes from a simulation's modeled timeline
+/// (see [`cpu_time`]).
+pub fn time_is_modeled() -> bool {
+    MODELED_TIME.with(|flag| flag.get())
+}
+
+/// CPU time and its frequency: the modeled timeline in ns when the window is a
+/// simulation that models it, otherwise the CPU counter.
+pub fn cpu_time() -> (u64, u64) {
+    if time_is_modeled() {
+        let now = with_window(|w| w.modeled_time_ns()).expect("modeled time disappeared");
+        (now, 1_000_000_000)
+    } else {
+        cpu_counter()
+    }
 }
 
 pub fn access_counts() -> AccessCounts {
@@ -162,12 +182,12 @@ pub fn cpu_counter() -> (u64, u64) {
 
 #[no_mangle]
 pub extern "C" fn get_fast_cpu_time() -> u64 {
-    cpu_counter().0
+    cpu_time().0
 }
 
 #[no_mangle]
 pub extern "C" fn get_fast_cpu_duration_ns(start: u64) -> u64 {
-    let (now, frequency) = cpu_counter();
+    let (now, frequency) = cpu_time();
     (now.wrapping_sub(start) as f64 / frequency as f64 * 1e9) as u64
 }
 
