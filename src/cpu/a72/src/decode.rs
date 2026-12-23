@@ -221,7 +221,9 @@ struct FusionTiming {
 ///
 /// An accelerator with offloading matches some defects by itself; the decode
 /// then completes the matching from `graph` (see [`crate::offload`]), inside
-/// the timed decode, and reports those pairs again in `prematched`.
+/// the timed decode, and reports those pairs again in `prematched`. The CPU
+/// time of that completion is reported per case (`complete_ticks`) and as the
+/// `complete` latency phase over the decodes that have pre-matched defects.
 pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&DirectEdges>) -> Result<usize, String> {
     let context_id = options.context_id;
     let hardware_info = binding::checked_hardware_info()?;
@@ -328,6 +330,8 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&Direct
     let mut latency_cycles: Vec<u64> = vec![];
     let mut fusion_total_cycles: Vec<u64> = vec![];
     let mut cpu_latency_ns: Vec<u64> = vec![];
+    // CPU time of the completion of pre-matched pairs, in decodes that have some
+    let mut complete_ticks: Vec<u64> = vec![];
     let mut repeat_mismatches = 0usize;
     let mut schedule_variants = 0usize;
     let mut late_last_loads = 0usize;
@@ -460,7 +464,9 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&Direct
                     .map(|(&vertex, _)| vertex),
             );
             prematched.clear();
+            let mut case_complete_ticks = 0;
             if !missing.is_empty() {
+                let complete_start = timestamp();
                 let graph = graph
                     .filter(|_| offloading)
                     .ok_or_else(|| format!("case {case_index}: the primal matching leaves defects {missing:?} unmatched"))?;
@@ -468,6 +474,8 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&Direct
                 graph
                     .complete(&missing, &mut prematched)
                     .map_err(|error| format!("case {case_index}: {error}"))?;
+                case_complete_ticks = timestamp().wrapping_sub(complete_start);
+                complete_ticks.push(case_complete_ticks);
                 for pair in prematched.iter() {
                     if !matching.is_empty() {
                         matching.push(';');
@@ -574,7 +582,7 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&Direct
             println!(
                 "A72_CASE index={cases} defects={} matching={matching} prematched={prematched_text} obstacles={} \
              load_reads={} load_writes={} solve_reads={} solve_writes={} \
-             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}{fusion_fields}",
+             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={} complete_ticks={case_complete_ticks}{fusion_fields}",
                 join_defects(defects),
                 counts.obstacles,
                 counts.load.reads,
@@ -604,6 +612,9 @@ pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&Direct
     let frequency = cpu_frequency.max(1);
     print_latency("decode", &mut decode_ticks, repeat, frequency);
     print_latency("decode_and_reset", &mut total_ticks, repeat, frequency);
+    if !complete_ticks.is_empty() {
+        print_latency("complete", &mut complete_ticks, repeat, frequency);
+    }
     if fusion.is_some() {
         // MicroBlossom's latency (last round's arrival to the decode result) and
         // the total decode time (first round's arrival to the decode result),
