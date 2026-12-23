@@ -51,6 +51,19 @@ options (environment variable in brackets):
                        must reproduce the first pass exactly (default 1)
   --readout-base OFF   offset of the per-context readout block in the window
                        [MICROBLOSSOM_READOUT_BASE] (default 0x20000, the accelerator's own map)
+  --layers PATH        layer table of the decoding graph (`num_layers N`, then `VERTEX LAYER` lines;
+                       microblossom_a72_reference layers GRAPH.json PATH writes it)
+
+layer fusion (`decode` on an accelerator built with layer fusion and the load-stall emulator):
+  --layer-fusion       decode while the measurement rounds arrive: the accelerator releases round k
+                       at arrival + k * interval and the decoder fuses and solves each round as it
+                       arrives; reports MicroBlossom's latency (last round's arrival to the decode
+                       result) and the total decode time (first round's arrival to the result)
+  --round-interval-ns NS   time between two rounds (default 1000)
+  --arrival-delay-ns NS    arrival of the first round after the decoder reads the accelerator time
+                       (default 1000)
+  --single-fusion      solve after every round instead of fusing every round that has already
+                       arrived
   --graph GRAPH.json   decoding graph of the accelerator; `decode` needs it when the accelerator
                        pre-matches defects (offloading) [MICROBLOSSOM_GRAPH]
 ";
@@ -73,6 +86,11 @@ struct Options {
     max_cases: usize,
     repeat: usize,
     readout_base: u32,
+    layers: Option<String>,
+    layer_fusion: bool,
+    round_interval_ns: u64,
+    arrival_delay_ns: u64,
+    multiple_fusion: bool,
     graph: Option<String>,
     command: Vec<String>,
 }
@@ -126,6 +144,11 @@ fn parse_options() -> Result<Options, String> {
             .transpose()?
             .map(|value| value as u32)
             .unwrap_or(binding::READOUT_BASE),
+        layers: None,
+        layer_fusion: false,
+        round_interval_ns: 1000,
+        arrival_delay_ns: 1000,
+        multiple_fusion: true,
         graph: env("MICROBLOSSOM_GRAPH"),
         command: vec![],
     };
@@ -156,6 +179,11 @@ fn parse_options() -> Result<Options, String> {
             "--max-cases" => options.max_cases = parse_integer(&value("--max-cases")?)? as usize,
             "--repeat" => options.repeat = parse_integer(&value("--repeat")?)? as usize,
             "--readout-base" => options.readout_base = parse_integer(&value("--readout-base")?)? as u32,
+            "--layers" => options.layers = Some(value("--layers")?),
+            "--layer-fusion" => options.layer_fusion = true,
+            "--round-interval-ns" => options.round_interval_ns = parse_integer(&value("--round-interval-ns")?)?,
+            "--arrival-delay-ns" => options.arrival_delay_ns = parse_integer(&value("--arrival-delay-ns")?)?,
+            "--single-fusion" => options.multiple_fusion = false,
             "--graph" => options.graph = Some(value("--graph")?),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             _ => {
@@ -332,6 +360,26 @@ fn run() -> Result<(), String> {
         }
         ["decode", path] => {
             let defects = read_defects(path)?;
+            let layers = options
+                .layers
+                .as_ref()
+                .map(|path| {
+                    std::fs::read_to_string(path)
+                        .map_err(|error| format!("cannot read {path}: {error}"))
+                        .and_then(|text| decode::LayerTable::parse(&text).map_err(|error| format!("{path}: {error}")))
+                })
+                .transpose()?;
+            let decode_options = decode::DecodeOptions {
+                context_id: options.context_id,
+                max_cases: options.max_cases,
+                repeat: options.repeat,
+                layers,
+                layer_fusion: options.layer_fusion.then_some(decode::LayerFusion {
+                    interval_ns: options.round_interval_ns,
+                    arrival_delay_ns: options.arrival_delay_ns,
+                    multiple_fusion: options.multiple_fusion,
+                }),
+            };
             let graph = options
                 .graph
                 .as_deref()
@@ -345,13 +393,7 @@ fn run() -> Result<(), String> {
                     return Err(format!("defect {vertex} is outside the {}-vertex graph", graph.vertex_num()));
                 }
             }
-            let cases = decode::run(
-                &defects,
-                options.context_id,
-                options.max_cases,
-                options.repeat,
-                graph.as_ref(),
-            )?;
+            let cases = decode::run(&defects, &decode_options, graph.as_ref())?;
             if cases == 0 {
                 return Err("no syndrome decoded".to_string());
             }

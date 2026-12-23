@@ -1,5 +1,20 @@
 //! Fixture-driven decode loop: the embedded primal module and the embedded
 //! dual driver, operating the accelerator through the installed MMIO binding.
+//!
+//! Two modes exist:
+//! - batch (default): every measurement round of a syndrome is present when
+//!   the decode starts; the defects are loaded, every obstacle is resolved and
+//!   the perfect matching is read out, all timed with the CPU counter.
+//! - layer fusion ([`LayerFusion`]): the rounds arrive one by one, as
+//!   MicroBlossom's evaluation emulates them. The defects are staged in the
+//!   accelerator beforehand (the syndrome stream of the quantum control system)
+//!   and stay invisible until their round is loaded with `LoadDefectsExternal`.
+//!   The accelerator's load-stall emulator holds the load of round `k` until
+//!   `arrival + k * interval`, and the decoder solves the rounds received so far
+//!   while later ones are still being measured. Latency is MicroBlossom's: from
+//!   the arrival of the last round to the accelerator's last empty
+//!   `FindObstacle` (both on the accelerator's timer); the total decode time
+//!   counts from the arrival of the first round.
 
 use crate::binding;
 use crate::mmio::AccessCounts;
@@ -10,6 +25,7 @@ use embedded_blossom::dual_driver::DualDriver;
 use embedded_blossom::extern_c::MicroBlossomHardwareFlags;
 use micro_blossom_nostd::dual_driver_tracked::DualDriverTracked;
 use micro_blossom_nostd::dual_module_stackless::DualModuleStackless;
+use micro_blossom_nostd::instruction::Instruction32;
 use micro_blossom_nostd::interface::{DualInterface, PrimalInterface};
 use micro_blossom_nostd::ni;
 use micro_blossom_nostd::primal_module_embedded::PrimalModuleEmbedded;
@@ -17,9 +33,12 @@ use micro_blossom_nostd::util::*;
 use std::fmt::Write;
 
 pub const MAX_NODE_NUM: usize = 65536;
+/// vertices the primal module's layer table covers (the accelerator's vertex
+/// index space never exceeds the node index space)
+pub const MAX_VERTEX_NUM: usize = MAX_NODE_NUM;
 
 struct Modules {
-    primal: UnsafeCell<PrimalModuleEmbedded<MAX_NODE_NUM>>,
+    primal: UnsafeCell<PrimalModuleEmbedded<MAX_NODE_NUM, MAX_VERTEX_NUM>>,
     dual: UnsafeCell<DualModuleStackless<DualDriverTracked<DualDriver, MAX_NODE_NUM>>>,
 }
 
@@ -31,6 +50,75 @@ static MODULES: Modules = Modules {
     primal: UnsafeCell::new(PrimalModuleEmbedded::new()),
     dual: UnsafeCell::new(DualModuleStackless::new(DualDriverTracked::new(DualDriver::new()))),
 };
+
+/// Layer of every real vertex that belongs to a measurement round, as in the
+/// decoding graph's `layer_fusion.vertex_layer_id`.
+#[derive(Debug, Clone)]
+pub struct LayerTable {
+    pub num_layers: usize,
+    pub vertex_layer: Vec<(u32, u8)>,
+}
+
+impl LayerTable {
+    /// Text format: `num_layers N`, then one `VERTEX LAYER` pair per line
+    /// (`microblossom_a72_reference layers GRAPH.json OUT` writes it).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let num_layers = lines
+            .next()
+            .and_then(|line| line.strip_prefix("num_layers "))
+            .ok_or("layer table must start with `num_layers N`")?
+            .trim()
+            .parse::<usize>()
+            .map_err(|error| format!("bad num_layers: {error}"))?;
+        if num_layers == 0 || num_layers > u8::MAX as usize {
+            return Err(format!("unsupported number of layers {num_layers}"));
+        }
+        let mut vertex_layer = vec![];
+        for line in lines {
+            let mut fields = line.split_whitespace();
+            let parse = |field: Option<&str>| -> Result<u64, String> {
+                field
+                    .ok_or_else(|| format!("malformed layer table line {line:?}"))?
+                    .parse::<u64>()
+                    .map_err(|error| format!("malformed layer table line {line:?}: {error}"))
+            };
+            let (vertex, layer) = (parse(fields.next())?, parse(fields.next())?);
+            if fields.next().is_some() || vertex as usize >= MAX_VERTEX_NUM || layer as usize >= num_layers {
+                return Err(format!("invalid layer table line {line:?}"));
+            }
+            vertex_layer.push((vertex as u32, layer as u8));
+        }
+        Ok(Self {
+            num_layers,
+            vertex_layer,
+        })
+    }
+}
+
+/// Streaming decode with layer fusion; times are in ns of the respective clock.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerFusion {
+    /// time between the arrivals of two consecutive measurement rounds
+    pub interval_ns: u64,
+    /// arrival of the first round after the decoder reads the accelerator time
+    pub arrival_delay_ns: u64,
+    /// load every round that has already arrived before solving (MicroBlossom's
+    /// default); otherwise solve after each round
+    pub multiple_fusion: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodeOptions {
+    pub context_id: u16,
+    pub max_cases: usize,
+    pub repeat: usize,
+    pub layers: Option<LayerTable>,
+    pub layer_fusion: Option<LayerFusion>,
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PhaseCounts {
@@ -57,9 +145,13 @@ fn join_defects(defects: &[u32]) -> String {
 }
 
 /// CPU timestamp for latency measurement: the virtual counter (CNTVCT_EL0) on
-/// the A72, after an instruction barrier so earlier instructions have retired.
+/// the A72, after an instruction barrier so earlier instructions have retired;
+/// the modeled timeline when the window is a simulation that models it.
 #[cfg(target_arch = "aarch64")]
 fn timestamp() -> u64 {
+    if binding::time_is_modeled() {
+        return binding::cpu_time().0;
+    }
     let count: u64;
     unsafe { core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) count, options(nostack)) };
     count
@@ -67,7 +159,7 @@ fn timestamp() -> u64 {
 
 #[cfg(not(target_arch = "aarch64"))]
 fn timestamp() -> u64 {
-    binding::cpu_counter().0
+    binding::cpu_time().0
 }
 
 fn percentile(sorted: &[u64], percent: usize) -> u64 {
@@ -79,25 +171,59 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
     sorted[rank - 1]
 }
 
+fn print_latency(name: &str, samples: &mut [u64], repeat: usize, frequency: u64) {
+    let to_ns = |ticks: u64| (ticks as f64 * 1e9 / frequency as f64).round() as u64;
+    samples.sort_unstable();
+    let (p50, p99) = (percentile(samples, 50), percentile(samples, 99));
+    let (min, max) = (samples.first().copied().unwrap_or(0), samples.last().copied().unwrap_or(0));
+    println!(
+        "A72_LATENCY phase={name} samples={} passes={repeat} counter_hz={frequency} \
+         min_ticks={min} p50_ticks={p50} p99_ticks={p99} max_ticks={max} \
+         min_ns={} p50_ns={} p99_ns={} max_ns={}",
+        samples.len(),
+        to_ns(min),
+        to_ns(p50),
+        to_ns(p99),
+        to_ns(max),
+    );
+}
+
+/// Accelerator-timer results of one layer-fusion decode.
+#[derive(Debug, Default, Clone)]
+struct FusionTiming {
+    /// accelerator cycles from the arrival of the last round to the decode result
+    latency: u64,
+    /// accelerator cycles from the arrival of the first round to the decode result
+    total: u64,
+    /// accelerator cycles by which the last round was loaded after its arrival
+    last_load_delay: u64,
+    /// number of solve steps (groups of rounds fused before solving)
+    steps: u64,
+    /// rounds per solve step, in order
+    schedule: Vec<u8>,
+    /// accelerator time at which the first round arrives
+    first_arrival: u64,
+    /// modeled time only: ns from the arrival of the last round until the CPU
+    /// has read out the matching
+    cpu_latency_ns: Option<u64>,
+}
+
 /// Decode every syndrome of an embedded-format defects stream, printing one
 /// `A72_CASE` line per syndrome and a final `A72_SUMMARY` line.
 ///
 /// With `repeat > 1` the whole syndrome set is decoded `repeat` times. Only the
 /// first pass prints `A72_CASE` lines; later passes must reproduce the first
-/// pass's matching exactly. Each decode (loading the defects, resolving every
-/// obstacle and reading out the perfect matching) is timed with the CPU
-/// counter, and `A72_LATENCY` reports the distribution over all passes.
+/// pass's matching exactly (with layer fusion: whenever the rounds were fused in
+/// the same groups, since the groups depend on timing). Each decode (loading the
+/// defects, resolving every obstacle and reading out the perfect matching) is
+/// timed with the CPU counter, and `A72_LATENCY` reports the distribution over
+/// all passes.
 ///
 /// An accelerator with offloading matches some defects by itself; the decode
 /// then completes the matching from `graph` (see [`crate::offload`]), inside
 /// the timed decode, and reports those pairs again in `prematched`.
-pub fn run(
-    defects_words: &[u32],
-    context_id: u16,
-    max_cases: usize,
-    repeat: usize,
-    graph: Option<&DirectEdges>,
-) -> Result<usize, String> {
+pub fn run(defects_words: &[u32], options: &DecodeOptions, graph: Option<&DirectEdges>) -> Result<usize, String> {
+    let context_id = options.context_id;
     let hardware_info = binding::checked_hardware_info()?;
     let words = binding::hardware_info_words();
     let offloading = hardware_info.flags.contains(MicroBlossomHardwareFlags::SUPPORT_OFFLOADING);
@@ -122,25 +248,95 @@ pub fn run(
             hardware_info.context_depth
         ));
     }
+    // An accelerator with layer fusion keeps the vertices of every round virtual
+    // until the round is loaded, so even a batch decode loads every round.
+    let hardware_layers = if hardware_info.flags.contains(MicroBlossomHardwareFlags::SUPPORT_LAYER_FUSION) {
+        hardware_info.num_layers as usize
+    } else {
+        0
+    };
+    if let Some(table) = &options.layers {
+        if table.num_layers != hardware_layers {
+            return Err(format!(
+                "the layer table has {} rounds, the accelerator {hardware_layers} (layer fusion {})",
+                table.num_layers,
+                if hardware_layers == 0 { "unsupported" } else { "supported" }
+            ));
+        }
+    }
+    let fusion = options.layer_fusion;
+    let timer_hz = binding::get_native_frequency() as f64;
+    let (interval_cycles, arrival_delay_cycles) = match fusion {
+        None => (0, 0),
+        Some(fusion) => {
+            let required =
+                MicroBlossomHardwareFlags::SUPPORT_LAYER_FUSION | MicroBlossomHardwareFlags::SUPPORT_LOAD_STALL_EMULATOR;
+            if !hardware_info.flags.contains(required) || hardware_layers == 0 {
+                return Err(
+                    "layer fusion needs an accelerator built with layer fusion and the load-stall emulator".to_string(),
+                );
+            }
+            if options.layers.is_none() {
+                return Err("layer fusion needs the graph's layer table (--layers)".to_string());
+            }
+            let to_cycles = |ns: u64| (ns as f64 * timer_hz / 1e9).round() as u64;
+            let interval_cycles = to_cycles(fusion.interval_ns);
+            if interval_cycles > u32::MAX as u64 {
+                return Err(format!("round interval {} ns is too long", fusion.interval_ns));
+            }
+            println!(
+                "A72_LAYER_FUSION layers={hardware_layers} interval_ns={} interval_cycles={interval_cycles} \
+                 arrival_delay_ns={} arrival_delay_cycles={} multiple_fusion={} timer_hz={timer_hz:.0} \
+                 modeled_time={}",
+                fusion.interval_ns,
+                fusion.arrival_delay_ns,
+                to_cycles(fusion.arrival_delay_ns),
+                fusion.multiple_fusion as u8,
+                binding::time_is_modeled() as u8,
+            );
+            (interval_cycles, to_cycles(fusion.arrival_delay_ns))
+        }
+    };
     let primal = unsafe { &mut *MODULES.primal.get() };
     let dual = unsafe { &mut *MODULES.dual.get() };
     // node indices below `blossom_begin` are defects, above are blossoms; this
     // mirrors the firmware split of the accelerator's node index space
     let blossom_begin = (1usize << hardware_info.vertex_bits) / 2;
     primal.nodes.blossom_begin = blossom_begin;
+    if let Some(table) = &options.layers {
+        // the primal module breaks matchings with a virtual vertex of a round
+        // when that round is fused
+        for &(vertex, layer) in &table.vertex_layer {
+            if vertex as usize >= (blossom_begin * 2).min(MAX_VERTEX_NUM) {
+                return Err(format!("layer table vertex {vertex} is outside the accelerator"));
+            }
+            primal.layer_fusion.vertex_layer_id[vertex as usize] = OptionCompactLayerId::new(layer);
+        }
+    }
     dual.driver.driver.context_id = context_id;
     primal.reset();
     dual.reset();
+    let load_layer = |layer: usize| unsafe {
+        embedded_blossom::extern_c::execute_instruction(Instruction32::load_syndrome_external(ni!(layer)).into(), context_id)
+    };
 
-    let repeat = repeat.max(1);
+    let repeat = options.repeat.max(1);
     let mut first_pass_matchings: Vec<String> = vec![];
+    let mut first_pass_schedules: Vec<Vec<u8>> = vec![];
     let mut decode_ticks: Vec<u64> = vec![];
     let mut total_ticks: Vec<u64> = vec![];
+    let mut latency_cycles: Vec<u64> = vec![];
+    let mut fusion_total_cycles: Vec<u64> = vec![];
+    let mut cpu_latency_ns: Vec<u64> = vec![];
     let mut repeat_mismatches = 0usize;
+    let mut schedule_variants = 0usize;
+    let mut late_last_loads = 0usize;
     let mut cases = 0usize;
     let mut sum = PhaseCounts::default();
     let mut max_total = AccessCounts::default();
     let mut matching = String::new();
+    let (_, cpu_frequency) = binding::cpu_time();
+    let ns_since = |since: u64| -> u64 { (timestamp().wrapping_sub(since) as f64 * 1e9 / cpu_frequency as f64) as u64 };
     let mut prematched_text = String::new();
     let mut covered: Vec<bool> = vec![];
     let mut missing: Vec<u32> = vec![];
@@ -150,7 +346,7 @@ pub fn run(
         let mut reader = DefectsReader::new(defects_words);
         let mut case_index = 0usize;
         while let Some(defects) = reader.next() {
-            if max_cases != 0 && case_index >= max_cases {
+            if options.max_cases != 0 && case_index >= options.max_cases {
                 break;
             }
             if defects.len() >= blossom_begin {
@@ -161,21 +357,76 @@ pub fn run(
                 ));
             }
             let mut counts = PhaseCounts::default();
-
-            let start_time = timestamp();
+            let mut timing = None;
+            let start_time;
             let start = binding::access_counts();
-            for (node_index, &vertex_index) in defects.iter().enumerate() {
-                dual.add_defect(ni!(vertex_index), ni!(node_index));
-            }
-            let loaded = binding::access_counts();
-            counts.load = loaded - start;
+            let loaded;
 
-            let (mut obstacle, _) = dual.find_obstacle();
-            counts.obstacles += 1;
-            while !obstacle.is_none() {
-                primal.resolve(dual, obstacle);
-                (obstacle, _) = dual.find_obstacle();
+            if let Some(fusion) = fusion {
+                primal.layer_fusion.count_pending_breaks = 0;
+                // stage the syndrome: the defects of a round become visible
+                // only when the round is loaded
+                for (node_index, &vertex_index) in defects.iter().enumerate() {
+                    dual.add_defect(ni!(vertex_index), ni!(node_index));
+                }
+                loaded = binding::access_counts();
+                counts.load = loaded - start;
+                // The 64-bit timer is read as three 32-bit words, so the CPU
+                // aligns its own clock to the middle of the read when it
+                // decides which rounds have already arrived.
+                let before_timer = timestamp();
+                let native_start = binding::get_native_time();
+                start_time = timestamp();
+                let timer_sample = before_timer + start_time.wrapping_sub(before_timer) / 2;
+                let first_arrival = native_start + arrival_delay_cycles;
+                binding::setup_load_stall_emulator(first_arrival, interval_cycles as u32, context_id);
+                let mut fusion_timing = FusionTiming {
+                    first_arrival,
+                    ..FusionTiming::default()
+                };
+                let mut layer = 0usize;
+                while layer < hardware_layers {
+                    let group_start = layer;
+                    loop {
+                        load_layer(layer);
+                        primal.fuse_layer(dual, CompactLayerId::new(layer as CompactLayerNum).unwrap());
+                        layer += 1;
+                        // fuse every further round that has already arrived
+                        if !fusion.multiple_fusion
+                            || layer >= hardware_layers
+                            || ns_since(timer_sample) <= fusion.arrival_delay_ns + layer as u64 * fusion.interval_ns
+                        {
+                            break;
+                        }
+                    }
+                    fusion_timing.schedule.push((layer - group_start) as u8);
+                    fusion_timing.steps += 1;
+                    let (mut obstacle, _) = dual.find_obstacle();
+                    counts.obstacles += 1;
+                    while !obstacle.is_none() {
+                        primal.resolve(dual, obstacle);
+                        (obstacle, _) = dual.find_obstacle();
+                        counts.obstacles += 1;
+                    }
+                }
+                timing = Some(fusion_timing);
+            } else {
+                start_time = timestamp();
+                for (node_index, &vertex_index) in defects.iter().enumerate() {
+                    dual.add_defect(ni!(vertex_index), ni!(node_index));
+                }
+                for layer in 0..hardware_layers {
+                    load_layer(layer);
+                }
+                loaded = binding::access_counts();
+                counts.load = loaded - start;
+                let (mut obstacle, _) = dual.find_obstacle();
                 counts.obstacles += 1;
+                while !obstacle.is_none() {
+                    primal.resolve(dual, obstacle);
+                    (obstacle, _) = dual.find_obstacle();
+                    counts.obstacles += 1;
+                }
             }
             let solved = binding::access_counts();
             counts.solve = solved - loaded;
@@ -236,9 +487,39 @@ pub fn run(
             }
             let decoded_time = timestamp();
 
+            if let Some(fusion_timing) = timing.as_mut() {
+                // the accelerator's timestamps, read after the decode
+                let last_load = binding::get_last_load_time(context_id);
+                let finish = binding::get_last_finish_time(context_id);
+                let first_arrival = fusion_timing.first_arrival;
+                let last_arrival = first_arrival + (hardware_layers as u64 - 1) * interval_cycles;
+                if last_load < last_arrival || finish == u64::MAX || finish < last_load {
+                    return Err(format!(
+                        "case {case_index} pass {pass}: inconsistent accelerator timestamps: first arrival \
+                         {first_arrival}, last arrival {last_arrival}, last load {last_load}, finish {finish}"
+                    ));
+                }
+                fusion_timing.latency = finish - last_arrival;
+                fusion_timing.total = finish - first_arrival;
+                fusion_timing.last_load_delay = last_load - last_arrival;
+                if binding::time_is_modeled() {
+                    // the modeled CPU time (ns) and the simulated accelerator's
+                    // timer share their origin
+                    let last_arrival_ns = (last_arrival as f64 * 1e9 / timer_hz).round() as u64;
+                    let latency = decoded_time.saturating_sub(last_arrival_ns);
+                    fusion_timing.cpu_latency_ns = Some(latency);
+                    cpu_latency_ns.push(latency);
+                }
+                if fusion_timing.last_load_delay > interval_cycles {
+                    late_last_loads += 1;
+                }
+                latency_cycles.push(fusion_timing.latency);
+                fusion_total_cycles.push(fusion_timing.total);
+            }
+            let before_reset = binding::access_counts();
             primal.reset();
             dual.reset();
-            counts.reset = binding::access_counts() - solved;
+            counts.reset = binding::access_counts() - before_reset;
             // the reset is complete once its posted writes are
             binding::drain_writes();
             let end_time = timestamp();
@@ -246,7 +527,12 @@ pub fn run(
             total_ticks.push(end_time.wrapping_sub(start_time));
 
             if pass > 0 {
-                if first_pass_matchings.get(case_index) != Some(&matching) {
+                let schedule = timing.as_ref().map(|timing| timing.schedule.clone()).unwrap_or_default();
+                if first_pass_schedules.get(case_index) != Some(&schedule) {
+                    // the rounds were fused in other groups: another (equally
+                    // valid) sequence of instructions
+                    schedule_variants += 1;
+                } else if first_pass_matchings.get(case_index) != Some(&matching) {
                     repeat_mismatches += 1;
                     println!("A72_REPEAT_MISMATCH pass={pass} index={case_index} matching={matching}");
                 }
@@ -254,6 +540,7 @@ pub fn run(
                 continue;
             }
             first_pass_matchings.push(matching.clone());
+            first_pass_schedules.push(timing.as_ref().map(|timing| timing.schedule.clone()).unwrap_or_default());
 
             prematched_text.clear();
             for pair in prematched.iter() {
@@ -270,10 +557,24 @@ pub fn run(
             }
             total_prematched += missing.len();
             let total = counts.total();
+            let fusion_fields = match &timing {
+                None => String::new(),
+                Some(timing) => format!(
+                    " fusion_steps={} latency_cycles={} total_cycles={} last_load_delay_cycles={}{}",
+                    timing.steps,
+                    timing.latency,
+                    timing.total,
+                    timing.last_load_delay,
+                    timing
+                        .cpu_latency_ns
+                        .map(|latency| format!(" cpu_latency_ns={latency}"))
+                        .unwrap_or_default()
+                ),
+            };
             println!(
                 "A72_CASE index={cases} defects={} matching={matching} prematched={prematched_text} obstacles={} \
              load_reads={} load_writes={} solve_reads={} solve_writes={} \
-             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}",
+             reset_reads={} reset_writes={} reads={} writes={} decode_ticks={}{fusion_fields}",
                 join_defects(defects),
                 counts.obstacles,
                 counts.load.reads,
@@ -300,22 +601,23 @@ pub fn run(
         }
     }
 
-    let frequency = binding::cpu_counter().1.max(1);
-    let to_ns = |ticks: u64| (ticks as f64 * 1e9 / frequency as f64).round() as u64;
-    decode_ticks.sort_unstable();
-    total_ticks.sort_unstable();
-    for (name, samples) in [("decode", &decode_ticks), ("decode_and_reset", &total_ticks)] {
-        let (p50, p99) = (percentile(samples, 50), percentile(samples, 99));
-        let (min, max) = (samples.first().copied().unwrap_or(0), samples.last().copied().unwrap_or(0));
+    let frequency = cpu_frequency.max(1);
+    print_latency("decode", &mut decode_ticks, repeat, frequency);
+    print_latency("decode_and_reset", &mut total_ticks, repeat, frequency);
+    if fusion.is_some() {
+        // MicroBlossom's latency (last round's arrival to the decode result) and
+        // the total decode time (first round's arrival to the decode result),
+        // both on the accelerator's timer
+        let timer = timer_hz.round() as u64;
+        print_latency("last_round", &mut latency_cycles, repeat, timer);
+        print_latency("total", &mut fusion_total_cycles, repeat, timer);
+        if !cpu_latency_ns.is_empty() {
+            // modeled time: from the last round's arrival until the CPU holds the matching
+            print_latency("last_round_cpu", &mut cpu_latency_ns, repeat, 1_000_000_000);
+        }
         println!(
-            "A72_LATENCY phase={name} samples={} passes={repeat} counter_hz={frequency} \
-             min_ticks={min} p50_ticks={p50} p99_ticks={p99} max_ticks={max} \
-             min_ns={} p50_ns={} p99_ns={} max_ns={}",
-            samples.len(),
-            to_ns(min),
-            to_ns(p50),
-            to_ns(p99),
-            to_ns(max),
+            "A72_LAYER_FUSION_SUMMARY decodes={} late_last_loads={late_last_loads} schedule_variants={schedule_variants}",
+            latency_cycles.len()
         );
     }
 

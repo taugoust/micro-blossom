@@ -17,7 +17,17 @@
 //!
 //! `--cycle-trace PATH` writes one line per access, `R|W offset cycles`, with
 //! the accelerator clock cycles the simulated bus transaction took (the
-//! simulation does not advance between accesses).
+//! simulation does not advance between accesses unless time is modeled).
+//!
+//! `--model-time READ_NS,WRITE_NS,CYCLE_NS` runs the simulated accelerator on a
+//! modeled CPU timeline, so that its own timer (and with it the load-stall
+//! emulator and the load/finish timestamps) measures modeled time. Each read
+//! costs the CPU `READ_NS` plus the simulated bus transaction, each write costs
+//! `WRITE_NS` (posted: the CPU does not wait for the transaction), and the
+//! simulation idles until the modeled time of the next access. One simulated
+//! fast-clock cycle is `CYCLE_NS`. Time requests (`0x454d4954`) are answered
+//! with the modeled time in ns as `u64` (`u64::MAX` when time is not modeled);
+//! they are not accesses and cost nothing.
 //!
 //! `--pre-matchings PATH` writes, right before every reset instruction reaches
 //! the accelerator, one JSON line with the pairs the accelerator has matched by
@@ -33,6 +43,7 @@ use std::process::ExitCode;
 
 const OP_READ32: u32 = 0x3252_4d4d;
 const OP_WRITE32: u32 = 0x3257_4d4d;
+const OP_TIME: u32 = 0x454d_4954; // "TIME"
 const REG_TRANSACTION_COUNTER: u32 = 40;
 const REG_ERROR_COUNTER: u32 = 48;
 /// 32-bit instruction array (one word per context) and the reset instruction
@@ -45,6 +56,36 @@ fn read32(client: &SimulationTcpClient, offset: u32) -> std::io::Result<u32> {
     line.trim()
         .parse::<u32>()
         .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, format!("bad read response {line:?}: {error}")))
+}
+
+/// CPU cost model of the modeled timeline (see the module documentation).
+#[derive(Clone, Copy)]
+struct TimeModel {
+    read_ns: f64,
+    write_ns: f64,
+    cycle_ns: f64,
+}
+
+impl TimeModel {
+    fn parse(text: &str) -> Result<Self, String> {
+        let values: Vec<f64> = text
+            .split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|error| format!("bad --model-time {text:?}: {error}"))
+            })
+            .collect::<Result<_, _>>()?;
+        match values.as_slice() {
+            &[read_ns, write_ns, cycle_ns] if read_ns >= 0. && write_ns >= 0. && cycle_ns > 0. => Ok(Self {
+                read_ns,
+                write_ns,
+                cycle_ns,
+            }),
+            _ => Err(format!("--model-time expects READ_NS,WRITE_NS,CYCLE_NS, got {text:?}")),
+        }
+    }
 }
 
 fn cycle(client: &SimulationTcpClient) -> std::io::Result<u64> {
@@ -80,6 +121,12 @@ fn run() -> Result<(), String> {
         cycle_trace = Some(BufWriter::new(file));
         args.drain(index..index + 2);
     }
+    let mut model = None;
+    if let Some(index) = args.iter().position(|arg| arg == "--model-time") {
+        let text = args.get(index + 1).cloned().ok_or("--model-time requires a value")?;
+        model = Some(TimeModel::parse(&text)?);
+        args.drain(index..index + 2);
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--window") {
         let window = args.get(index + 1).cloned().ok_or("--window requires a value")?;
         translate = match window.as_str() {
@@ -92,7 +139,7 @@ fn run() -> Result<(), String> {
     if args.len() != 2 {
         return Err(
             "usage: microblossom_a72_mmio_bridge GRAPH.json SOCKET_PATH [--window direct|coyote-user-64k] \
-             [--cycle-trace PATH] [--pre-matchings PATH]"
+             [--cycle-trace PATH] [--model-time READ_NS,WRITE_NS,CYCLE_NS] [--pre-matchings PATH]"
                 .to_string(),
         );
     }
@@ -121,10 +168,14 @@ fn run() -> Result<(), String> {
     let mut writer = BufWriter::new(stream);
 
     let (mut reads, mut writes) = (0u64, 0u64);
-    let mut last_cycle = match cycle_trace {
-        Some(_) => cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?,
-        None => 0,
+    let mut last_cycle = match (&cycle_trace, model) {
+        (None, None) => 0,
+        _ => cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?,
     };
+    // modeled CPU time (ns) at which the CPU issues its next access; the
+    // simulation's clock is at `last_cycle` whenever time is modeled
+    let mut cpu_ns = model.map(|model| last_cycle as f64 * model.cycle_ns).unwrap_or(0.);
+    let mut idle_cycles = 0u64;
     let mut request = [0u8; 12];
     loop {
         match reader.read_exact(&mut request) {
@@ -134,6 +185,29 @@ fn run() -> Result<(), String> {
         }
         let word = |index: usize| u32::from_le_bytes(request[4 * index..4 * index + 4].try_into().unwrap());
         let (opcode, offset, value) = (word(0), word(1), word(2));
+        if opcode == OP_TIME {
+            let now = match model {
+                Some(_) => cpu_ns.round() as u64,
+                None => u64::MAX,
+            };
+            writer
+                .write_all(&now.to_le_bytes())
+                .and_then(|_| writer.flush())
+                .map_err(|error| format!("socket write failed: {error}"))?;
+            continue;
+        }
+        if let Some(model) = model {
+            // the access reaches the accelerator at the modeled time it is issued,
+            // or once the bus is free if an earlier transaction still occupies it
+            let target = (cpu_ns / model.cycle_ns).ceil() as u64;
+            if target > last_cycle {
+                client
+                    .write_line(format!("idle({})", target - last_cycle))
+                    .map_err(|error| format!("simulated idle failed: {error}"))?;
+                idle_cycles += target - last_cycle;
+                last_cycle = target;
+            }
+        }
         if offset % 4 != 0 {
             return Err(format!("unaligned access at offset {offset:#x}"));
         }
@@ -154,7 +228,7 @@ fn run() -> Result<(), String> {
                             .read_line("pre_matchings()".to_string())
                             .map_err(|error| format!("simulated pre-matching query failed: {error}"))?;
                         writeln!(log, "{}", line.trim()).map_err(|error| error.to_string())?;
-                        if cycle_trace.is_some() {
+                        if cycle_trace.is_some() || model.is_some() {
                             // keep the query out of the reset's cycle count
                             last_cycle = cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?;
                         }
@@ -167,11 +241,24 @@ fn run() -> Result<(), String> {
             }
             other => return Err(format!("unknown opcode {other:#x}")),
         }
-        if let Some(trace) = cycle_trace.as_mut() {
+        if cycle_trace.is_some() || model.is_some() {
+            let start = last_cycle;
             let now = cycle(&client).map_err(|error| format!("simulated cycle query failed: {error}"))?;
-            let kind = if opcode == OP_READ32 { 'R' } else { 'W' };
-            writeln!(trace, "{kind} {offset:#x} {}", now - last_cycle).map_err(|error| error.to_string())?;
             last_cycle = now;
+            if let Some(trace) = cycle_trace.as_mut() {
+                let kind = if opcode == OP_READ32 { 'R' } else { 'W' };
+                writeln!(trace, "{kind} {offset:#x} {}", now - start).map_err(|error| error.to_string())?;
+            }
+            if let Some(model) = model {
+                let issued = cpu_ns.max(start as f64 * model.cycle_ns);
+                cpu_ns = if opcode == OP_READ32 {
+                    // the CPU waits for the data: bus transaction plus the read cost
+                    now as f64 * model.cycle_ns + model.read_ns
+                } else {
+                    // posted write: the CPU continues after the write cost
+                    issued + model.write_ns
+                };
+            }
         }
     }
     if let Some(mut trace) = cycle_trace.take() {
@@ -186,6 +273,12 @@ fn run() -> Result<(), String> {
     let transactions = read32(&client, REG_TRANSACTION_COUNTER).map_err(|error| error.to_string())?;
     let errors = read32(&client, REG_ERROR_COUNTER).map_err(|error| error.to_string())?;
     println!("A72_BRIDGE reads={reads} writes={writes} accelerator_transactions={transactions} accelerator_errors={errors}");
+    if let Some(model) = model {
+        println!(
+            "A72_BRIDGE_MODEL read_ns={} write_ns={} cycle_ns={} modeled_ns={:.0} idle_cycles={idle_cycles}",
+            model.read_ns, model.write_ns, model.cycle_ns, cpu_ns
+        );
+    }
     drop(client);
     if errors != 0 {
         return Err(format!("accelerator error counter is {errors}"));

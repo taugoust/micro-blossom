@@ -9,6 +9,11 @@ package microblossom.modules
  *
  * This module emulates this behavior, by issuing a stall signal if the time has not arrived yet.
  *
+ * The ready time `startTime + interval * layerId` is computed over two register stages, so that the
+ * multiplication and the wide addition stay out of the bus clock's single-cycle path into the
+ * instruction write. The output stalls while the registered ready time does not yet belong to the
+ * current inputs, i.e. for two cycles after any input changes.
+ *
  */
 import io.circe._
 import io.circe.generic.extras._
@@ -34,8 +39,14 @@ case class LoadStallEmulator(config: DualConfig, timeBit: Int = 64, intervalBits
     val isStall = out Bool ()
   }
 
-  val readyTime = UInt(timeBit bits)
-  readyTime := io.startTime + (io.interval * io.layerId).resized
-  io.isStall := io.currentTime < readyTime
+  // stage 1: the layer's offset from the start time
+  val offset = RegNext((io.interval * io.layerId).resize(timeBit bits))
+  val stageOneStart = RegNext(io.startTime)
+  val stageOneInputs = RegNext(io.startTime ## io.interval ## io.layerId)
+  // stage 2: the ready time, and the inputs it was computed from
+  val readyTime = RegNext(stageOneStart + offset)
+  val readyTimeInputs = RegNext(stageOneInputs)
+  val isReadyTimeCurrent = readyTimeInputs === (io.startTime ## io.interval ## io.layerId)
+  io.isStall := !isReadyTimeCurrent || io.currentTime < readyTime
 
 }
