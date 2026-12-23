@@ -118,4 +118,12 @@ fn main() {
         link.contract().request_beats(),
         link.contract().response_beats(),
     );
+    println!(
+        "RESPONSE_HEX {}",
+        result
+            .response_packet
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
 }

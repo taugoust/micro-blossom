@@ -1378,6 +1378,9 @@ pub struct DecodeResult {
     pub status: u16,
     pub accelerator_operations: u16,
     pub correction_edges: Vec<u16>,
+    /// The validated correction record exactly as received: the 48-byte QShell
+    /// header followed by the result payload.
+    pub response_packet: Vec<u8>,
 }
 
 pub struct CoprocessorQshellLink<Link: BeatLink> {
@@ -1696,6 +1699,7 @@ impl<Link: BeatLink> CoprocessorQshellLink<Link> {
             status: get_u16(&result_payload, 6),
             accelerator_operations: get_u16(&result_payload, 42),
             correction_edges,
+            response_packet: [&first.data[..qshell_abi::HEADER_BYTES], result_payload.as_slice()].concat(),
         })
     }
 }
@@ -2356,6 +2360,9 @@ mod tests {
 
         assert_eq!(result.graph_id, CIRCUIT_D9_GRAPH_ID);
         assert_eq!(result.correction_edges, edges);
+        assert_eq!(result.response_packet.len(), 3566);
+        assert_eq!(result.response_packet[qshell_abi::offset::RECORD_CLASS], qshell_abi::record_class::CORRECTION);
+        assert!(result.response_packet[qshell_abi::HEADER_BYTES..].starts_with(&DECODE_RESULT_MAGIC));
         assert_eq!(link.link().sent.len(), 13);
         assert!(link.link().sent[..12]
             .iter()
