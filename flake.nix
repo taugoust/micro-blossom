@@ -1775,6 +1775,8 @@
                 r5PolicyPython
               ];
               COYOTE_NIX_XILINX_VERSION = r5PlatformContract.xilinxVersion;
+              # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
+              FPGA_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
               CARGO_BUILD_TARGET = r5RustTarget;
               CARGO_TARGET_ARMV7R_NONE_EABI_LINKER = "armr5-none-eabi-gcc";
               CARGO_INCREMENTAL = "0";
