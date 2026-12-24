@@ -151,6 +151,81 @@ static void record_status(uint32_t phase, uint32_t result, uint32_t detail,
     resident_status.words[15] = UINT32_C(0xc05e17ed);
 }
 
+/* Per-request cycle accounting from the Cortex-R5 PMU cycle counter, published in
+ * BTCM for the debugger (symbol r5_service_timing). Phases: 0 gap from the previous
+ * response send to this request's receive, 1 receive, 2 request copy and busy
+ * marking, 3 decode, 4 response build, idle marking and status check, 5 send.
+ * The accelerator register accesses made by the decode are counted separately. */
+#define SERVICE_TIMING_PHASES 6u
+struct service_timing {
+    uint32_t magic;
+    uint32_t phases;
+    uint32_t requests;
+    uint32_t mmio_last_operations;
+    uint32_t mmio_last_cycles;
+    uint32_t mmio_max_cycles;
+    uint32_t last[SERVICE_TIMING_PHASES];
+    uint32_t max[SERVICE_TIMING_PHASES];
+    uint64_t sum[SERVICE_TIMING_PHASES];
+    uint64_t mmio_operations;
+    uint64_t mmio_cycles;
+};
+
+__attribute__((aligned(64), used))
+volatile struct service_timing r5_service_timing;
+static uint32_t service_timing_last_send;
+static uint32_t service_timing_mmio_operations;
+static uint32_t service_timing_mmio_cycles;
+
+static void service_timing_start(void) {
+#if defined(__arm__)
+    uint32_t control;
+    __asm__ volatile("mrc p15, 0, %0, c9, c12, 0" : "=r"(control));
+    control |= UINT32_C(1) | UINT32_C(4); /* enable, reset the cycle counter */
+    control &= ~UINT32_C(8);              /* count every cycle */
+    __asm__ volatile("mcr p15, 0, %0, c9, c12, 0" ::"r"(control));
+    __asm__ volatile("mcr p15, 0, %0, c9, c12, 1" ::"r"(UINT32_C(0x80000000)));
+#endif
+    r5_service_timing.magic = UINT32_C(0x54494d45);
+    r5_service_timing.phases = SERVICE_TIMING_PHASES;
+}
+
+static inline uint32_t service_cycles(void) {
+#if defined(__arm__)
+    uint32_t value;
+    __asm__ volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(value));
+    return value;
+#else
+    return 0u;
+#endif
+}
+
+static void service_timing_record(const uint32_t marks[SERVICE_TIMING_PHASES + 1u]) {
+    uint32_t phase;
+    /* Phase 0: idle polling from the previous send to the receive call that
+     * returned this request (host, H2C, QShell and poll-loop time). */
+    const uint32_t gap = r5_service_timing.requests == 0u
+                             ? 0u
+                             : marks[1] - service_timing_last_send;
+    for (phase = 0u; phase < SERVICE_TIMING_PHASES; ++phase) {
+        const uint32_t cycles = phase == 0u ? gap : marks[phase + 1u] - marks[phase];
+        r5_service_timing.last[phase] = cycles;
+        r5_service_timing.sum[phase] += cycles;
+        if (cycles > r5_service_timing.max[phase]) {
+            r5_service_timing.max[phase] = cycles;
+        }
+    }
+    r5_service_timing.mmio_last_operations = service_timing_mmio_operations;
+    r5_service_timing.mmio_last_cycles = service_timing_mmio_cycles;
+    if (service_timing_mmio_cycles > r5_service_timing.mmio_max_cycles) {
+        r5_service_timing.mmio_max_cycles = service_timing_mmio_cycles;
+    }
+    r5_service_timing.mmio_operations += service_timing_mmio_operations;
+    r5_service_timing.mmio_cycles += service_timing_mmio_cycles;
+    service_timing_last_send = marks[SERVICE_TIMING_PHASES];
+    r5_service_timing.requests += 1u;
+}
+
 static uint16_t load16(const uint8_t *bytes) {
     return (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8u);
 }
@@ -271,13 +346,23 @@ static bool vertex_is_virtual(uint16_t vertex) {
 static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
                                        uint64_t *value) {
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
-    return cyt_provider_app_read64(provider, offset, value, &wait);
+    const uint32_t start = service_cycles();
+    const enum cyt_provider_result result =
+        cyt_provider_app_read64(provider, offset, value, &wait);
+    service_timing_mmio_cycles += service_cycles() - start;
+    service_timing_mmio_operations += 1u;
+    return result;
 }
 
 static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
                                         uint64_t value, uint8_t strobe) {
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
-    return cyt_provider_app_write64(provider, offset, value, strobe, &wait);
+    const uint32_t start = service_cycles();
+    const enum cyt_provider_result result =
+        cyt_provider_app_write64(provider, offset, value, strobe, &wait);
+    service_timing_mmio_cycles += service_cycles() - start;
+    service_timing_mmio_operations += 1u;
+    return result;
 }
 #endif
 
@@ -807,7 +892,10 @@ enum microblossom_service_step_result microblossom_service_step(
         uint16_t edge_count = 0u;
         uint16_t operations = 0u;
         uint16_t decode_status;
+        uint32_t marks[SERVICE_TIMING_PHASES + 1u];
 
+        marks[0] = 0u;
+        marks[1] = service_cycles();
         result = cyt_provider_receive(
             runtime->provider, response_packet, sizeof(response_packet),
             &request_length, &request_metadata, &wait);
@@ -835,6 +923,7 @@ enum microblossom_service_step_result microblossom_service_step(
             clear_job_storage();
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+        marks[2] = service_cycles();
         copy_bytes(request_packet, response_packet, request_length);
 
         result = cyt_provider_set_idle(runtime->provider, false);
@@ -844,9 +933,13 @@ enum microblossom_service_step_result microblossom_service_step(
             service_close(runtime);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+        service_timing_mmio_operations = 0u;
+        service_timing_mmio_cycles = 0u;
+        marks[3] = service_cycles();
         decode_status = microblossom_service_decode(
             runtime->provider, request_packet, request_length, correction_edges,
             MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations);
+        marks[4] = service_cycles();
         response_length = microblossom_service_make_response(
             request_packet, request_length, response_packet,
             sizeof(response_packet), decode_status, correction_edges,
@@ -880,6 +973,7 @@ enum microblossom_service_step_result microblossom_service_step(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
 
+        marks[5] = service_cycles();
         wait.polls_left = MMIO_POLLS;
         result = cyt_provider_send(runtime->provider, response_packet,
                                    response_length, &response_metadata, &wait);
@@ -889,6 +983,10 @@ enum microblossom_service_step_result microblossom_service_step(
             service_provider_failure(runtime, result);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+        marks[6] = service_cycles();
+        /* marks: 1 before the receive that returned this request, 2 after it,
+         * 3 before the decode, 4 after it, 5 before the send, 6 after it. */
+        service_timing_record(marks);
         record_status(3u, decode_status, operations,
                       runtime->binding_generation);
         clear_job_storage();
@@ -912,6 +1010,7 @@ void r5_main(void) {
     struct microblossom_service_runtime runtime;
 
     record_status(1u, 0u, 0u, 0u);
+    service_timing_start();
     cyt_provider_install_r5_transport();
     microblossom_service_runtime_init(&runtime);
     for (;;) {
