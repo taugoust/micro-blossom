@@ -403,6 +403,84 @@ static WORKSPACE: WorkspaceCell = WorkspaceCell(UnsafeCell::new(MaybeUninit::uni
 static WORKSPACE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static WORKSPACE_BUSY: AtomicBool = AtomicBool::new(false);
 
+const DECODE_TIMING_MAGIC: u32 = 0x4454_494d;
+const DECODE_TIMING_PHASES: usize = 3;
+
+/// Per-phase cycle counts of the Rust decode, for a debugger: solve (accelerator
+/// operations and the primal loop), materialize (correction paths) and total. The
+/// record is zero-initialised and filled on the first successful decode. Only
+/// decodes that reach the end of materialization update it.
+#[repr(C)]
+pub struct DecodeTiming {
+    pub magic: u32,
+    pub phases: u32,
+    pub decodes: u32,
+    pub last: [u32; DECODE_TIMING_PHASES],
+    pub maximum: [u32; DECODE_TIMING_PHASES],
+    pub sum: [u64; DECODE_TIMING_PHASES],
+}
+
+struct DecodeTimingCell(UnsafeCell<DecodeTiming>);
+
+// Written only while `WORKSPACE_BUSY` is held by `decode`.
+unsafe impl Sync for DecodeTimingCell {}
+
+#[no_mangle]
+pub static MICROBLOSSOM_RUST_DECODE_TIMING: DecodeTimingCell = DecodeTimingCell(UnsafeCell::new(
+    DecodeTiming {
+        magic: 0,
+        phases: 0,
+        decodes: 0,
+        last: [0; DECODE_TIMING_PHASES],
+        maximum: [0; DECODE_TIMING_PHASES],
+        sum: [0; DECODE_TIMING_PHASES],
+    },
+));
+
+/// Reads the Cortex-R5 PMU cycle counter. Zero on other targets.
+#[cfg(all(target_arch = "arm", not(test)))]
+fn cycle_count() -> u32 {
+    let value: u32;
+    unsafe {
+        core::arch::asm!(
+            "mrc p15, 0, {0}, c9, c13, 0",
+            out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+#[cfg(not(all(target_arch = "arm", not(test))))]
+fn cycle_count() -> u32 {
+    0
+}
+
+/// Records the solve, materialize and total cycle counts from `marks`, which holds
+/// the counter at the start, after solving, after materialization and at the end.
+fn record_decode_timing(marks: [u32; 4]) {
+    let phase_cycles = [
+        marks[1].wrapping_sub(marks[0]),
+        marks[2].wrapping_sub(marks[1]),
+        marks[3].wrapping_sub(marks[0]),
+    ];
+    unsafe {
+        let timing = &mut *MICROBLOSSOM_RUST_DECODE_TIMING.0.get();
+        if timing.magic != DECODE_TIMING_MAGIC {
+            timing.magic = DECODE_TIMING_MAGIC;
+            timing.phases = DECODE_TIMING_PHASES as u32;
+        }
+        timing.decodes = timing.decodes.wrapping_add(1);
+        for (phase, &cycles) in phase_cycles.iter().enumerate() {
+            timing.last[phase] = cycles;
+            if cycles > timing.maximum[phase] {
+                timing.maximum[phase] = cycles;
+            }
+            timing.sum[phase] = timing.sum[phase].wrapping_add(u64::from(cycles));
+        }
+    }
+}
+
 struct WorkspaceGuard;
 
 impl WorkspaceGuard {
@@ -458,6 +536,7 @@ fn decode_with_workspace(
     if correction_edges.len() != graph::MAX_CORRECTION_EDGES {
         return outcome(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, 0, 0);
     }
+    let decode_start = cycle_count();
     let mut previous = None;
     let mut index = 0usize;
     while index < defect_count {
@@ -590,12 +669,14 @@ fn decode_with_workspace(
         );
     }
 
+    let solved = cycle_count();
     let materialization = materialize_correction(
         &mut workspace.materializer,
         &workspace.defects[..defect_count],
         &workspace.matching[..matching_count],
         correction_edges,
     );
+    let materialized = cycle_count();
     let edge_count = match materialization {
         Ok(result) => result.edge_count,
         Err(error) => {
@@ -609,6 +690,7 @@ fn decode_with_workspace(
         clear_edges(correction_edges);
         return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
     }
+    record_decode_timing([decode_start, solved, materialized, cycle_count()]);
     outcome(
         MICROBLOSSOM_DECODE_OK,
         edge_count,
