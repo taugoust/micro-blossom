@@ -1523,7 +1523,8 @@ static void test_runtime_variable_length_round(void) {
     reset_mmio();
     length = build_sized_request(1u);
     mock.receive_length = length;
-    mock.receive_metadata.beat_count = MICROBLOSSOM_REQUEST_BEATS;
+    mock.receive_metadata.beat_count =
+        (length + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES + 1u;
     for (size_t beat = 0u; beat < mock.receive_metadata.beat_count; ++beat) {
         mock.receive_metadata.beat_id[beat] = 17u;
     }
