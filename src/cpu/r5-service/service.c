@@ -181,6 +181,8 @@ volatile struct service_timing r5_service_timing;
 static uint32_t service_timing_last_send;
 static uint32_t service_timing_mmio_operations;
 static uint32_t service_timing_mmio_cycles;
+static uint32_t service_timing_mmio_reads;
+static uint32_t service_timing_mmio_writes;
 
 static void service_timing_start(void) {
 #if defined(__arm__)
@@ -384,6 +386,7 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
 #endif
     service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
+    service_timing_mmio_reads += 1u;
     return result;
 }
 
@@ -410,6 +413,7 @@ static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
 #endif
     service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
+    service_timing_mmio_writes += 1u;
     return result;
 }
 #endif
@@ -812,6 +816,141 @@ static void service_status_change(
     }
 }
 
+/* ---- Decode and MMIO bench (perf/r5-decode-bench) ----
+ * The host writes r5_decode_bench through the debugger and sets go = 1. In the bound state the core
+ * runs one of the golden cases of this graph `repetitions` times. It times only
+ * microblossom_service_decode, the span of the production decode phase, with the request already in
+ * BTCM (no receive, no response, no send). Afterwards it builds the response once into response_packet,
+ * so the host can compare its bytes with the golden response. command 3 times MMIO reads of the
+ * read-only hardware information word. */
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED) && \
+    (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u || MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u)
+#if MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u
+#include "bench_cases_d9.h"
+#else
+#include "bench_cases_d3.h"
+#endif
+#define BENCH_AVAILABLE 1
+#define BENCH_RING 128u
+#define BENCH_COMMAND_DECODE 1u
+#define BENCH_COMMAND_MMIO_READ 3u
+#define BENCH_MMIO_INFO_0 UINT16_C(0x000)
+
+struct r5_decode_bench {
+    uint32_t magic;            /* 0x42454e43 once the core has initialised the block */
+    uint32_t go;               /* host: 1 starts a run; the core clears it when the run is done */
+    uint32_t command;          /* host: 1 decode, 3 MMIO read */
+    uint32_t state;            /* core: 0 idle, 1 running, 2 done, 3 refused */
+    uint32_t case_index;       /* host: golden case (decode) */
+    uint32_t repetitions;      /* host: timed operations in the run */
+    uint32_t status;           /* core: last decode status (decode), last MMIO result (read) */
+    uint32_t response_length;  /* core: response bytes in response_packet (decode), low word read (read) */
+    uint32_t edge_count;       /* core: correction edges of the last decode */
+    uint32_t operations;       /* core: MMIO operations of the last decode */
+    uint32_t reads;            /* core: MMIO reads of the last decode */
+    uint32_t writes;           /* core: MMIO writes of the last decode */
+    uint32_t mmio_cycles;      /* core: PMU cycles inside MMIO of the last decode */
+    uint32_t pmu_start;        /* core: PMU cycle counter at the start of the run */
+    uint32_t pmu_end;          /* core: PMU cycle counter after the run and the response build */
+    uint32_t sum;              /* core: sum of the timed cycles of the run */
+    uint32_t min;              /* core: fastest timed operation of the run */
+    uint32_t max;              /* core: slowest timed operation of the run */
+    uint32_t ring_entries;     /* core: valid entries in ring, min(repetitions, BENCH_RING) */
+    uint32_t ring[BENCH_RING]; /* core: timed cycles of the last BENCH_RING operations, in order */
+};
+
+volatile struct r5_decode_bench r5_decode_bench __attribute__((used));
+
+static void bench_record(uint32_t index, uint32_t cycles) {
+    if (cycles < r5_decode_bench.min) {
+        r5_decode_bench.min = cycles;
+    }
+    if (cycles > r5_decode_bench.max) {
+        r5_decode_bench.max = cycles;
+    }
+    r5_decode_bench.sum += cycles;
+    r5_decode_bench.ring[index % BENCH_RING] = cycles;
+}
+
+static void bench_run_decode(cyt_provider *provider, uint32_t repetitions,
+                             uint32_t case_index) {
+    uint16_t edge_count = 0u;
+    uint16_t operations = 0u;
+    uint16_t decode_status = 0u;
+    size_t response_length;
+    uint32_t i;
+
+    for (i = 0u; i < repetitions; ++i) {
+        copy_bytes(request_packet, bench_requests[case_index], BENCH_REQUEST_BYTES);
+        service_timing_mmio_operations = 0u;
+        service_timing_mmio_cycles = 0u;
+        service_timing_mmio_reads = 0u;
+        service_timing_mmio_writes = 0u;
+        const uint32_t start = service_cycles();
+        decode_status = microblossom_service_decode(
+            provider, request_packet, BENCH_REQUEST_BYTES, correction_edges,
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations);
+        bench_record(i, service_cycles() - start);
+        r5_decode_bench.operations = service_timing_mmio_operations;
+        r5_decode_bench.reads = service_timing_mmio_reads;
+        r5_decode_bench.writes = service_timing_mmio_writes;
+        r5_decode_bench.mmio_cycles = service_timing_mmio_cycles;
+    }
+    r5_decode_bench.status = decode_status;
+    r5_decode_bench.edge_count = edge_count;
+    response_length = microblossom_service_make_response(
+        request_packet, BENCH_REQUEST_BYTES, response_packet,
+        sizeof(response_packet), decode_status, correction_edges, edge_count,
+        operations);
+    r5_decode_bench.response_length = (uint32_t)response_length;
+}
+
+static void bench_run_mmio_read(cyt_provider *provider, uint32_t repetitions) {
+    uint64_t value = 0u;
+    enum cyt_provider_result result = CYT_PROVIDER_OK;
+    uint32_t i;
+
+    for (i = 0u; i < repetitions; ++i) {
+        service_timing_mmio_operations = 0u;
+        service_timing_mmio_cycles = 0u;
+        const uint32_t start = service_cycles();
+        result = read64(provider, BENCH_MMIO_INFO_0, &value);
+        bench_record(i, service_cycles() - start);
+    }
+    r5_decode_bench.status = (uint32_t)result;
+    r5_decode_bench.response_length = (uint32_t)value;
+}
+
+static void bench_run(cyt_provider *provider) {
+    const uint32_t repetitions = r5_decode_bench.repetitions;
+    const uint32_t case_index = r5_decode_bench.case_index;
+
+    r5_decode_bench.magic = UINT32_C(0x42454e43);
+    r5_decode_bench.state = 1u;
+    r5_decode_bench.sum = 0u;
+    r5_decode_bench.min = UINT32_MAX;
+    r5_decode_bench.max = 0u;
+    r5_decode_bench.ring_entries = repetitions < BENCH_RING ? repetitions : BENCH_RING;
+    if (repetitions == 0u ||
+        (r5_decode_bench.command == BENCH_COMMAND_DECODE && case_index >= BENCH_CASE_COUNT) ||
+        (r5_decode_bench.command != BENCH_COMMAND_DECODE &&
+         r5_decode_bench.command != BENCH_COMMAND_MMIO_READ)) {
+        r5_decode_bench.state = 3u;
+        r5_decode_bench.go = 0u;
+        return;
+    }
+    r5_decode_bench.pmu_start = service_cycles();
+    if (r5_decode_bench.command == BENCH_COMMAND_DECODE) {
+        bench_run_decode(provider, repetitions, case_index);
+    } else {
+        bench_run_mmio_read(provider, repetitions);
+    }
+    r5_decode_bench.pmu_end = service_cycles();
+    r5_decode_bench.state = 2u;
+    r5_decode_bench.go = 0u;
+}
+#endif
+
 enum microblossom_service_step_result microblossom_service_step(
     struct microblossom_service_runtime *runtime,
     const struct cyt_provider_firmware_identity *firmware) {
@@ -942,6 +1081,13 @@ enum microblossom_service_step_result microblossom_service_step(
         service_unbind(runtime);
         return MICROBLOSSOM_SERVICE_CONNECTION_CHANGED;
     }
+
+#if defined(BENCH_AVAILABLE)
+    if (r5_decode_bench.go == 1u) {
+        bench_run(runtime->provider);
+        return MICROBLOSSOM_SERVICE_WAITING;
+    }
+#endif
 
     {
         struct cyt_provider_wait wait = {.polls_left = 0u};
