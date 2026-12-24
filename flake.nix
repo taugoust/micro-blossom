@@ -1813,7 +1813,7 @@
                 outputPrefix = "microblossom-circuit-level-d3";
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "d0c05d8c66b1ac25ff6b2d7962b96556e1d24cd8646785b56b58fe96668327ac";
+                rustArchiveSha256 = "78ddf96519acebd6e2d24335a570bce0ae07937f2d858fabe4c4958ae3251290";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1821,7 +1821,7 @@
                 outputPrefix = "microblossom-circuit-level-d9";
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "909942cdff006aad26334cbfe46e1c89bee7965faee970a0aa751db2ca17321d";
+                rustArchiveSha256 = "8a1c0d44fa7da3ad9917ea2f896b0a04fb310b655cd13c39071e439ba36e1771";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d3-offloading";
