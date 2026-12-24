@@ -42,6 +42,11 @@
 #define INSTRUCTION_RESET UINT32_C(0x24)
 #endif
 
+#if defined(MICROBLOSSOM_RPU_DIRECT) && \
+    !(defined(MICROBLOSSOM_RUST_DECODER_LINKED) || defined(MICROBLOSSOM_TEST_SMOKE_DECODER))
+#error "the direct R5 window requires a decoder that issues accelerator accesses"
+#endif
+
 #if !defined(CYT_PROVIDER_IDENTITY_WORD_0) || !defined(CYT_PROVIDER_IDENTITY_WORD_1) || \
     !defined(CYT_PROVIDER_IDENTITY_WORD_2) || !defined(CYT_PROVIDER_IDENTITY_WORD_3) || \
     !defined(CYT_PROVIDER_IDENTITY_WORD_4) || !defined(CYT_PROVIDER_IDENTITY_WORD_5) || \
@@ -343,12 +348,40 @@ static bool vertex_is_virtual(uint16_t vertex) {
 
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED) || \
     defined(MICROBLOSSOM_TEST_SMOKE_DECODER)
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+/* Direct R5 window (EN_RPU_DIRECT_CTRL): page 0 holds the identity and scratch
+ * registers, page 1 maps the accelerator 1:1. One R5 access is one accelerator access. */
+#define RPU_DIRECT_BASE ((uintptr_t)UINT32_C(0x80020000))
+#define RPU_ACCELERATOR_BASE (RPU_DIRECT_BASE + UINT32_C(0x1000))
+#define RPU_IDENTITY UINT32_C(0x52505543)
+#define RPU_VERSION UINT32_C(1)
+
+static uint32_t rpu_load32(uintptr_t address) {
+    return *(volatile uint32_t *)address;
+}
+
+static void rpu_store32(uintptr_t address, uint32_t value) {
+    *(volatile uint32_t *)address = value;
+}
+
+static void rpu_store16(uintptr_t address, uint16_t value) {
+    *(volatile uint16_t *)address = value;
+}
+#endif
+
 static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
                                        uint64_t *value) {
-    struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     const uint32_t start = service_cycles();
-    const enum cyt_provider_result result =
-        cyt_provider_app_read64(provider, offset, value, &wait);
+    enum cyt_provider_result result = CYT_PROVIDER_OK;
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+    const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
+    (void)provider;
+    *value = (uint64_t)rpu_load32(address) |
+             ((uint64_t)rpu_load32(address + 4u) << 32);
+#else
+    struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
+    result = cyt_provider_app_read64(provider, offset, value, &wait);
+#endif
     service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
     return result;
@@ -356,10 +389,25 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
 
 static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
                                         uint64_t value, uint8_t strobe) {
-    struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     const uint32_t start = service_cycles();
-    const enum cyt_provider_result result =
-        cyt_provider_app_write64(provider, offset, value, strobe, &wait);
+    enum cyt_provider_result result = CYT_PROVIDER_OK;
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+    const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
+    (void)provider;
+    /* Each accelerator write is one store, so the accelerator sees one command.
+     * Instruction words are below 2^32 and the growth fields are 16 bits; the
+     * decoder never writes the high word, so a 32-bit store leaves it unchanged. */
+    if (strobe == 0xffu && (value >> 32) == 0u) {
+        rpu_store32(address, (uint32_t)value);
+    } else if (strobe == 0x03u && value <= UINT16_MAX) {
+        rpu_store16(address, (uint16_t)value);
+    } else {
+        result = CYT_PROVIDER_PROTOCOL_ERROR;
+    }
+#else
+    struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
+    result = cyt_provider_app_write64(provider, offset, value, strobe, &wait);
+#endif
     service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
     return result;
@@ -795,6 +843,16 @@ enum microblossom_service_step_result microblossom_service_step(
             service_close(runtime);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+        if (rpu_load32(RPU_DIRECT_BASE) != RPU_IDENTITY ||
+            rpu_load32(RPU_DIRECT_BASE + 4u) != RPU_VERSION) {
+            record_status(1u, CYT_PROVIDER_ABI_MISMATCH,
+                          rpu_load32(RPU_DIRECT_BASE),
+                          rpu_load32(RPU_DIRECT_BASE + 4u));
+            service_close(runtime);
+            return MICROBLOSSOM_SERVICE_JOB_FAILED;
+        }
+#endif
         runtime->provider = provider;
         runtime->identity = identity;
         runtime->connection = MICROBLOSSOM_SERVICE_OPEN_UNBOUND;
