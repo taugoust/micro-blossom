@@ -52,6 +52,11 @@ def main() -> None:
     parser.add_argument("--coyote-revision", required=True)
     parser.add_argument("--coyote-nix-revision", required=True)
     parser.add_argument("--implementation-revision", required=True)
+    parser.add_argument(
+        "--abi-id",
+        help="firmware and application MMIO ABI identity (default: the graph fixture); "
+        "accelerator variants such as offloading carry their own",
+    )
     args = parser.parse_args()
 
     contract = json.loads(args.template.read_text())
@@ -78,7 +83,10 @@ def main() -> None:
         raise ValueError("graph service and current QShell contracts differ")
 
     fixture_id = fixture_name(fixture["id"])
-    firmware_abi = f"microblossom-{fixture_id}-coprocessor-v1"
+    abi_id = args.abi_id or fixture_id
+    if re.fullmatch(rf"{re.escape(fixture_id)}(-[a-z0-9]+)*", abi_id) is None:
+        raise ValueError("ABI identity must name the service graph")
+    firmware_abi = f"microblossom-{abi_id}-coprocessor-v1"
     if firmware.get("firmwareAbi") != firmware_abi:
         raise ValueError("firmware ABI does not match the graph service")
     runtime_identity = identity(firmware["runtimeIdentity"], "runtime identity")
@@ -95,7 +103,7 @@ def main() -> None:
     request = protocol["request"]
     response = protocol["response"]
 
-    contract["service"]["name"] = f"microblossom-{fixture_id}-r5"
+    contract["service"]["name"] = f"microblossom-{abi_id}-r5"
     contract["qec"]["code_family"] = fixture["family"]
     contract["qec"]["problem_sizes"] = [fixture["distance"]]
     contract["syndrome_interface"].update(
@@ -157,7 +165,7 @@ def main() -> None:
             "logicalPort": 0,
             "stream": 1,
             "mmio": 1,
-            "applicationMmio": f"microblossom-{fixture_id}-accelerator-v1",
+            "applicationMmio": f"microblossom-{abi_id}-accelerator-v1",
             "providerFirmware": firmware_abi,
             "packetStorageBytes": protocol["storageBytes"],
             "providerMaxPacketBeats": protocol["providerMaxPacketBeats"],

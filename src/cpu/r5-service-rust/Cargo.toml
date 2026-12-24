@@ -13,6 +13,7 @@ crate-type = ["staticlib"]
 
 [features]
 default = []
+offloading = []
 service-model = ["dep:fusion-blossom", "dep:micro-blossom"]
 
 [dependencies]
@@ -28,6 +29,7 @@ micro-blossom-nostd = { path = "../blossom-nostd", version = "0.0.0", default-fe
 [dev-dependencies]
 fusion-blossom = "=0.2.12"
 micro-blossom = { path = "../blossom", version = "0.0.0" }
+serde_json = "1"
 
 [profile.release]
 opt-level = "s"
