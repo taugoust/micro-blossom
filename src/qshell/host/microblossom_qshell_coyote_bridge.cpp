@@ -34,6 +34,7 @@ constexpr std::size_t packet_storage_bytes = 4096;
 constexpr std::size_t max_packet_beats = packet_storage_bytes / beat_bytes;
 constexpr std::size_t host_read_credits = 8;
 constexpr std::size_t host_read_max_bytes = 7 * 64;
+constexpr auto host_read_gap = std::chrono::microseconds(20);
 constexpr std::size_t mbq_payload_bytes = 64;
 constexpr std::size_t default_response_bytes = header_bytes + mbq_payload_bytes;
 
@@ -653,9 +654,11 @@ private:
     // The FPGA consumes a record only once it is complete, and Coyote admits
     // at most host_read_credits outstanding host reads whose credits return
     // only when their data leaves the shell, so a record must fit in that many
-    // reads. Each read is kept to at most host_read_max_bytes: on the V80 CPM5,
-    // single H2C transfers whose PCIe TLP stream exceeds 512 bytes raise the
-    // QDMA H2C-ST data FIFO overflow (FAB_THR_LOG 0x53).
+    // reads. On the V80 CPM5 (Gen5x8 QDMA), more than about 512 bytes of H2C
+    // completion data in flight raises the QDMA H2C-ST data FIFO overflow
+    // (FAB_THR_LOG 0x53): a single read above 500 bytes, or back-to-back reads
+    // whose completions overlap. Keep each read within host_read_max_bytes
+    // and space the reads by host_read_gap.
     const auto reads =
         (record.size() + host_read_max_bytes - 1) / host_read_max_bytes;
     if (reads > host_read_credits) {
@@ -672,6 +675,14 @@ private:
           .stream = 1,
       };
       thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg, read + 1 == reads);
+      if (read + 1 != reads) {
+        // Let this read's completion data drain into the FPGA before the
+        // next read request is issued, so the H2C-ST data FIFO never holds
+        // the completions of two reads at once.
+        const auto gap_start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - gap_start < host_read_gap) {
+        }
+      }
     }
     wait_for(coyote::CoyoteOper::LOCAL_READ);
   }
