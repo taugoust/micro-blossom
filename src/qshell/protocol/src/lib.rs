@@ -1654,8 +1654,13 @@ impl<Link: BeatLink> CoprocessorQshellLink<Link> {
         if flags != qshell_abi::flag::END_OF_ROUND {
             return Err(QshellLinkError::InvalidEnvelopeFlags(flags));
         }
+        // A correction is a variable-length record: its payload is at least the result
+        // prefix, at most the capacity, and holds whole edge indices.
         let payload_bytes = get_u32(&first.data, qshell_abi::offset::PAYLOAD_BYTES) as usize;
-        if payload_bytes != self.contract.response_payload_bytes() {
+        if payload_bytes < COPROCESSOR_RESULT_PREFIX_BYTES
+            || payload_bytes > self.contract.response_payload_bytes()
+            || (payload_bytes - COPROCESSOR_RESULT_PREFIX_BYTES) % 2 != 0
+        {
             return Err(QshellLinkError::InvalidEnvelopeLength(payload_bytes as u32));
         }
 
@@ -1672,7 +1677,9 @@ impl<Link: BeatLink> CoprocessorQshellLink<Link> {
             return Err(QshellLinkError::ResultGraphMismatch);
         }
         let edge_count = get_u16(&result_payload, 40) as usize;
-        if edge_count > self.contract.max_correction_edges() {
+        if edge_count > self.contract.max_correction_edges()
+            || COPROCESSOR_RESULT_PREFIX_BYTES + 2 * edge_count > payload_bytes
+        {
             return Err(QshellLinkError::MalformedEnvelope);
         }
         let mut correction_edges = Vec::with_capacity(edge_count);
@@ -2161,7 +2168,19 @@ mod tests {
         contract: &CoprocessorGraphContract,
         edges: &[u16],
     ) -> Vec<AxisBeat> {
-        let mut payload = vec![0_u8; contract.response_payload_bytes()];
+        coprocessor_response_beats_with_payload(
+            contract,
+            edges,
+            contract.response_payload_bytes(),
+        )
+    }
+
+    fn coprocessor_response_beats_with_payload(
+        contract: &CoprocessorGraphContract,
+        edges: &[u16],
+        payload_bytes: usize,
+    ) -> Vec<AxisBeat> {
+        let mut payload = vec![0_u8; payload_bytes];
         payload[..4].copy_from_slice(&DECODE_RESULT_MAGIC);
         put_u16(&mut payload, 4, 1);
         payload[8..40].copy_from_slice(&contract.graph_id());
@@ -2260,6 +2279,30 @@ mod tests {
             )
             .unwrap(),
         ]
+    }
+
+    #[test]
+    fn coprocessor_decode_accepts_a_correction_sized_to_its_edges() {
+        let [_, contract] = circuit_contracts();
+        let edges = vec![0_u16, 624, 1248, 1736];
+        let payload_bytes = COPROCESSOR_RESULT_PREFIX_BYTES + 2 * edges.len();
+        let mut beats = MockBeatLink::default();
+        beats.responses.extend(coprocessor_response_beats_with_payload(
+            &contract,
+            &edges,
+            payload_bytes,
+        ));
+        let graph_id = contract.graph_id();
+        let mut link = CoprocessorQshellLink::new(beats, route(), contract, 9);
+        let result = link
+            .decode(&DecodeRequest {
+                graph_id,
+                defects: vec![0, 147, 294, 432],
+            })
+            .unwrap();
+        assert_eq!(result.correction_edges, edges);
+        assert_eq!(result.status, 0);
+        assert!(link.link().responses.is_empty());
     }
 
     fn decode_with_edges(

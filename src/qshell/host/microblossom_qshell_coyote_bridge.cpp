@@ -151,31 +151,40 @@ packet_shape shape_from_header(const std::uint8_t *first,
   return shape_for_bytes(header_bytes + payload_bytes);
 }
 
-bool same_shape(const packet_shape &left, const packet_shape &right) {
-  return left.bytes == right.bytes && left.beats == right.beats &&
-         left.final_bytes == right.final_bytes;
-}
+// Result prefix before the edge list: magic, version, status, graph identity, edge
+// count and operation count.
+constexpr std::size_t result_prefix_bytes = 44;
 
+// A correction is a variable-length record: its header gives its length, and it may be
+// shorter than the capacity (the bridge never sends or expects padding).
 packet_shape accepted_response_shape(const std::uint8_t *first,
-                                     const packet_shape &normal) {
+                                     const packet_shape &capacity) {
   const auto actual = shape_from_header(first, beat_bytes);
   const auto record_class = first[::qshell::abi::offset::record_class];
-  if (record_class ==
-          static_cast<std::uint8_t>(::qshell::abi::record_class::correction) &&
-      same_shape(actual, normal)) {
-    return actual;
+  const auto payload_bytes = actual.bytes - header_bytes;
+  if (record_class !=
+          static_cast<std::uint8_t>(::qshell::abi::record_class::correction) ||
+      actual.bytes > capacity.bytes || payload_bytes < result_prefix_bytes ||
+      (payload_bytes - result_prefix_bytes) % 2 != 0) {
+    throw std::runtime_error(
+        "production bridge accepts only a correction within the response capacity");
   }
-  throw std::runtime_error(
-      "production bridge accepts only the fixed-length correction response");
+  return actual;
 }
 
+// The header beat is read first, on its own, so that its payload length gives the size
+// of the rest. Each descriptor completes before the next is submitted: one receive is
+// posted at a time.
 template <typename Submit, typename AwaitCompletion>
-packet_shape receive_fixed_response(std::uint8_t *staging,
-                                    const packet_shape &normal, Submit submit,
-                                    AwaitCompletion await_completion) {
-  submit(staging, normal.bytes);
+packet_shape receive_response(std::uint8_t *staging,
+                              const packet_shape &capacity, Submit submit,
+                              AwaitCompletion await_completion) {
+  submit(staging, beat_bytes);
   await_completion();
-  return accepted_response_shape(staging, normal);
+  const auto actual = accepted_response_shape(staging, capacity);
+  submit(staging + beat_bytes, actual.bytes - beat_bytes);
+  await_completion();
+  return actual;
 }
 
 class packet_assembler {
@@ -353,8 +362,9 @@ void stamp_round(std::vector<std::uint8_t> &record, std::uint32_t round) {
 }
 
 // Lines of "<case-id> <request-hex> <expected-response-hex>". Requests must be
-// complete host-form end-of-round syndrome records; expected records must be the
-// fixed-length correction the bridge accepts, for the same round.
+// complete host-form end-of-round syndrome records; expected records must be a
+// correction within the response capacity whose header gives its length, for the same
+// round.
 std::vector<latency_case> load_latency_cases(std::istream &input,
                                              std::size_t response_bytes) {
   const auto normal = shape_for_bytes(response_bytes);
@@ -386,9 +396,11 @@ std::vector<latency_case> load_latency_cases(std::istream &input,
       throw std::runtime_error("latency case " + entry.id +
                                ": request is not a host-form end-of-round syndrome");
     }
-    if (entry.expected.size() != response_bytes) {
+    if (entry.expected.size() > response_bytes ||
+        shape_from_header(entry.expected.data(), entry.expected.size()).bytes !=
+            entry.expected.size()) {
       throw std::runtime_error("latency case " + entry.id +
-                               ": expected record has the wrong length");
+                               ": expected record does not match its header length");
     }
     (void)accepted_response_shape(entry.expected.data(), normal);
     if (load_u32(request + ::qshell::abi::offset::round_id) !=
@@ -664,16 +676,18 @@ private:
   void receive_record() {
     std::memset(rx_memory(), 0, packet_storage_bytes);
     thread_.clearCompleted();
-    rx_shape_ = receive_fixed_response(
+    rx_shape_ = receive_response(
         rx_memory(), normal_response_shape_,
         [this](std::uint8_t *address, std::size_t bytes) {
+          thread_.clearCompleted();
           coyote::localSg sg = {
               .addr = address,
               .len = static_cast<std::uint32_t>(bytes),
               .stream = 1,
           };
-          // LOCAL_WRITE copies one trusted, graph-sized correction record from
-          // FPGA to host. Coyote reports only final descriptor completion.
+          // LOCAL_WRITE copies exactly `bytes` of the FPGA's correction record to the
+          // host. Coyote reports only final descriptor completion, so the length is
+          // taken from the header beat (see receive_response).
           thread_.invoke(coyote::CoyoteOper::LOCAL_WRITE, sg, true);
         },
         [this]() { wait_for(coyote::CoyoteOper::LOCAL_WRITE); });
@@ -776,7 +790,7 @@ bool latency_self_test() {
   auto error_record = response_a;
   error_record[::qshell::abi::offset::record_class] =
       static_cast<std::uint8_t>(::qshell::abi::record_class::error);
-  if (!rejected("", 170) || !rejected(line("a", request_a, response_a), 171) ||
+  if (!rejected("", 170) || !rejected(line("a", request_a, response_a), 169) ||
       !rejected(line("a", stamped, response_a), 170) ||
       !rejected(line("a", request_a, other_round), 170) ||
       !rejected(line("a", request_a, error_record), 170) ||
@@ -932,11 +946,21 @@ int self_test() {
   const auto d9_first = make_first(
       3518, ::qshell::abi::record_class::correction,
       schema_microblossom_decode_result);
-  if (!same_shape(accepted_response_shape(d3_first.data(), d3_response),
-                  d3_response) ||
-      !same_shape(accepted_response_shape(d9_first.data(), d9_response),
-                  d9_response)) {
+  // Minimal correction (no edges): 92 bytes, two beats.
+  const auto empty_first = make_first(
+      44, ::qshell::abi::record_class::correction,
+      schema_microblossom_decode_result);
+  if (accepted_response_shape(d3_first.data(), d3_response).bytes !=
+          d3_response.bytes ||
+      accepted_response_shape(d9_first.data(), d9_response).bytes !=
+          d9_response.bytes ||
+      accepted_response_shape(empty_first.data(), d9_response).bytes != 92) {
     return 1;
+  }
+  try {
+    (void)accepted_response_shape(d3_first.data(), shape_for_bytes(160));
+    return 1;
+  } catch (const std::runtime_error &) {
   }
   const auto error_first = make_first(
       24, ::qshell::abi::record_class::error, ::qshell::abi::schema_error);
@@ -946,79 +970,81 @@ int self_test() {
   } catch (const std::runtime_error &) {
   }
 
+  // Fake device: the header beat is delivered first and the remainder second. Each
+  // completed descriptor copies its bytes into `staged`. A receive may not be posted
+  // while another is outstanding.
+  struct descriptor {
+    std::size_t offset;
+    std::size_t bytes;
+  };
+  const auto device_read =
+      [&](const std::array<std::uint8_t, beat_bytes> &first,
+          bool fail_second_completion, std::vector<descriptor> &descriptors,
+          std::array<std::uint8_t, packet_storage_bytes> &staged) {
+        const auto total = shape_from_header(first.data(), beat_bytes).bytes;
+        std::vector<std::uint8_t> device(total, 0);
+        std::memcpy(device.data(), first.data(), beat_bytes);
+        descriptors.clear();
+        bool outstanding = false;
+        descriptor pending{0, 0};
+        return receive_response(
+            staged.data(), d9_response,
+            [&](std::uint8_t *address, std::size_t bytes) {
+              if (outstanding) {
+                throw std::runtime_error("two receives posted at once");
+              }
+              outstanding = true;
+              pending = {static_cast<std::size_t>(address - staged.data()), bytes};
+              descriptors.push_back(pending);
+            },
+            [&]() {
+              if (!outstanding) {
+                throw std::runtime_error("completion without a receive");
+              }
+              outstanding = false;
+              if (fail_second_completion && descriptors.size() == 2) {
+                throw std::runtime_error("injected descriptor completion failure");
+              }
+              std::memcpy(staged.data() + pending.offset,
+                          device.data() + pending.offset, pending.bytes);
+            });
+      };
+
   std::array<std::uint8_t, packet_storage_bytes> staged{};
-  std::size_t submitted_descriptors = 0;
-  std::size_t submitted_bytes = 0;
-  bool completion_observed = false;
-  const auto completed_shape = receive_fixed_response(
-      staged.data(), d3_response,
-      [&](std::uint8_t *address, std::size_t bytes) {
-        if (address != staged.data() || completion_observed) {
-          throw std::runtime_error("invalid fixed response submission order");
-        }
-        ++submitted_descriptors;
-        submitted_bytes = bytes;
-      },
-      [&]() {
-        completion_observed = true;
-        std::memcpy(staged.data(), d3_first.data(), beat_bytes);
-      });
-  if (submitted_descriptors != 1 || submitted_bytes != d3_response.bytes ||
-      !completion_observed || !same_shape(completed_shape, d3_response)) {
+  std::vector<descriptor> descriptors;
+  const auto d3_shape = device_read(d3_first, false, descriptors, staged);
+  if (d3_shape.bytes != d3_response.bytes || descriptors.size() != 2 ||
+      descriptors[0].offset != 0 || descriptors[0].bytes != beat_bytes ||
+      descriptors[1].offset != beat_bytes ||
+      descriptors[1].bytes != d3_response.bytes - beat_bytes ||
+      std::memcmp(staged.data(), d3_first.data(), beat_bytes) != 0) {
     return 1;
   }
 
-  submitted_descriptors = 0;
-  submitted_bytes = 0;
-  completion_observed = false;
-  bool response_published = false;
-  try {
-    const auto ignored_shape = receive_fixed_response(
-        staged.data(), d3_response,
-        [&](std::uint8_t *address, std::size_t bytes) {
-          if (address != staged.data()) {
-            throw std::runtime_error("invalid fixed response address");
-          }
-          ++submitted_descriptors;
-          submitted_bytes = bytes;
-        },
-        [&]() {
-          completion_observed = true;
-          throw std::runtime_error("injected descriptor completion failure");
-        });
-    (void)ignored_shape;
-    response_published = true;
-  } catch (const std::runtime_error &) {
-  }
-  if (submitted_descriptors != 1 || submitted_bytes != d3_response.bytes ||
-      !completion_observed || response_published) {
+  const auto empty_shape = device_read(empty_first, false, descriptors, staged);
+  if (empty_shape.bytes != 92 || descriptors.size() != 2 ||
+      descriptors[1].bytes != 92 - beat_bytes) {
     return 1;
   }
 
   staged.fill(0);
-  submitted_descriptors = 0;
-  submitted_bytes = 0;
-  completion_observed = false;
+  bool response_published = false;
   try {
-    (void)receive_fixed_response(
-        staged.data(), d3_response,
-        [&](std::uint8_t *address, std::size_t bytes) {
-          if (address != staged.data() || completion_observed) {
-            throw std::runtime_error("invalid fixed response submission order");
-          }
-          ++submitted_descriptors;
-          submitted_bytes = bytes;
-        },
-        [&]() {
-          completion_observed = true;
-          std::memcpy(staged.data(), error_first.data(), beat_bytes);
-          std::memcpy(staged.data() + 72, d3_first.data(), beat_bytes);
-        });
+    (void)device_read(d3_first, true, descriptors, staged);
+    response_published = true;
+  } catch (const std::runtime_error &) {
+  }
+  if (response_published || descriptors.size() != 2) {
+    return 1;
+  }
+
+  staged.fill(0);
+  try {
+    (void)device_read(error_first, false, descriptors, staged);
     return 1;
   } catch (const std::runtime_error &) {
   }
-  if (submitted_descriptors != 1 || submitted_bytes != d3_response.bytes ||
-      !completion_observed) {
+  if (descriptors.size() != 1) {
     return 1;
   }
 
@@ -1079,7 +1105,7 @@ int self_test() {
   }
   std::cout << "MICROBLOSSOM_QSHELL_COYOTE_BRIDGE_PASS"
                " request_beats=13 response_beats=56 storage_bytes=4096"
-               " receive_descriptors=1 completion_before_publish=1"
+               " receive_descriptors=2 completion_before_publish=1"
                " first_beat_poll=0 shell_error_72=rejected"
                " latency_byte_exact=1 latency_stop_on_fault=1\n";
   return 0;
