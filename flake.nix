@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-combined&rev=fbbca1bbd9f2bfc163d70a9f26875ade99370f77";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-combined-readonly-data-region&rev=1fb3d168a22b7e2dab834ee5c0586386942bf89c";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -1704,7 +1704,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "556a5443170256d847fad45849bad35c54727e000e78039e699802988fe0ef47";
+                rustArchiveSha256 = "5640fd772fcb2a4cc5d3b076edcf41df046686d3aa347f113809208a7741914c";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1713,7 +1713,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "a91b6bcb94dfbf27fb2d7bfd7aa2ef9b273217e9dc96d39d37064b344d1f9435";
+                rustArchiveSha256 = "ff74d40afce781621e3d24dc2db33cf9832f5e031da957ca1a117c41c529de52";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -1727,6 +1727,20 @@
               })
             ]
           );
+          mkR5CorrectionTable =
+            name: definition:
+            let
+              graphContractRoot = "${graphServiceContracts.${name}}/share/microblossom/r5-service/${definition.spec.id}-v1";
+            in
+            pkgs.runCommand "${definition.outputPrefix}-r5-correction-table-0.1.0"
+              { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                mkdir -p "$out"
+                python3 -I ${./src/cpu/r5-service-rust/tools/generate_correction_table.py} \
+                  ${graphContractRoot}/microblossom_graph.rs \
+                  "$out/microblossom_correction_table.bin" \
+                  --summary "$out/correction-table.json"
+              '';
           mkR5RustService =
             name: definition:
             let
@@ -1756,6 +1770,8 @@
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/rust-toolchain.toml)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/lib.rs)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/materializer.rs)
+                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/correction_table.rs)
+                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/tools/generate_correction_table.py)
                   (builtins.hashString "sha256" (toString r5RustSource))
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/include/microblossom_rust_service.h)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service/check_r5_binary.py)
@@ -1786,6 +1802,7 @@
               CARGO_INCREMENTAL = "0";
               SOURCE_DATE_EPOCH = "1";
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               RUSTFLAGS = lib.concatStringsSep " " [
                 "-C target-cpu=cortex-r5"
                 "-C force-unwind-tables=no"
@@ -1948,6 +1965,8 @@
                 platforms = systems;
               };
             };
+          r5CorrectionTableBlob =
+            name: definition: "${mkR5CorrectionTable name definition}/microblossom_correction_table.bin";
           r5RustServices = lib.mapAttrs mkR5RustService (
             lib.filterAttrs (_name: definition: definition.rustService) r5ServiceDefinitions
           );
@@ -1974,6 +1993,7 @@
                 sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
               '';
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               MICROBLOSSOM_SKIP_CBINDGEN = "1";
               RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
               buildPhaseCargoCommand = ''
@@ -2058,6 +2078,7 @@
                 sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
               '';
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               MICROBLOSSOM_SKIP_CBINDGEN = "1";
               RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
               buildPhaseCargoCommand = "cargo build --profile release --locked --lib --features service-model";
@@ -2202,6 +2223,11 @@
             btcm = {
               base = "0x00020000";
               bytes = "0x00010000";
+            };
+            readOnlyData = {
+              section = ".correction_table";
+              base = "0xfffc0000";
+              bytes = "0x00040000";
             };
             scratch = {
               base = "0x80000000";
@@ -3211,6 +3237,7 @@
               "${prefix}-r5-service-source" = service.source;
               "${prefix}-r5-rust-service" = service.rustService;
               "${prefix}-r5-rust-materializer-test" = r5RustMaterializerTests.${service.key};
+              "${prefix}-r5-correction-table" = mkR5CorrectionTable service.key r5ServiceDefinitions.${service.key};
               "${prefix}-r5-rust-service-model-library" = r5RustServiceModelLibraries.${service.key};
               "${prefix}-r5-service-firmware" = service.firmware;
               "${prefix}-coprocessor-run" = service.runnerPackage;
