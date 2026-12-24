@@ -434,7 +434,7 @@ pub struct DecodeTiming {
     pub sum: [u64; DECODE_TIMING_PHASES],
 }
 
-struct DecodeTimingCell(UnsafeCell<DecodeTiming>);
+pub struct DecodeTimingCell(UnsafeCell<DecodeTiming>);
 
 // Written only while `WORKSPACE_BUSY` is held by `decode`.
 unsafe impl Sync for DecodeTimingCell {}
