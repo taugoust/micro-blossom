@@ -2290,6 +2290,7 @@
             accelerator = a72CircuitD9;
           };
           microblossom-a72-circuit-level-d9-sim-e2e = a72CircuitD9.simE2e;
+          microblossom-a72-circuit-level-d9-accelerator-rtl = a72CircuitD9.rtl;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
