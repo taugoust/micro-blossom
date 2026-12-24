@@ -659,16 +659,31 @@ private:
     // (FAB_THR_LOG 0x53): a single read above 500 bytes, or back-to-back reads
     // whose completions overlap. Keep each read within host_read_max_bytes
     // and space the reads by host_read_gap.
-    const auto reads =
-        (record.size() + host_read_max_bytes - 1) / host_read_max_bytes;
+    // Diagnostic knobs (not for production): MICROBLOSSOM_HOST_READ_MAX_BYTES (multiple of 64,
+    // 64..4096) and MICROBLOSSOM_HOST_READ_GAP_US (0..1000000) override the bound and the gap.
+    static const std::size_t read_max = [] {
+      const char *v = std::getenv("MICROBLOSSOM_HOST_READ_MAX_BYTES");
+      if (v == nullptr) return host_read_max_bytes;
+      const auto n = std::strtoul(v, nullptr, 10);
+      if (n < 64 || n > packet_storage_bytes || n % 64 != 0)
+        throw std::runtime_error("MICROBLOSSOM_HOST_READ_MAX_BYTES must be a multiple of 64 in 64..4096");
+      return static_cast<std::size_t>(n);
+    }();
+    static const auto read_gap = [] {
+      const char *v = std::getenv("MICROBLOSSOM_HOST_READ_GAP_US");
+      if (v == nullptr) return std::chrono::duration_cast<std::chrono::microseconds>(host_read_gap);
+      const auto n = std::strtoul(v, nullptr, 10);
+      if (n > 1000000) throw std::runtime_error("MICROBLOSSOM_HOST_READ_GAP_US must be at most 1000000");
+      return std::chrono::microseconds(n);
+    }();
+    const auto reads = (record.size() + read_max - 1) / read_max;
     if (reads > host_read_credits) {
       throw std::runtime_error(
           "QShell record needs more host reads than Coyote admits outstanding");
     }
     for (std::size_t read = 0; read < reads; ++read) {
-      const auto offset = read * host_read_max_bytes;
-      const auto length =
-          std::min(host_read_max_bytes, record.size() - offset);
+      const auto offset = read * read_max;
+      const auto length = std::min(read_max, record.size() - offset);
       coyote::localSg sg = {
           .addr = memory_ + offset,
           .len = static_cast<std::uint32_t>(length),
@@ -680,7 +695,7 @@ private:
         // next read request is issued, so the H2C-ST data FIFO never holds
         // the completions of two reads at once.
         const auto gap_start = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - gap_start < host_read_gap) {
+        while (std::chrono::steady_clock::now() - gap_start < read_gap) {
         }
       }
     }
