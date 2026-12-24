@@ -728,6 +728,21 @@
             }
           );
 
+          # The circuit-level d=9 memory graph of the R5 coprocessor (433 vertices,
+          # 1737 edges, 73 virtual; the same graph.json, sha256 9582b1c0...), on the
+          # same A72 accelerator clocking and window as the lattice-surgery images.
+          # Offloading is off, as on the R5 coprocessor, so both paths run the same
+          # defect-by-defect decode. The shared golden set has at most 4 defects.
+          a72CircuitD9 = mkOverridableA72Accelerator "microblossom-a72-circuit-level-d9" (
+            a72Accelerator
+            // {
+              graphId = "circuit-level-d9-v1";
+              graph = ./nix/fixtures/circuit-level-d9-v1-graph.json;
+              supportOffloading = false;
+              maxDefects = 4;
+            }
+          );
+
           d3GoldenDecode = craneLib.mkCargoDerivation (
             hostCommonArgs
             // {
@@ -2271,6 +2286,10 @@
             accelerator = a72LatticeSurgery;
           };
           microblossom-a72-lattice-surgery-sim-e2e = a72LatticeSurgery.simE2e;
+          microblossom-a72-circuit-level-d9-vfpga-source = a72CircuitD9.vfpgaSource // {
+            accelerator = a72CircuitD9;
+          };
+          microblossom-a72-circuit-level-d9-sim-e2e = a72CircuitD9.simE2e;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2334,8 +2353,11 @@
         let
           defaultAccelerator = self.packages.${system}.microblossom-a72-vfpga-source.accelerator;
           latticeSurgery = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source.accelerator;
+          circuitD9 = self.packages.${system}.microblossom-a72-circuit-level-d9-vfpga-source.accelerator;
         in
         {
+          microblossom-a72-circuit-level-d9-direct-control-coyote-application =
+            circuitD9.coyoteApplicationDirectControl;
           microblossom-a72-accelerator = defaultAccelerator;
           microblossom-a72-lattice-surgery = latticeSurgery;
           microblossom-a72-coyote-application = defaultAccelerator.coyoteApplication;
