@@ -545,7 +545,8 @@ def main() -> None:
             "storageBytes": PROVIDER_STORAGE_BYTES,
             "providerMaxPacketBeats": PROVIDER_MAX_BEATS,
             "maxPacketBeats": max(request["beats"], response["beats"]),
-            "fixedCapacityPayloads": True,
+            # Records carry only their content; the capacities above are upper bounds.
+            "fixedCapacityPayloads": False,
             "capacityMode": (
                 "exact-graph" if exact_graph_capacity else "legacy-compatible"
             ),

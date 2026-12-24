@@ -30,6 +30,8 @@
 #define SERVICE_VERSION UINT16_C(1)
 #define REQUEST_PREFIX_BYTES 40u
 #define RESPONSE_PREFIX_BYTES 44u
+#define REQUEST_MIN_PACKET_BYTES (QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES)
+#define RESPONSE_MIN_PACKET_BYTES (QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES)
 #define MMIO_POLLS UINT32_C(4096)
 #if defined(MICROBLOSSOM_TEST_SMOKE_DECODER)
 #define MMIO_HARDWARE_INFO UINT16_C(0x000)
@@ -305,6 +307,26 @@ static bool zero_bytes(const uint8_t *bytes, size_t length) {
     return true;
 }
 
+static size_t packet_beat_count(size_t packet_bytes) {
+    return (packet_bytes + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES;
+}
+
+/* A request is a header, a 40-byte prefix and 2 * slots bytes of defect slots. The
+ * record length must equal its declared payload. The first `count` slots carry
+ * defects and the rest must be zero; slots is MICROBLOSSOM_MAX_DEFECTS for the
+ * fixed-capacity record and count for a record sized to its defects. */
+static bool request_shape_valid(const uint8_t *packet, size_t length) {
+    uint32_t payload;
+    if (length < REQUEST_MIN_PACKET_BYTES || length > MICROBLOSSOM_REQUEST_PACKET_BYTES) {
+        return false;
+    }
+    payload = load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES);
+    return payload >= REQUEST_PREFIX_BYTES &&
+           payload <= MICROBLOSSOM_REQUEST_PAYLOAD_BYTES &&
+           ((payload - REQUEST_PREFIX_BYTES) % 2u) == 0u &&
+           length == (size_t)QSHELL_HEADER_BYTES + payload;
+}
+
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
 static bool rust_service_contract_matches(void) {
     const struct microblossom_rust_service_contract *contract =
@@ -468,8 +490,8 @@ bool microblossom_service_prepare_response_metadata(
     for (beat = 0u; beat < CYT_PROVIDER_MAX_PACKET_BEATS; ++beat) {
         output->beat_id[beat] = 0u;
     }
-    if (input == (const void *)0 ||
-        input->beat_count != MICROBLOSSOM_REQUEST_BEATS) {
+    if (input == (const void *)0 || input->beat_count == 0u ||
+        input->beat_count > MICROBLOSSOM_REQUEST_BEATS) {
         return false;
     }
     packet_id = input->beat_id[0];
@@ -481,9 +503,28 @@ bool microblossom_service_prepare_response_metadata(
             return false;
         }
     }
-    output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
-    for (beat = 0u; beat < output->beat_count; ++beat) {
-        output->beat_id[beat] = packet_id;
+    /* The beat count follows the response length, which is known after decoding. */
+    output->beat_id[0] = packet_id;
+    return true;
+}
+
+bool microblossom_service_size_response_metadata(
+    struct cyt_provider_packet_metadata *metadata, size_t response_bytes) {
+    size_t beat;
+    size_t beats;
+    uint8_t packet_id;
+    if (metadata == (void *)0 || response_bytes < RESPONSE_MIN_PACKET_BYTES ||
+        response_bytes > MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
+        return false;
+    }
+    packet_id = metadata->beat_id[0];
+    if (packet_id >= 64u) {
+        return false;
+    }
+    beats = packet_beat_count(response_bytes);
+    metadata->beat_count = beats;
+    for (beat = 0u; beat < beats; ++beat) {
+        metadata->beat_id[beat] = packet_id;
     }
     return true;
 }
@@ -495,6 +536,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
     uint16_t count;
     uint16_t previous = 0u;
     uint16_t index;
+    size_t slots;
 #if defined(MICROBLOSSOM_TEST_SMOKE_DECODER)
     uint64_t value;
     uint64_t low;
@@ -509,7 +551,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
     }
     if (edge_count == (void *)0 || operations == (void *)0 || edges == (void *)0 ||
         provider == (void *)0 || packet == (const void *)0 ||
-        length != MICROBLOSSOM_REQUEST_PACKET_BYTES ||
+        !request_shape_valid(packet, length) ||
         edge_capacity < MICROBLOSSOM_MAX_CORRECTION_EDGES ||
         load32(packet + QSHELL_OFFSET_MAGIC) != QSHELL_MAGIC ||
         packet[QSHELL_OFFSET_ABI_VERSION] != QSHELL_ABI_VERSION ||
@@ -517,8 +559,6 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
         load16(packet + QSHELL_OFFSET_FLAGS) != QSHELL_FLAG_END_OF_ROUND ||
         load16(packet + QSHELL_OFFSET_HEADER_BYTES) != QSHELL_HEADER_BYTES ||
         load16(packet + QSHELL_OFFSET_RESERVED) != 0u ||
-        load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES) !=
-            MICROBLOSSOM_REQUEST_PAYLOAD_BYTES ||
         load32(packet + QSHELL_OFFSET_SCHEMA_ID) !=
             MICROBLOSSOM_SCHEMA_DECODE_REQUEST ||
         load32(packet + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID) == 0u ||
@@ -533,7 +573,8 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
     }
 
     count = load16(packet + QSHELL_HEADER_BYTES + 6u);
-    if (count > MICROBLOSSOM_MAX_DEFECTS) {
+    slots = (load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES) - REQUEST_PREFIX_BYTES) / 2u;
+    if (count > MICROBLOSSOM_MAX_DEFECTS || count > slots) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
     }
@@ -548,7 +589,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
         previous = defect;
     }
     if (!zero_bytes(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
-                    2u * (MICROBLOSSOM_MAX_DEFECTS - count))) {
+                    2u * (slots - count))) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
     }
@@ -695,6 +736,17 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
 #endif
 }
 
+/* A rejected response leaves no partial record in the caller's buffer. */
+static size_t response_failure(uint8_t *output, size_t output_capacity) {
+    if (output != (void *)0 &&
+        output_capacity >= MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
+        clear_bytes(output, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+    }
+    return 0u;
+}
+
+/* Builds a response of exactly its own length: the edge list is not padded to the
+ * graph capacity. The returned length is the number of bytes the caller must send. */
 size_t microblossom_service_make_response(
     const uint8_t *input, size_t input_length, uint8_t *output,
     size_t output_capacity, uint16_t status, const uint16_t *edges,
@@ -702,27 +754,23 @@ size_t microblossom_service_make_response(
     size_t index;
     uint16_t request_defect_count;
 
-    if (output != (void *)0 &&
-        output_capacity >= MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
-        clear_bytes(output, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
-    }
     if (input == (const void *)0 || output == (void *)0 ||
         edges == (const void *)0 ||
-        input_length != MICROBLOSSOM_REQUEST_PACKET_BYTES ||
+        !request_shape_valid(input, input_length) ||
         output_capacity < MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
-        return 0u;
+        return response_failure(output, output_capacity);
     }
     request_defect_count = load16(input + QSHELL_HEADER_BYTES + 6u);
     if (status != MICROBLOSSOM_DECODE_OK) {
         edge_count = 0u;
     } else if (edge_count > MICROBLOSSOM_MAX_CORRECTION_EDGES ||
                (request_defect_count == 0u) != (edge_count == 0u)) {
-        return 0u;
+        return response_failure(output, output_capacity);
     }
     for (index = 0u; index < edge_count; ++index) {
         if (edges[index] >= MICROBLOSSOM_GRAPH_EDGE_COUNT ||
             (index != 0u && edges[index] <= edges[index - 1u])) {
-            return 0u;
+            return response_failure(output, output_capacity);
         }
     }
 
@@ -734,7 +782,7 @@ size_t microblossom_service_make_response(
     store16(output + QSHELL_OFFSET_HEADER_BYTES, QSHELL_HEADER_BYTES);
     store16(output + QSHELL_OFFSET_RESERVED, 0u);
     store32(output + QSHELL_OFFSET_PAYLOAD_BYTES,
-            MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES);
+            (uint32_t)(RESPONSE_PREFIX_BYTES + 2u * edge_count));
     store32(output + QSHELL_OFFSET_SCHEMA_ID,
             MICROBLOSSOM_SCHEMA_DECODE_RESULT);
     store32(output + QSHELL_OFFSET_SOURCE_ENDPOINT_ID,
@@ -752,7 +800,7 @@ size_t microblossom_service_make_response(
         store16(output + QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * index,
                 edges[index]);
     }
-    return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
+    return (size_t)QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * edge_count;
 }
 
 static void clear_packet_metadata(
@@ -974,7 +1022,8 @@ enum microblossom_service_step_result microblossom_service_step(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
         if (!microblossom_service_prepare_response_metadata(
-                &request_metadata, &response_metadata)) {
+                &request_metadata, &response_metadata) ||
+            request_metadata.beat_count != packet_beat_count(request_length)) {
             record_status(3u, CYT_PROVIDER_PROTOCOL_ERROR,
                           (uint32_t)request_metadata.beat_count,
                           runtime->binding_generation);
@@ -1010,7 +1059,9 @@ enum microblossom_service_step_result microblossom_service_step(
             service_close(runtime);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
-        if (response_length == 0u) {
+        if (response_length == 0u ||
+            !microblossom_service_size_response_metadata(&response_metadata,
+                                                         response_length)) {
             record_status(3u, CYT_PROVIDER_PROTOCOL_ERROR, 6u,
                           runtime->binding_generation);
             clear_job_storage();

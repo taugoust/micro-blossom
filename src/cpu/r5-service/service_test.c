@@ -17,6 +17,8 @@ static unsigned mmio_calls;
 static unsigned fail_mmio_call;
 static bool accelerator_complete = true;
 static enum cyt_provider_result next_mmio_result = CYT_PROVIDER_OK;
+/* Smallest response: header and result prefix with no correction edges. */
+#define TEST_RESPONSE_MIN_BYTES (QSHELL_HEADER_BYTES + 44u)
 static uint8_t packet[MICROBLOSSOM_PACKET_STORAGE_BYTES];
 static uint8_t response[MICROBLOSSOM_PACKET_STORAGE_BYTES];
 static uint16_t edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
@@ -423,6 +425,10 @@ enum cyt_provider_result cyt_provider_send(
         return mock.send_result;
     }
     assert(length <= sizeof(sent_packet));
+    assert(metadata->beat_count == (length + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES);
+    for (size_t beat = 0u; beat < metadata->beat_count; ++beat) {
+        assert(metadata->beat_id[beat] == 17u);
+    }
     memcpy(sent_packet, buffer, length);
     mock.sent_length = length;
     mock.sent_decode_status = get16(sent_packet + QSHELL_HEADER_BYTES + 6u);
@@ -663,16 +669,33 @@ static void test_provider_generation_and_metadata_bounds(void) {
         input.beat_id[beat] = 17u;
     }
     assert(microblossom_service_prepare_response_metadata(&input, &output));
+    assert(output.beat_count == 0u);
+    assert(microblossom_service_size_response_metadata(
+        &output, TEST_RESPONSE_MIN_BYTES));
+    assert(output.beat_count == 2u);
+    for (beat = 0u; beat < output.beat_count; ++beat) {
+        assert(output.beat_id[beat] == 17u);
+    }
+    assert(microblossom_service_size_response_metadata(
+        &output, MICROBLOSSOM_RESPONSE_PACKET_BYTES));
     assert(output.beat_count == MICROBLOSSOM_RESPONSE_BEATS);
     for (beat = 0u; beat < output.beat_count; ++beat) {
         assert(output.beat_id[beat] == 17u);
     }
+    assert(!microblossom_service_size_response_metadata(
+        &output, TEST_RESPONSE_MIN_BYTES - 1u));
+    assert(!microblossom_service_size_response_metadata(
+        &output, MICROBLOSSOM_RESPONSE_PACKET_BYTES + 1u));
+    assert(!microblossom_service_size_response_metadata(
+        (void *)0, TEST_RESPONSE_MIN_BYTES));
     if (input.beat_count > 1u) {
         input.beat_id[input.beat_count - 1u] = 18u;
         assert(!microblossom_service_prepare_response_metadata(&input, &output));
         input.beat_id[input.beat_count - 1u] = 17u;
     }
-    --input.beat_count;
+    input.beat_count = 0u;
+    assert(!microblossom_service_prepare_response_metadata(&input, &output));
+    input.beat_count = MICROBLOSSOM_REQUEST_BEATS + 1u;
     assert(!microblossom_service_prepare_response_metadata(&input, &output));
     assert(!microblossom_service_prepare_response_metadata((const void *)0,
                                                             &output));
@@ -1052,7 +1075,7 @@ static void test_response_capacity_and_identity(void) {
     length = microblossom_service_make_response(
         packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, response, sizeof(response), 5u,
         edges, 1u, 0u);
-    assert(length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+    assert(length == TEST_RESPONSE_MIN_BYTES);
     assert(get16(response + QSHELL_HEADER_BYTES + 6u) == 5u);
     assert(get16(response + QSHELL_HEADER_BYTES + 40u) == 0u);
     for (index = 0u; index < MICROBLOSSOM_MAX_CORRECTION_EDGES; ++index) {
@@ -1285,7 +1308,7 @@ static void test_runtime_production_and_error_responses(void) {
     assert(microblossom_service_step(&runtime, &test_firmware) ==
            MICROBLOSSOM_SERVICE_RESPONSE_SENT);
     assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
-    assert(mock.sent_length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+    assert(mock.sent_length == TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count);
     assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     {
@@ -1349,6 +1372,167 @@ static void test_runtime_production_and_error_responses(void) {
 #endif
 }
 
+/* A sized record declares only its own defect slots. The fixed-capacity record
+ * (MICROBLOSSOM_REQUEST_PACKET_BYTES) is still accepted with zero padding. */
+static size_t build_sized_request(uint16_t defect_count) {
+    build_request(defect_count);
+    put32(packet + QSHELL_OFFSET_PAYLOAD_BYTES, 40u + 2u * defect_count);
+    return QSHELL_HEADER_BYTES + 40u + 2u * defect_count;
+}
+
+static void test_sized_request_matches_fixed_capacity(void) {
+    static uint16_t fixed_edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
+    static uint8_t fixed_response[MICROBLOSSOM_RESPONSE_PACKET_BYTES];
+    static uint8_t sized_response[MICROBLOSSOM_RESPONSE_PACKET_BYTES];
+    /* Up to four defects: the hosted decoder covers them, and the smoke decoder
+     * (no Rust archive) only accepts the single-defect case checked below. */
+    const uint16_t largest = 4u;
+    uint16_t defect_count;
+    uint16_t fixed_count;
+    uint16_t fixed_operations;
+    uint16_t fixed_status;
+    uint16_t sized_count;
+    uint16_t sized_operations;
+    uint16_t sized_status;
+    size_t sized_length;
+    size_t fixed_length;
+    size_t index;
+
+    for (defect_count = 0u; defect_count <= largest; ++defect_count) {
+#if !defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+        if (defect_count > 1u) {
+            break;
+        }
+#endif
+        build_request(defect_count);
+        reset_mmio();
+        fill_edges(UINT16_MAX);
+        fixed_count = UINT16_MAX;
+        fixed_operations = UINT16_MAX;
+        fixed_status = microblossom_service_decode(
+            (cyt_provider *)1, packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, edges,
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &fixed_count, &fixed_operations);
+        assert(fixed_status == MICROBLOSSOM_DECODE_OK);
+        for (index = 0u; index < fixed_count; ++index) {
+            fixed_edges[index] = edges[index];
+        }
+        fixed_length = microblossom_service_make_response(
+            packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, fixed_response,
+            sizeof(fixed_response), fixed_status, edges, fixed_count,
+            fixed_operations);
+        assert(fixed_length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+
+        sized_length = build_sized_request(defect_count);
+        reset_mmio();
+        fill_edges(UINT16_MAX);
+        sized_count = UINT16_MAX;
+        sized_operations = UINT16_MAX;
+        sized_status = microblossom_service_decode(
+            (cyt_provider *)1, packet, sized_length, edges,
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &sized_count, &sized_operations);
+        assert(sized_status == fixed_status);
+        assert(sized_count == fixed_count);
+        assert(sized_operations == fixed_operations);
+        for (index = 0u; index < sized_count; ++index) {
+            assert(edges[index] == fixed_edges[index]);
+        }
+        sized_length = microblossom_service_make_response(
+            packet, sized_length, sized_response, sizeof(sized_response),
+            sized_status, edges, sized_count, sized_operations);
+        assert(sized_length == TEST_RESPONSE_MIN_BYTES + 2u * sized_count);
+        assert(get32(sized_response + QSHELL_OFFSET_PAYLOAD_BYTES) ==
+               44u + 2u * sized_count);
+        /* Same record as the fixed-capacity response, minus the padding and
+         * the declared payload length. */
+        assert(memcmp(sized_response, fixed_response, QSHELL_OFFSET_PAYLOAD_BYTES) == 0);
+        assert(memcmp(sized_response + QSHELL_OFFSET_PAYLOAD_BYTES + 4u,
+                      fixed_response + QSHELL_OFFSET_PAYLOAD_BYTES + 4u,
+                      sized_length - QSHELL_OFFSET_PAYLOAD_BYTES - 4u) == 0);
+    }
+}
+
+static void test_request_shape_rejects_inconsistent_records(void) {
+    uint16_t edge_count = UINT16_MAX;
+    uint16_t operations = UINT16_MAX;
+    size_t length;
+
+    length = build_sized_request(1u);
+    reset_mmio();
+    fill_edges(UINT16_MAX);
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, length - 2u, edges,
+               MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    assert_failure_cleared(edge_count);
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, length + 2u, edges,
+               MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, MICROBLOSSOM_REQUEST_PACKET_BYTES + 1u,
+               edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+
+    put32(packet + QSHELL_OFFSET_PAYLOAD_BYTES, 41u + 2u);
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, 48u + 43u, edges,
+               MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+
+    /* Two defects declared in a one-slot payload. */
+    build_request(2u);
+    put32(packet + QSHELL_OFFSET_PAYLOAD_BYTES, 40u + 2u);
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, 48u + 42u, edges,
+               MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    assert_failure_cleared(edge_count);
+
+    /* A two-slot payload whose unused slot is not zero. */
+    build_request(1u);
+    put32(packet + QSHELL_OFFSET_PAYLOAD_BYTES, 40u + 4u);
+    packet[QSHELL_HEADER_BYTES + 42u] = 1u;
+    assert(microblossom_service_decode(
+               (cyt_provider *)1, packet, 48u + 44u, edges,
+               MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+               &operations) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    assert_failure_cleared(edge_count);
+}
+
+static void test_runtime_variable_length_round(void) {
+    struct microblossom_service_runtime runtime;
+    size_t length;
+
+    initialize_bound_runtime(&runtime);
+    reset_mmio();
+    length = build_sized_request(1u);
+    mock.receive_result = CYT_PROVIDER_OK;
+    mock.receive_length = length;
+    mock.receive_metadata.beat_count =
+        (length + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES;
+    for (size_t beat = 0u; beat < mock.receive_metadata.beat_count; ++beat) {
+        mock.receive_metadata.beat_id[beat] = 17u;
+    }
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
+    assert(mock.sent_length == TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count);
+    assert(mock.sent_length <= 2u * QSHELL_BEAT_BYTES);
+
+    /* A record whose beat count disagrees with its length is refused before decode. */
+    reset_mmio();
+    length = build_sized_request(1u);
+    mock.receive_length = length;
+    mock.receive_metadata.beat_count = MICROBLOSSOM_REQUEST_BEATS;
+    for (size_t beat = 0u; beat < mock.receive_metadata.beat_count; ++beat) {
+        mock.receive_metadata.beat_id[beat] = 17u;
+    }
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_JOB_FAILED);
+    assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
+    assert(mmio_calls == 0u);
+}
+
 int main(void) {
     assert(MICROBLOSSOM_REQUEST_PACKET_BYTES <=
            MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES);
@@ -1372,6 +1556,9 @@ int main(void) {
     test_runtime_publication_failures();
     test_runtime_generation_recheck();
     test_runtime_production_and_error_responses();
+    test_sized_request_matches_fixed_capacity();
+    test_request_shape_rejects_inconsistent_records();
+    test_runtime_variable_length_round();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     microblossom_rust_software_accelerator_destroy(software_accelerator);
     software_accelerator = (void *)0;
