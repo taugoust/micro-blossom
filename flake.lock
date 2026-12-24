@@ -1800,17 +1800,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798108174,
-        "narHash": "sha256-LOprXI87mgZNf3TtG4JHjMUvihnRrDo8bbeC/MQPDEo=",
-        "ref": "perf/r5-lpd-fast-clock",
-        "rev": "3d1841b160ed44d0abdc72aeeded5b5969f53ac8",
-        "revCount": 349,
+        "lastModified": 1798114289,
+        "narHash": "sha256-VKrbElVDrnr9OseuZIhVQWnJQ7g0IwiJfb8MaNL64yw=",
+        "ref": "exp/r5-gen4x16",
+        "rev": "c6e2e9cd3250240466a9288efecfbb7c3c4953bb",
+        "revCount": 350,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "perf/r5-lpd-fast-clock",
-        "rev": "3d1841b160ed44d0abdc72aeeded5b5969f53ac8",
+        "ref": "exp/r5-gen4x16",
+        "rev": "c6e2e9cd3250240466a9288efecfbb7c3c4953bb",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }

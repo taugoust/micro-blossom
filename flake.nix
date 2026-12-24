@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-lpd-fast-clock&rev=3d1841b160ed44d0abdc72aeeded5b5969f53ac8";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=exp/r5-gen4x16&rev=c6e2e9cd3250240466a9288efecfbb7c3c4953bb";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2591,7 +2591,7 @@
               "-DSCLK_F:STRING=333"
               "-DN_COPROCESSOR_PORTS:STRING=1"
               "-DEN_V80_R5_PLATFORM:STRING=0"
-              "-DPCIE_GEN:STRING=5"
+              "-DPCIE_GEN:STRING=4"
             ];
             # Match the accepted V80 shell's serialized physical flow; Vivado
             # 2025.1 repeatedly crashed while constructing a parallel router.
@@ -2719,7 +2719,7 @@
               "-DSCLK_F:STRING=333"
               "-DN_COPROCESSOR_PORTS:STRING=1"
               "-DEN_V80_R5_PLATFORM:STRING=0"
-              "-DPCIE_GEN:STRING=5"
+              "-DPCIE_GEN:STRING=4"
               "-DEN_TIMING_CHECK:BOOL=OFF"
             ];
             implementation = {
@@ -2949,7 +2949,7 @@
                   "-DSCLK_F:STRING=333"
                   "-DN_COPROCESSOR_PORTS:STRING=1"
                   "-DEN_V80_R5_PLATFORM:STRING=0"
-                  "-DPCIE_GEN:STRING=5"
+                  "-DPCIE_GEN:STRING=4"
                 ];
                 implementation.resources.cores = 1;
                 provenance = {
