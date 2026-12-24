@@ -32,6 +32,8 @@ constexpr std::size_t beat_bytes = ::qshell::abi::beat_bytes;
 constexpr std::size_t header_bytes = ::qshell::abi::header_bytes;
 constexpr std::size_t packet_storage_bytes = 4096;
 constexpr std::size_t max_packet_beats = packet_storage_bytes / beat_bytes;
+constexpr std::size_t host_read_credits = 8;
+constexpr std::size_t host_read_max_bytes = 7 * 64;
 constexpr std::size_t mbq_payload_bytes = 64;
 constexpr std::size_t default_response_bytes = header_bytes + mbq_payload_bytes;
 
@@ -648,16 +650,29 @@ private:
     std::memset(memory_, 0, packet_storage_bytes);
     std::memcpy(memory_, record.data(), record.size());
     thread_.clearCompleted();
-    // One LOCAL_READ per record. The FPGA consumes a record only once it is
-    // complete, and Coyote admits a bounded number of outstanding host reads
-    // whose credits return only when their data leaves the shell. Splitting a
-    // record into more reads than that bound deadlocks the transfer.
-    coyote::localSg sg = {
-        .addr = memory_,
-        .len = static_cast<std::uint32_t>(record.size()),
-        .stream = 1,
-    };
-    thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg, true);
+    // The FPGA consumes a record only once it is complete, and Coyote admits
+    // at most host_read_credits outstanding host reads whose credits return
+    // only when their data leaves the shell, so a record must fit in that many
+    // reads. Each read is kept to at most host_read_max_bytes: on the V80 CPM5,
+    // single H2C transfers whose PCIe TLP stream exceeds 512 bytes raise the
+    // QDMA H2C-ST data FIFO overflow (FAB_THR_LOG 0x53).
+    const auto reads =
+        (record.size() + host_read_max_bytes - 1) / host_read_max_bytes;
+    if (reads > host_read_credits) {
+      throw std::runtime_error(
+          "QShell record needs more host reads than Coyote admits outstanding");
+    }
+    for (std::size_t read = 0; read < reads; ++read) {
+      const auto offset = read * host_read_max_bytes;
+      const auto length =
+          std::min(host_read_max_bytes, record.size() - offset);
+      coyote::localSg sg = {
+          .addr = memory_ + offset,
+          .len = static_cast<std::uint32_t>(length),
+          .stream = 1,
+      };
+      thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg, read + 1 == reads);
+    }
     wait_for(coyote::CoyoteOper::LOCAL_READ);
   }
 
