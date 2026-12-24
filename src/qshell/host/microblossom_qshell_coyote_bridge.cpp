@@ -34,6 +34,7 @@ constexpr std::size_t packet_storage_bytes = 4096;
 constexpr std::size_t max_packet_beats = packet_storage_bytes / beat_bytes;
 constexpr std::size_t host_read_credits = 8;
 constexpr std::size_t host_read_max_bytes = 7 * 64;
+constexpr auto host_read_gap = std::chrono::microseconds(20);
 constexpr std::size_t mbq_payload_bytes = 64;
 constexpr std::size_t default_response_bytes = header_bytes + mbq_payload_bytes;
 
@@ -672,6 +673,13 @@ private:
           .stream = 1,
       };
       thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg, read + 1 == reads);
+      if (read + 1 != reads) {
+        // Diagnostic: let one host read's completions drain into the FPGA
+        // before the next read request is issued.
+        const auto gap_start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - gap_start < host_read_gap) {
+        }
+      }
     }
     wait_for(coyote::CoyoteOper::LOCAL_READ);
   }
