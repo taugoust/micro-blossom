@@ -87,28 +87,37 @@
         ],
         "coyoteDeltaBase": "coyoteDeltaBase_2",
         "coyoteDeltaCandidate": "coyoteDeltaCandidate_2",
-        "coyoteDriver": "coyoteDriver_2",
+        "coyoteDriver": [
+          "qshell",
+          "coyote"
+        ],
         "flake-utils": [
           "qshell",
           "flake-utils"
         ],
+        "fpga-nix": "fpga-nix_2",
+        "fpgahog": "fpgahog_2",
         "nixpkgs": [
           "qshell",
           "nixpkgs"
+        ],
+        "site": [
+          "qshell",
+          "doctor-cluster-xilinx"
         ]
       },
       "locked": {
-        "lastModified": 1791549690,
-        "narHash": "sha256-kXyd7MNZXu+jlej2GmHMGE6NrWGsIetQG7gkFh0iykU=",
+        "lastModified": 1797865163,
+        "narHash": "sha256-5vFYM2nyN4YxfUpZsnpl7mctL3xI8N/fYtXkbNvwVUM=",
         "owner": "TUM-DSE",
         "repo": "coyote-nix",
-        "rev": "329920f08d4cc755d7748bd4df2e5cf8f9f9e2a7",
+        "rev": "f23bdca9c5e7ab024d6d391a78176fa1248bcef7",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
-        "ref": "master",
         "repo": "coyote-nix",
+        "rev": "f23bdca9c5e7ab024d6d391a78176fa1248bcef7",
         "type": "github"
       }
     },
@@ -134,14 +143,14 @@
       "locked": {
         "lastModified": 1788366318,
         "narHash": "sha256-ExJfvp12lzcdxCp3ZQXvj5vUYhIxrgljQDQv9ViyJCc=",
-        "owner": "taugoust",
-        "repo": "Coyote",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
         "rev": "d0e293778b2e14c3b69c3e9e6295b10dabafe24e",
         "type": "github"
       },
       "original": {
-        "owner": "taugoust",
-        "repo": "Coyote",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
         "rev": "d0e293778b2e14c3b69c3e9e6295b10dabafe24e",
         "type": "github"
       }
@@ -168,14 +177,14 @@
       "locked": {
         "lastModified": 1788507391,
         "narHash": "sha256-5SzpnHUIPCVIl2rHqtE1XuM4PtjyJMObEE1yZOulD7k=",
-        "owner": "taugoust",
-        "repo": "Coyote",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
         "rev": "a2ea6a76e93e526fc264d4a8eaa11291fc2f33e8",
         "type": "github"
       },
       "original": {
-        "owner": "taugoust",
-        "repo": "Coyote",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
         "rev": "a2ea6a76e93e526fc264d4a8eaa11291fc2f33e8",
         "type": "github"
       }
@@ -194,23 +203,6 @@
         "owner": "TUM-DSE",
         "repo": "coyote",
         "rev": "55aebaaa6ec0f3f5298bc6a1aa3a1ee164963bc2",
-        "type": "github"
-      }
-    },
-    "coyoteDriver_2": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1789337921,
-        "narHash": "sha256-OsQE2EmX659BV8ib1HkggVAgr1ymecyiEnIXcUd6TCE=",
-        "owner": "taugoust",
-        "repo": "Coyote",
-        "rev": "4492d0419f85e286452b9c9e2f37c97d6a5e4b41",
-        "type": "github"
-      },
-      "original": {
-        "owner": "taugoust",
-        "ref": "develop",
-        "repo": "Coyote",
         "type": "github"
       }
     },
@@ -234,17 +226,17 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1791549004,
-        "narHash": "sha256-6Vnpq5OaQYhQTnKa67Ld+ycH5MylgkUyyiZQAEfVb9s=",
-        "owner": "taugoust",
-        "repo": "Coyote",
-        "rev": "40746365cc19ad0e16be36df97443c0aaa24494a",
+        "lastModified": 1798005534,
+        "narHash": "sha256-1eD9IKkLQ9Cu7wju11hzVoADzxDNghfY+GAkxVqnlmo=",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "692021ef5c53d57ceee249078142bef16b65714a",
         "type": "github"
       },
       "original": {
-        "owner": "taugoust",
-        "ref": "develop",
-        "repo": "Coyote",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "692021ef5c53d57ceee249078142bef16b65714a",
         "type": "github"
       }
     },
@@ -495,7 +487,7 @@
         "crane": "crane_4",
         "disko": "disko_2",
         "fast-nix-gc": "fast-nix-gc_2",
-        "flake-parts": "flake-parts_3",
+        "flake-parts": "flake-parts_4",
         "flake-registry": "flake-registry_2",
         "flakelet": "flakelet_2",
         "home-manager": "home-manager_2",
@@ -518,15 +510,15 @@
       "locked": {
         "lastModified": 1788963511,
         "narHash": "sha256-muZa8Kj7ZsPjbE42o2rx1utkNQToz6s0oNdgTEqSzOU=",
-        "ref": "refs/heads/master",
+        "owner": "TUM-DSE",
+        "repo": "doctor-cluster-config",
         "rev": "a2b72cdd94bcee7fa8c179c019382ad94950a7f9",
-        "revCount": 5568,
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/doctor-cluster-config.git"
+        "type": "github"
       },
       "original": {
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/doctor-cluster-config.git"
+        "owner": "TUM-DSE",
+        "repo": "doctor-cluster-config",
+        "type": "github"
       }
     },
     "doctor-cluster-xilinx": {
@@ -541,18 +533,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1789040565,
-        "narHash": "sha256-KlD9eGWLjd8Z+iHgq9P8ro1TO3f5/5dhNDcBlp433B4=",
-        "ref": "master",
-        "rev": "5999b44b68ecd6b2a9ef2039a59f120626ec2000",
-        "revCount": 13,
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/doctor-cluster-xilinx.git"
+        "lastModified": 1794756676,
+        "narHash": "sha256-Z+fQXqm4VnX1hxpqpD3qSPCVJAe1KZLMeiLaPNc8e1Q=",
+        "owner": "TUM-DSE",
+        "repo": "doctor-cluster-xilinx",
+        "rev": "17164e683da69f9f3f29560e5bea4c3f643345d0",
+        "type": "github"
       },
       "original": {
-        "ref": "master",
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/doctor-cluster-xilinx.git"
+        "owner": "TUM-DSE",
+        "repo": "doctor-cluster-xilinx",
+        "type": "github"
       }
     },
     "fast-nix-gc": {
@@ -688,12 +679,36 @@
       "inputs": {
         "nixpkgs": [
           "qshell",
+          "coyote-nix",
+          "fpgahog",
+          "nixpkgs"
+        ],
+        "rust-analyzer-src": "rust-analyzer-src_4"
+      },
+      "locked": {
+        "lastModified": 1775029908,
+        "narHash": "sha256-QuPn+EN/097aBLeSqbQ7vOwc5TSOb68bAxg1+mknfmw=",
+        "owner": "nix-community",
+        "repo": "fenix",
+        "rev": "380f1969f440e683333af5746caac76811b4a1a8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "fenix",
+        "type": "github"
+      }
+    },
+    "fenix_5": {
+      "inputs": {
+        "nixpkgs": [
+          "qshell",
           "doctor-cluster-xilinx",
           "doctor-cluster-config",
           "hosthog",
           "nixpkgs"
         ],
-        "rust-analyzer-src": "rust-analyzer-src_4"
+        "rust-analyzer-src": "rust-analyzer-src_5"
       },
       "locked": {
         "lastModified": 1775029908,
@@ -755,6 +770,29 @@
       }
     },
     "flake-parts_3": {
+      "inputs": {
+        "nixpkgs-lib": [
+          "qshell",
+          "coyote-nix",
+          "fpgahog",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1772408722,
+        "narHash": "sha256-rHuJtdcOjK7rAHpHphUb1iCvgkU3GpfvicLMwwnfMT0=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "f20dc5d9b8027381c474144ecabc9034d6a839a3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_4": {
       "inputs": {
         "nixpkgs-lib": [
           "qshell",
@@ -940,11 +978,68 @@
         "type": "github"
       }
     },
+    "fpga-nix_2": {
+      "inputs": {
+        "flake-utils": [
+          "qshell",
+          "coyote-nix",
+          "flake-utils"
+        ],
+        "fpgahog": [
+          "qshell",
+          "coyote-nix",
+          "fpgahog"
+        ],
+        "nixpkgs": [
+          "qshell",
+          "coyote-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1794425030,
+        "narHash": "sha256-UVjaU0TtUCaPCBWe6gyL6zGAmlmVjde7T4Z/DmUUUvM=",
+        "owner": "TUM-DSE",
+        "repo": "fpga-nix",
+        "rev": "5db0c15e724729dd04e18914d41452a08e0650e9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "TUM-DSE",
+        "repo": "fpga-nix",
+        "type": "github"
+      }
+    },
     "fpgahog": {
       "inputs": {
         "fenix": "fenix",
         "flake-parts": "flake-parts",
         "nixpkgs": [
+          "coyote-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1792418464,
+        "narHash": "sha256-BNsuKBKcSA5EfkzzKvRRJKAte33Jlaq55r/av5u14Dw=",
+        "owner": "taugoust",
+        "repo": "fpgahog",
+        "rev": "5b43a4657c88aa4b04c2f54dad58970eeccedec4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "taugoust",
+        "ref": "main",
+        "repo": "fpgahog",
+        "type": "github"
+      }
+    },
+    "fpgahog_2": {
+      "inputs": {
+        "fenix": "fenix_4",
+        "flake-parts": "flake-parts_3",
+        "nixpkgs": [
+          "qshell",
           "coyote-nix",
           "nixpkgs"
         ]
@@ -1044,7 +1139,7 @@
     },
     "hosthog_2": {
       "inputs": {
-        "fenix": "fenix_4",
+        "fenix": "fenix_5",
         "flake-parts": [
           "qshell",
           "doctor-cluster-xilinx",
@@ -1700,19 +1795,21 @@
         "flake-utils": "flake-utils_3",
         "nixpkgs": "nixpkgs_5",
         "treefmt-nix": "treefmt-nix_5",
+        "verilator-nixpkgs": "verilator-nixpkgs",
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1791561012,
-        "narHash": "sha256-gRKzkvtXD5NKB0BTmCdSSEHjTGsbZS1XknxkFaE540c=",
-        "ref": "master",
-        "rev": "dedc1c8b61319ad531820986ca3c3a823e18e432",
-        "revCount": 179,
+        "lastModified": 1798008966,
+        "narHash": "sha256-ZG4RHJlVH92uucmiRls1g3FgEXMxWgiQPCPHb8nABa8=",
+        "ref": "fix/v80-static-floorplan-coyote-pin",
+        "rev": "e141e47304a8b60ef2c89c9ffe07c66781d32afe",
+        "revCount": 346,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "master",
+        "ref": "fix/v80-static-floorplan-coyote-pin",
+        "rev": "e141e47304a8b60ef2c89c9ffe07c66781d32afe",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
@@ -1790,6 +1887,23 @@
       }
     },
     "rust-analyzer-src_4": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1774948198,
+        "narHash": "sha256-oVPo0/3CXM/5uFKu1ZwP7osSV2tiQIFU09Y3UzNbm7g=",
+        "owner": "rust-lang",
+        "repo": "rust-analyzer",
+        "rev": "63b3eff38ef1c216480147dd53b0e4365d55f269",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rust-lang",
+        "ref": "nightly",
+        "repo": "rust-analyzer",
+        "type": "github"
+      }
+    },
+    "rust-analyzer-src_5": {
       "flake": false,
       "locked": {
         "lastModified": 1774948198,
@@ -2233,6 +2347,22 @@
       "original": {
         "owner": "pyproject-nix",
         "repo": "uv2nix",
+        "type": "github"
+      }
+    },
+    "verilator-nixpkgs": {
+      "locked": {
+        "lastModified": 1778003029,
+        "narHash": "sha256-q/nkKLDtHIyLjZpKhWk3cSK5IYsFqtMd6UtXF3ddjgA=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0c88e1f2bdb93d5999019e99cb0e61e1fe2af4c5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0c88e1f2bdb93d5999019e99cb0e61e1fe2af4c5",
         "type": "github"
       }
     },
