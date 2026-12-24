@@ -107,17 +107,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797865163,
-        "narHash": "sha256-5vFYM2nyN4YxfUpZsnpl7mctL3xI8N/fYtXkbNvwVUM=",
+        "lastModified": 1798098536,
+        "narHash": "sha256-nJUY+HNiHfvuEMgDIzZpywJbzZHpCnBoUoonG6kiczc=",
         "owner": "TUM-DSE",
         "repo": "coyote-nix",
-        "rev": "f23bdca9c5e7ab024d6d391a78176fa1248bcef7",
+        "rev": "74f24d95c466d4fb1d05a2f4f11cbef28dc3ba9d",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote-nix",
-        "rev": "f23bdca9c5e7ab024d6d391a78176fa1248bcef7",
+        "rev": "74f24d95c466d4fb1d05a2f4f11cbef28dc3ba9d",
         "type": "github"
       }
     },
@@ -997,16 +997,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1794425030,
-        "narHash": "sha256-UVjaU0TtUCaPCBWe6gyL6zGAmlmVjde7T4Z/DmUUUvM=",
+        "lastModified": 1798096443,
+        "narHash": "sha256-tITBAx26pMoEe52z5tLQSQJ4Y8uOmF3Oe8BOvg87ywM=",
         "owner": "TUM-DSE",
         "repo": "fpga-nix",
-        "rev": "5db0c15e724729dd04e18914d41452a08e0650e9",
+        "rev": "2125133a0c010f1b2bd2dcaeceee806e7c483859",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "fpga-nix",
+        "rev": "2125133a0c010f1b2bd2dcaeceee806e7c483859",
         "type": "github"
       }
     },
@@ -1799,17 +1800,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798008966,
-        "narHash": "sha256-ZG4RHJlVH92uucmiRls1g3FgEXMxWgiQPCPHb8nABa8=",
-        "ref": "fix/v80-static-floorplan-coyote-pin",
-        "rev": "e141e47304a8b60ef2c89c9ffe07c66781d32afe",
-        "revCount": 346,
+        "lastModified": 1798098565,
+        "narHash": "sha256-bKRYT+MEmF0DsNQOePLhGxCU2TRx8mcmO2W2LCqIvIQ=",
+        "ref": "fix/r5-shell-patched-plm",
+        "rev": "ca80b79c4b0bfb193cbc401ec6d6298f7d1125cf",
+        "revCount": 348,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "fix/v80-static-floorplan-coyote-pin",
-        "rev": "e141e47304a8b60ef2c89c9ffe07c66781d32afe",
+        "ref": "fix/r5-shell-patched-plm",
+        "rev": "ca80b79c4b0bfb193cbc401ec6d6298f7d1125cf",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
