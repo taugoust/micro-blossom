@@ -226,17 +226,17 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1798116323,
-        "narHash": "sha256-Ytr3V2r6jXMp64gglgzcvjsoZE4kFc8ZN2ui6V4rFaE=",
+        "lastModified": 1798119929,
+        "narHash": "sha256-FrJb3dyH9U6m1t8K6ZZ2BCqTaaWjX9xfgzLfOiND7QY=",
         "ref": "fix/versal-h2c-inflight-limit",
-        "rev": "139400fe6abfb5cdf326590dc1d19ff2f9e5693f",
-        "revCount": 1060,
+        "rev": "7b1bd19365376f59a3f3c6148cf55b8c9f65a918",
+        "revCount": 1062,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/coyote.git"
       },
       "original": {
         "ref": "fix/versal-h2c-inflight-limit",
-        "rev": "139400fe6abfb5cdf326590dc1d19ff2f9e5693f",
+        "rev": "7b1bd19365376f59a3f3c6148cf55b8c9f65a918",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/coyote.git"
       }
@@ -1801,17 +1801,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798118713,
-        "narHash": "sha256-SKM8ByHToShSBtBoAmtuErZMNDsJFGsjEAAJEz2trIA=",
+        "lastModified": 1798130302,
+        "narHash": "sha256-JP4BwpAhoGLj0hKp4WIKyHiH1pubk0Zq6JNYb6Sr0cM=",
         "ref": "fix/r5-h2c-inflight-limit",
-        "rev": "168c3cee2535b589ffea2e167b586e3a8ebcbd20",
-        "revCount": 350,
+        "rev": "6fe466f36dfd8e64cc4c8ed70cd78e7c8e119ef4",
+        "revCount": 351,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
         "ref": "fix/r5-h2c-inflight-limit",
-        "rev": "168c3cee2535b589ffea2e167b586e3a8ebcbd20",
+        "rev": "6fe466f36dfd8e64cc4c8ed70cd78e7c8e119ef4",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
