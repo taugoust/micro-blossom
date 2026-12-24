@@ -643,21 +643,21 @@ private:
   }
 
   void send_record(const std::vector<std::uint8_t> &record) {
-    const auto shape = shape_for_bytes(record.size());
+    // Validates the record against the packet storage bound.
+    static_cast<void>(shape_for_bytes(record.size()));
     std::memset(memory_, 0, packet_storage_bytes);
     std::memcpy(memory_, record.data(), record.size());
     thread_.clearCompleted();
-    for (std::size_t beat = 0; beat < shape.beats; ++beat) {
-      const auto length =
-          beat + 1 == shape.beats ? shape.final_bytes : beat_bytes;
-      coyote::localSg sg = {
-          .addr = memory_ + beat * beat_bytes,
-          .len = static_cast<std::uint32_t>(length),
-          .stream = 1,
-      };
-      thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg,
-                     beat + 1 == shape.beats);
-    }
+    // One LOCAL_READ per record. The FPGA consumes a record only once it is
+    // complete, and Coyote admits a bounded number of outstanding host reads
+    // whose credits return only when their data leaves the shell. Splitting a
+    // record into more reads than that bound deadlocks the transfer.
+    coyote::localSg sg = {
+        .addr = memory_,
+        .len = static_cast<std::uint32_t>(record.size()),
+        .stream = 1,
+    };
+    thread_.invoke(coyote::CoyoteOper::LOCAL_READ, sg, true);
     wait_for(coyote::CoyoteOper::LOCAL_READ);
   }
 
