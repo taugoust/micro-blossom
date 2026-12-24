@@ -346,6 +346,10 @@ static bool zero_bytes(const uint8_t *bytes, size_t length) {
 }
 
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+/* Rust decode timing record (src/cpu/r5-service-rust/src/decoder.rs). The volatile read
+ * after each decode keeps the record in the linked image for the debugger. */
+extern volatile const uint32_t MICROBLOSSOM_RUST_DECODE_TIMING[16];
+
 static bool rust_service_contract_matches(void) {
     const struct microblossom_rust_service_contract *contract =
         &microblossom_rust_service_contract;
@@ -609,6 +613,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
         rust_status = microblossom_rust_service_decode(
             &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES, count,
             edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count, operations);
+        (void)MICROBLOSSOM_RUST_DECODE_TIMING[0];
         if (rust_status != MICROBLOSSOM_DECODE_OK) {
             if (rust_status != MICROBLOSSOM_DECODE_INVALID_SYNDROME &&
                 rust_status != MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE &&
