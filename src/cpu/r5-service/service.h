@@ -51,6 +51,11 @@ bool microblossom_service_prepare_response_metadata(
     const struct cyt_provider_packet_metadata *request_metadata,
     struct cyt_provider_packet_metadata *response_metadata);
 
+/* Sets the beat count and beat ids of a response of response_bytes bytes. */
+bool microblossom_service_size_response_metadata(
+    struct cyt_provider_packet_metadata *response_metadata,
+    size_t response_bytes);
+
 bool microblossom_service_generation_current(
     const struct cyt_provider_status *status,
     uint32_t binding_generation,
