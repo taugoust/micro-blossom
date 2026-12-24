@@ -1420,7 +1420,7 @@ static void test_sized_request_matches_fixed_capacity(void) {
             packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, fixed_response,
             sizeof(fixed_response), fixed_status, edges, fixed_count,
             fixed_operations);
-        assert(fixed_length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+        assert(fixed_length == TEST_RESPONSE_MIN_BYTES + 2u * fixed_count);
 
         sized_length = build_sized_request(defect_count);
         reset_mmio();
