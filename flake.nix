@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=fix/coprocessor-send-enable-coyote-pin&rev=9a48f3aa84538cd8420df637d49576350de6ef89";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=fix/coprocessor-send-enable-coyote-pin&rev=c6faeeac30033365a49fdf8175c02b4b8f17c28a";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
