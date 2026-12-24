@@ -25,6 +25,19 @@ reset_handler:
     cpsid if
     setend le
 
+    /* The native loader initializes TCM ECC before entry. Establish exception
+     * stacks before any implementation-specific system-register access. */
+    cps #0x17
+    ldr sp, =__abt_stack_top
+    cps #0x1b
+    ldr sp, =__und_stack_top
+    cps #0x12
+    ldr sp, =__irq_stack_top
+    cps #0x11
+    ldr sp, =__fiq_stack_top
+    cps #0x13
+    ldr sp, =__svc_stack_top
+
     /* Delayed handoff must release a cold, cache-disabled R5. */
     dsb sy
     mrc p15, 0, r0, c1, c0, 0
@@ -36,15 +49,15 @@ reset_handler:
     bic r0, r0, #0x02000000
     bic r0, r0, #0x40000000
     mcr p15, 0, r0, c1, c0, 0
-    mov r0, #0
-    mcr p15, 0, r0, c12, c0, 0
+    /* Cortex-R5 selects low vectors with SCTLR.V, not a VBAR register. */
     mov r0, #0
     mcr p15, 0, r0, c7, c5, 0
     mcr p15, 0, r0, c7, c5, 6
     dsb sy
     isb sy
 
-    /* Initialize all BTCM words before using ECC-protected stacks or status. */
+    /* No stack frames are live yet. Clear BTCM before entering C; native
+     * loader initialization already made exception-stack accesses ECC-safe. */
     ldr r0, =0x00020000
     ldr r1, =0x00030000
     mov r2, #0
@@ -53,17 +66,6 @@ reset_handler:
     cmp r0, r1
     blo 0b
     dsb sy
-
-    cps #0x17
-    ldr sp, =__abt_stack_top
-    cps #0x1b
-    ldr sp, =__und_stack_top
-    cps #0x12
-    ldr sp, =__irq_stack_top
-    cps #0x11
-    ldr sp, =__fiq_stack_top
-    cps #0x13
-    ldr sp, =__svc_stack_top
 
     ldr r0, =__bss_start
     ldr r1, =__bss_end
@@ -80,7 +82,12 @@ reset_handler:
 .type undefined_handler, %function
 undefined_handler:
     mov r0, #1
+    /* Preserve the fault PC before C overwrites LR. This image is ARM-state;
+     * leave detail unknown if an unexpected Thumb-state exception occurs. */
+    mrs r2, spsr
+    tst r2, #0x20
     mov r1, #0
+    subeq r1, lr, #4
     mov r2, #0
     b r5_exception_trap
 

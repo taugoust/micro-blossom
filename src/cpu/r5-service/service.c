@@ -922,9 +922,9 @@ void r5_main(void) {
 __attribute__((noreturn)) void r5_exception_trap(uint32_t exception_class,
                                                  uint32_t fault_address,
                                                  uint32_t syndrome) {
-    (void)exception_class;
-    (void)fault_address;
-    (void)syndrome;
+    /* Publish the exception in the status record (phase 255: class, fault
+     * address or undefined-instruction PC, syndrome) before parking the core. */
+    record_status(255u, exception_class, fault_address, syndrome);
 #if defined(__arm__)
     for (;;) {
         __asm__ volatile("dsb sy\n\twfi" ::: "memory");
