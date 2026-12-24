@@ -6,12 +6,14 @@ MEMORY
 {
     ATCM (rx) : ORIGIN = 0x00000000, LENGTH = 0x00010000
     BTCM (rw) : ORIGIN = 0x00020000, LENGTH = 0x00010000
+    OCM (r) : ORIGIN = 0xFFFC0000, LENGTH = 0x00040000
 }
 
 PHDRS
 {
     text PT_LOAD FLAGS(5);
     data PT_LOAD FLAGS(6);
+    corr PT_LOAD FLAGS(4);
 }
 
 SECTIONS
@@ -42,6 +44,14 @@ SECTIONS
     .ARM.extab : { *(.ARM.extab* .gnu.linkonce.armextab.*) } > ATCM :text
     .ARM.exidx : { *(.ARM.exidx* .gnu.linkonce.armexidx.*) } > ATCM :text
     __atcm_end = .;
+
+    /* Correction predecessor table: too large for TCM, read-only, placed in OCM. */
+    .correction_table ORIGIN(OCM) : ALIGN(4)
+    {
+        __correction_table_start = .;
+        KEEP(*(.correction_table))
+        __correction_table_end = .;
+    } > OCM :corr
 
     .fixture_status ORIGIN(BTCM) (NOLOAD) : ALIGN(64)
     {
@@ -85,6 +95,7 @@ ASSERT(__atcm_limit == 0x00010000, "ATCM limit changed")
 ASSERT(__atcm_end <= __atcm_limit, "ATCM overflow")
 ASSERT(__btcm_start == 0x00020000, "BTCM origin changed")
 ASSERT(__btcm_limit == 0x00030000, "BTCM limit changed")
+ASSERT(__correction_table_start >= ORIGIN(OCM), "correction table must be in OCM")
 ASSERT(__fixture_status_start == __btcm_start, "status must begin at BTCM base")
 ASSERT((__fixture_status_end - __fixture_status_start) == 0x40, "status must be 64 bytes")
 ASSERT((__data_end - __data_start) == 0, "initialized writable data is forbidden")
