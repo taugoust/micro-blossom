@@ -121,6 +121,23 @@
         "type": "github"
       }
     },
+    "coyote-r5-transport": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798154156,
+        "narHash": "sha256-RvtVGcrVyN+3dHaN8BTYm6NxAdQZwXglLVTcw56Bz0M=",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "63fac395e4b6ff0c1356aae9aa689690639c8a50",
+        "type": "github"
+      },
+      "original": {
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "63fac395e4b6ff0c1356aae9aa689690639c8a50",
+        "type": "github"
+      }
+    },
     "coyoteDeltaBase": {
       "flake": false,
       "locked": {
@@ -1822,6 +1839,7 @@
           "coyote"
         ],
         "coyote-nix": "coyote-nix",
+        "coyote-r5-transport": "coyote-r5-transport",
         "crane": "crane_3",
         "doctor-cluster-xilinx": [
           "qshell",

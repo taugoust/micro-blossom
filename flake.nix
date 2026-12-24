@@ -15,6 +15,12 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-lpd-fast-clock&rev=3d1841b160ed44d0abdc72aeeded5b5969f53ac8";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
+    # Firmware only: the R5 provider transport from a Coyote feature branch. Only the
+    # transport firmware outputs read it, so the shell and applications keep `coyote`.
+    coyote-r5-transport = {
+      url = "github:TUM-DSE/coyote/63fac395e4b6ff0c1356aae9aa689690639c8a50";
+      flake = false;
+    };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
@@ -2230,7 +2236,7 @@
               __fiq_stack_top = "0x00030000";
             };
           };
-          r5ServiceIdentityFiles = [
+          r5ServiceOwnIdentityFiles = [
             ./src/cpu/r5-service/Makefile
             ./src/cpu/r5-service/check_r5_binary.py
             ./src/cpu/r5-service/linker.ld
@@ -2240,15 +2246,21 @@
             ./src/cpu/r5-service/microblossom_schema.h
             ./src/cpu/r5-service/startup.S
             ./src/qshell/tools/build_graph_service_contract.py
-            "${coyote}/sw/firmware/coprocessor/provider.c"
-            "${coyote}/sw/firmware/coprocessor/provider.h"
-            "${coyote}/sw/firmware/coprocessor/provider_internal.h"
-            "${coyote}/sw/firmware/coprocessor/provider_platform.h"
-            "${coyote}/sw/firmware/coprocessor/provider_protocol.h"
-            "${coyote}/sw/firmware/coprocessor/provider_transport_r5.c"
           ];
-          mkR5FirmwareEntry =
-            name: definition:
+          r5ProviderFileNames = [
+            "provider.c"
+            "provider.h"
+            "provider_internal.h"
+            "provider_platform.h"
+            "provider_protocol.h"
+            "provider_transport_r5.c"
+          ];
+          r5ServiceIdentityFilesFor =
+            providerRoot:
+            r5ServiceOwnIdentityFiles
+            ++ map (fileName: "${providerRoot}/sw/firmware/coprocessor/${fileName}") r5ProviderFileNames;
+          mkR5FirmwareEntryFor =
+            providerRoot: name: definition:
             let
               graphContract = graphServiceContracts.${name};
               contractRoot = "${graphContract}/share/microblossom/r5-service/${definition.spec.id}-v1";
@@ -2284,7 +2296,7 @@
                         definition.rustArchiveSha256
                     )
                   ]
-                  ++ map (path: builtins.hashFile "sha256" path) r5ServiceIdentityFiles
+                  ++ map (path: builtins.hashFile "sha256" path) (r5ServiceIdentityFilesFor providerRoot)
                 )
               );
               identityFlags = lib.concatStringsSep " " (
@@ -2301,7 +2313,7 @@
                 cp ${contractRoot}/microblossom_graph_contract.h "$out/"
                 cp ${contractRoot}/microblossom_graph.rs "$out/metadata/"
                 cp ${contractRoot}/graph-service-contract.json "$out/metadata/"
-                cp -r ${coyote}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
+                cp -r ${providerRoot}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
                 ${lib.optionalString (rustService != null) ''
                   mkdir -p "$out/rust-service"
                   cp ${rustService}/lib/libmicroblossom_r5_service.a \
@@ -2437,7 +2449,10 @@
                 runnerPackage
                 ;
             };
+          mkR5FirmwareEntry = mkR5FirmwareEntryFor coyote;
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
+          # Same firmware with the provider transport from the coyote-r5-transport input.
+          r5TransportFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-transport) r5ServiceDefinitions;
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -3271,6 +3286,8 @@
           microblossom-d3-r5-service-contract = legacyR5FirmwareEntry.graphContract;
           microblossom-d3-r5-service-source = r5ServiceSource;
           microblossom-d3-r5-service-firmware = r5ServiceFirmware;
+          microblossom-circuit-level-d3-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d3".firmware;
+          microblossom-circuit-level-d9-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d9".firmware;
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
