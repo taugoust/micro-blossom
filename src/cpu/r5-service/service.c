@@ -126,8 +126,9 @@ static struct service_status resident_status;
 /* Packet-sized and graph-sized storage lives in BTCM, never on the R5 stack. */
 static uint8_t request_packet[MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES];
 /* The provider-sized response buffer also stages a received record before its
- * declared length is checked against the smaller graph-specific request store. */
-static uint8_t response_packet[MICROBLOSSOM_PACKET_STORAGE_BYTES];
+ * declared length is checked against the smaller graph-specific request store.
+ * Word alignment lets the provider copy packets as blocks. */
+static uint8_t response_packet[MICROBLOSSOM_PACKET_STORAGE_BYTES] __attribute__((aligned(8)));
 static uint16_t correction_edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
 static struct cyt_provider_packet_metadata request_metadata;
 static struct cyt_provider_packet_metadata response_metadata;
