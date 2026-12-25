@@ -34,8 +34,8 @@ struct mmio_trace_entry {
 };
 
 static void *software_accelerator;
-/* The operation limit plus the accesses that prepare the accelerator. */
-static struct mmio_trace_entry mmio_trace[4096 + 3];
+/* The operation limit plus the accesses that prepare the accelerator (at most four). */
+static struct mmio_trace_entry mmio_trace[4096 + 4];
 static size_t mmio_trace_count;
 static unsigned reenter_mmio_call;
 static bool reentered;
@@ -534,8 +534,13 @@ enum cyt_provider_result cyt_provider_report_fault(cyt_provider *provider,
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
 static uint16_t production_singleton_operations;
 /* Accesses that verify and reset the accelerator before a decode through callbacks
- * (two reads and the reset write); they are not counted in the decode's operations. */
+ * (two reads and the reset write, and with offloading the clear of the accumulated growth
+ * before the reset, which a reset keeps); they are not counted in the decode's operations. */
+#if defined(MICROBLOSSOM_OFFLOADING)
+#define PREPARE_CALLS 4u
+#else
 #define PREPARE_CALLS 3u
+#endif
 
 /* An offloading accelerator matches isolated pairs itself, so the decoder
  * needs fewer MMIO operations for the same syndrome. */
@@ -563,9 +568,14 @@ static void assert_success_trace(uint16_t operations, uint16_t expected_operatio
     assert(operations >= 5u);
     assert(!mmio_trace[0].write && mmio_trace[0].offset == UINT16_C(0x000));
     assert(!mmio_trace[1].write && mmio_trace[1].offset == UINT16_C(0x008));
-    assert(mmio_trace[2].write && mmio_trace[2].offset == UINT16_C(0x010));
-    assert(mmio_trace[2].value == UINT32_C(0x24));
-    assert(mmio_trace[2].strobe == UINT8_C(0xff));
+#if defined(MICROBLOSSOM_OFFLOADING)
+    assert(mmio_trace[2].write && mmio_trace[2].offset == UINT16_C(0x018));
+    assert(mmio_trace[2].value == 0u && mmio_trace[2].strobe == UINT8_C(0x03));
+#endif
+    assert(mmio_trace[PREPARE_CALLS - 1u].write &&
+           mmio_trace[PREPARE_CALLS - 1u].offset == UINT16_C(0x010));
+    assert(mmio_trace[PREPARE_CALLS - 1u].value == UINT32_C(0x24));
+    assert(mmio_trace[PREPARE_CALLS - 1u].strobe == UINT8_C(0xff));
     /* The decode ends with the reset instruction; no readout follows a reset. */
     assert(mmio_trace[mmio_trace_count - 1u].write &&
            mmio_trace[mmio_trace_count - 1u].offset == UINT16_C(0x010) &&
@@ -594,12 +604,8 @@ static void assert_success_trace(uint16_t operations, uint16_t expected_operatio
         }
     }
     for (index = 0u; index < sizeof(seen) / sizeof(seen[0]); ++index) {
-#if defined(MICROBLOSSOM_OFFLOADING)
-        /* The offloading readout keeps the accumulated growth: no clear write (offset 0x018). */
-        if (exact_aperture[index] == UINT16_C(0x018)) {
-            continue;
-        }
-#endif
+        /* With offloading the readouts keep the accumulated growth; the only clear write
+         * (0x018) is the preparation's. */
         assert(seen[index]);
     }
 }

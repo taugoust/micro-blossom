@@ -244,9 +244,18 @@ impl CallbackDriver {
     }
 
     /// Zeroes the accelerator's accumulated growth (offloading): one store of the clear
-    /// register, not counted in the decode's operations. Issued before a reset, so the reset
-    /// is issued with, and its response writes back, the cleared value.
-    fn clear_accumulated_growth(&mut self) {
+    /// register, issued before a reset, so the reset is issued with, and its response writes
+    /// back, the cleared value. `counted`: an operation like the others (the preparation,
+    /// whose operations a failed preparation reports); otherwise not one of the decode's
+    /// operations.
+    fn clear_accumulated_growth(&mut self, counted: bool) {
+        if counted {
+            if self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {
+                self.grown_total = 0;
+                self.grown_read = 0;
+            }
+            return;
+        }
         if self.fault.is_some() {
             return;
         }
@@ -721,7 +730,7 @@ fn decode_with_workspace(
         }
         if KEEP_ACCUMULATED_GROWTH {
             // The accumulator holds whatever earlier decodes left (a reset keeps it).
-            workspace.dual.driver.driver.clear_accumulated_growth();
+            workspace.dual.driver.driver.clear_accumulated_growth(true);
         }
         workspace.dual.reset();
         if let Some(status) = workspace.dual.driver.driver.status() {
@@ -871,7 +880,7 @@ fn decode_with_workspace(
         && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
     {
         // The total this decode read last carries into the next one (a reset keeps it).
-        workspace.dual.driver.driver.clear_accumulated_growth();
+        workspace.dual.driver.driver.clear_accumulated_growth(false);
     }
     workspace.dual.reset();
     if let Some(status) = workspace.dual.driver.driver.status() {

@@ -65,7 +65,7 @@ pub(crate) struct SoftwareAccelerator {
     pub(crate) hardware_num_layers: u8,
     /// The accelerator's maximum-growth register (16 bits, as the RTL holds it).
     maximum_growth: u16,
-    /// The accumulated growth since the last reset or clear, reported by each readout.
+    /// The accumulated growth since the last clear (a reset keeps it), reported by each readout.
     accumulated_growth: u16,
     pending_readout: Option<(u64, u64)>,
     pub(crate) stuck_growth: bool,
@@ -193,7 +193,10 @@ impl SoftwareAccelerator {
                 if instruction == 0x24 {
                     DualStacklessDriver::reset(&mut self.driver);
                     self.pending_readout = None;
-                    self.accumulated_growth = 0;
+                    // The RTL clears the accumulated growth when the reset is issued, but the
+                    // reset's response writes back the value it was issued with
+                    // (MicroBlossomBus: grown + tag.accumulatedGrown), so a reset keeps it.
+                    // Only the clear register (0x018) zeroes it.
                     self.maximum_growth = CompactWeight::MAX as u16;
                     return Ok(());
                 }
