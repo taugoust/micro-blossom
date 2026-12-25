@@ -15,6 +15,14 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-combined-readonly-data-region&rev=1fb3d168a22b7e2dab834ee5c0586386942bf89c";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
+    # Firmware only: the R5 provider with posted stores, a completion barrier before loads and
+    # no reads past the packet end, on the direct-window Coyote base 15e7ee50 (branch
+    # feat/r5-direct-provider-tx-defaults, before its stage-defaults commits). Only the R5
+    # service firmware reads it; the shell and applications keep `coyote`.
+    coyote-r5-posted-stores = {
+      url = "github:TUM-DSE/coyote/6be123fc066a6f6ce676d89ea4c16ebec5dae5e6";
+      flake = false;
+    };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
@@ -2270,13 +2278,15 @@
             ./src/cpu/r5-service/microblossom_schema.h
             ./src/cpu/r5-service/startup.S
             ./src/qshell/tools/build_graph_service_contract.py
-            "${coyote}/sw/firmware/coprocessor/provider.c"
-            "${coyote}/sw/firmware/coprocessor/provider.h"
-            "${coyote}/sw/firmware/coprocessor/provider_internal.h"
-            "${coyote}/sw/firmware/coprocessor/provider_platform.h"
-            "${coyote}/sw/firmware/coprocessor/provider_protocol.h"
-            "${coyote}/sw/firmware/coprocessor/provider_transport_r5.c"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider.c"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider.h"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_internal.h"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_platform.h"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_protocol.h"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5.c"
           ];
+          # Provider firmware source for the R5 service firmware (firmware-only input).
+          r5ProviderRoot = inputs.coyote-r5-posted-stores;
           mkR5FirmwareEntry =
             name: definition:
             let
@@ -2332,7 +2342,7 @@
                 cp ${contractRoot}/microblossom_graph_contract.h "$out/"
                 cp ${contractRoot}/microblossom_graph.rs "$out/metadata/"
                 cp ${contractRoot}/graph-service-contract.json "$out/metadata/"
-                cp -r ${coyote}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
+                cp -r ${r5ProviderRoot}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
                 ${lib.optionalString (rustService != null) ''
                   mkdir -p "$out/rust-service"
                   cp ${rustService}/lib/libmicroblossom_r5_service.a \
