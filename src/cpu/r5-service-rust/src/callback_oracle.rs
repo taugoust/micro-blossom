@@ -452,7 +452,11 @@ fn callback_accelerator_matches_solver_serial_corpus() {
         let mut accelerator = SoftwareAccelerator::new();
         let (status, corrections, operations) = decode(&mut accelerator, case.defects);
         assert_eq!(status, MICROBLOSSOM_DECODE_OK, "{}", case.name);
-        assert!(operations > 0, "{}: no MMIO operations", case.name);
+        assert!(
+            operations > 0 || case.defects.is_empty(),
+            "{}: no MMIO operations",
+            case.name
+        );
         assert_semantic_correction(&initializer, case, &corrections);
         reference_blossom_cases += usize::from(case.expect_blossom);
         if !case.defects.is_empty() {
