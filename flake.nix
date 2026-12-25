@@ -28,6 +28,13 @@
       url = "github:TUM-DSE/coyote/5262ac42402b5f1f9be2769e59c281782c8c3977";
       flake = false;
     };
+    # Firmware only: the R5 provider with the cached MMIO token and status-word results, on
+    # the direct-window Coyote base (branch perf/r5-provider-fewer-reads). Only the R5 service
+    # firmware outputs read it; the shell and applications keep `coyote`.
+    coyote-r5-fewer-reads = {
+      url = "github:TUM-DSE/coyote/23f0c240d923ee5b8d2b58c33c84afc6c802ac90";
+      flake = false;
+    };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
@@ -2462,7 +2469,7 @@
                 runnerPackage
                 ;
             };
-          mkR5FirmwareEntry = mkR5FirmwareEntryFor coyote;
+          mkR5FirmwareEntry = mkR5FirmwareEntryFor inputs.coyote-r5-fewer-reads;
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
           # Same firmware with the provider transport from the coyote-r5-transport input.
           r5TransportFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-transport) r5ServiceDefinitions;
