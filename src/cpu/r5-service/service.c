@@ -689,6 +689,16 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
             return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, edges,
                                   edge_capacity, edge_count);
         }
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+        /* The service step's decode reaches the accelerator through the direct window
+         * itself: one device access per register operation, no callbacks. */
+        if (edges_zeroed) {
+            rust_status = microblossom_rust_service_decode_window(
+                RPU_ACCELERATOR_BASE, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count, operations);
+            service_timing_mmio_operations = *operations;
+        } else
+#endif
         rust_status = edges_zeroed
                           ? microblossom_rust_service_decode_zeroed(
                                 &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,

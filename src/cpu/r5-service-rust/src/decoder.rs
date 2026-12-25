@@ -61,26 +61,94 @@ impl DriverFault {
 
 struct CallbackDriver {
     mmio: MicroblossomRustMmio,
+    /// Base address of a memory-mapped accelerator window, or 0 when the accelerator is
+    /// reached through the `mmio` callbacks.
+    window: usize,
     operations: u32,
     fault: Option<DriverFault>,
+}
+
+/// Accesses to a memory-mapped accelerator register window (device memory, one access per
+/// register operation, in program order).
+mod window {
+    /// One 64-bit load of an 8-byte aligned register.
+    #[inline(always)]
+    pub(super) unsafe fn read64(address: usize) -> u64 {
+        unsafe { core::ptr::read_volatile(address as *const u64) }
+    }
+
+    /// Two adjacent 8-byte aligned registers with one load instruction (LDM of four words
+    /// on Arm): the window sees the four 32-bit words in address order, as two 64-bit loads
+    /// would deliver them.
+    #[inline(always)]
+    pub(super) unsafe fn read64_pair(address: usize) -> (u64, u64) {
+        #[cfg(target_arch = "arm")]
+        {
+            let (w0, w1, w2, w3): (u32, u32, u32, u32);
+            unsafe {
+                core::arch::asm!(
+                    "ldm {base}, {{r0, r1, r2, r3}}",
+                    base = in(reg) address,
+                    out("r0") w0,
+                    out("r1") w1,
+                    out("r2") w2,
+                    out("r3") w3,
+                    options(nostack, preserves_flags)
+                );
+            }
+            (
+                w0 as u64 | (w1 as u64) << 32,
+                w2 as u64 | (w3 as u64) << 32,
+            )
+        }
+        #[cfg(not(target_arch = "arm"))]
+        unsafe {
+            (read64(address), read64(address + 8))
+        }
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn write32(address: usize, value: u32) {
+        unsafe { core::ptr::write_volatile(address as *mut u32, value) }
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn write16(address: usize, value: u16) {
+        unsafe { core::ptr::write_volatile(address as *mut u16, value) }
+    }
 }
 
 impl CallbackDriver {
     const fn new() -> Self {
         Self {
             mmio: MicroblossomRustMmio::empty(),
+            window: 0,
             operations: 0,
             fault: None,
         }
     }
 
-    fn begin(&mut self, mmio: MicroblossomRustMmio) {
-        self.mmio = mmio;
+    fn begin(&mut self, aperture: Aperture) {
         self.operations = 0;
         self.fault = None;
-        if self.mmio.context.is_null() || self.mmio.read64.is_none() || self.mmio.write64.is_none()
-        {
-            self.fail(DriverFault::Accelerator);
+        match aperture {
+            Aperture::Callbacks(mmio) => {
+                self.mmio = mmio;
+                self.window = 0;
+                if self.mmio.context.is_null()
+                    || self.mmio.read64.is_none()
+                    || self.mmio.write64.is_none()
+                {
+                    self.fail(DriverFault::Accelerator);
+                }
+            }
+            Aperture::Window(base) => {
+                self.mmio = MicroblossomRustMmio::empty();
+                self.window = base;
+                if base == 0 || base % 8 != 0 {
+                    self.fail(DriverFault::Accelerator);
+                }
+            }
         }
     }
 
@@ -106,6 +174,9 @@ impl CallbackDriver {
         if !self.account_operation() {
             return None;
         }
+        if self.window != 0 {
+            return Some(unsafe { window::read64(self.window + offset as usize) });
+        }
         let Some(callback) = self.mmio.read64 else {
             self.fail(DriverFault::Accelerator);
             return None;
@@ -123,6 +194,20 @@ impl CallbackDriver {
     fn write64(&mut self, offset: u16, value: u64, strobe: u8) -> bool {
         if !self.account_operation() {
             return false;
+        }
+        if self.window != 0 {
+            // Each accelerator write is one store. Instruction words are below 2^32 and the
+            // growth fields are 16 bits; the high word is never written.
+            let address = self.window + offset as usize;
+            if strobe == 0xff && value >> 32 == 0 {
+                unsafe { window::write32(address, value as u32) };
+            } else if strobe == 0x03 && value <= u16::MAX as u64 {
+                unsafe { window::write16(address, value as u16) };
+            } else {
+                self.fail(DriverFault::Accelerator);
+                return false;
+            }
+            return true;
         }
         let Some(callback) = self.mmio.write64 else {
             self.fail(DriverFault::Accelerator);
@@ -169,11 +254,23 @@ impl CallbackDriver {
         valid
     }
 
+    /// The readout pair (low, high): two register operations, which a window serves with
+    /// one load instruction.
+    fn read_readout(&mut self) -> Option<(u64, u64)> {
+        if self.window != 0 {
+            if !self.account_operation() || !self.account_operation() {
+                return None;
+            }
+            const _: () = assert!(MMIO_READOUT_HIGH == MMIO_READOUT_LOW + 8);
+            return Some(unsafe { window::read64_pair(self.window + MMIO_READOUT_LOW as usize) });
+        }
+        let low = self.read64(MMIO_READOUT_LOW)?;
+        let high = self.read64(MMIO_READOUT_HIGH)?;
+        Some((low, high))
+    }
+
     fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
-        let Some(low) = self.read64(MMIO_READOUT_LOW) else {
-            return (CompactObstacle::None, 0);
-        };
-        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
+        let Some((low, high)) = self.read_readout() else {
             return (CompactObstacle::None, 0);
         };
         if !self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {
@@ -507,8 +604,17 @@ pub struct DecodeOutcome {
     pub operations: u16,
 }
 
+/// How the decode reaches the accelerator.
+#[derive(Clone, Copy)]
+pub enum Aperture {
+    /// Through the caller's register callbacks.
+    Callbacks(MicroblossomRustMmio),
+    /// Through a memory-mapped register window at this base address.
+    Window(usize),
+}
+
 pub fn decode(
-    mmio: MicroblossomRustMmio,
+    aperture: Aperture,
     defects_le: &[u8],
     defect_count: usize,
     correction_edges: &mut [u16],
@@ -520,7 +626,7 @@ pub fn decode(
         return outcome(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, 0, 0);
     };
     let workspace = unsafe { initialized_workspace() };
-    decode_with_workspace(workspace, mmio, defects_le, defect_count, correction_edges)
+    decode_with_workspace(workspace, aperture, defects_le, defect_count, correction_edges)
 }
 
 /// Initializes the decoder workspace if no decode has done so yet, so that the first
@@ -548,7 +654,7 @@ unsafe fn initialized_workspace() -> &'static mut ServiceWorkspace {
 
 fn decode_with_workspace(
     workspace: &mut ServiceWorkspace,
-    mmio: MicroblossomRustMmio,
+    aperture: Aperture,
     defects_le: &[u8],
     defect_count: usize,
     correction_edges: &mut [u16],
@@ -574,7 +680,7 @@ fn decode_with_workspace(
 
     let expected_weight_bits = workspace.expected_weight_bits;
     let driver = &mut workspace.dual.driver.driver;
-    driver.begin(mmio);
+    driver.begin(aperture);
     if !driver.verify_hardware(expected_weight_bits) {
         return outcome(
             driver

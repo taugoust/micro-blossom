@@ -129,7 +129,7 @@ pub unsafe extern "C" fn microblossom_rust_service_decode(
 ) -> u16 {
     unsafe {
         service_decode(
-            mmio,
+            ApertureSource::Callbacks(mmio),
             defects_le,
             defect_count,
             correction_edges,
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn microblossom_rust_service_decode_zeroed(
 ) -> u16 {
     unsafe {
         service_decode(
-            mmio,
+            ApertureSource::Callbacks(mmio),
             defects_le,
             defect_count,
             correction_edges,
@@ -172,6 +172,45 @@ pub unsafe extern "C" fn microblossom_rust_service_decode_zeroed(
             false,
         )
     }
+}
+
+/// `microblossom_rust_service_decode_zeroed` with the accelerator reached through a
+/// memory-mapped register window at `window_base` instead of callbacks: each register
+/// operation is one device access (a 64-bit load, a 32-bit or 16-bit store), and the
+/// readout pair is read with one load instruction. The operation count is the same as
+/// through callbacks.
+///
+/// # Safety
+///
+/// As for `microblossom_rust_service_decode_zeroed`, with `window_base` the 8-byte
+/// aligned base of the accelerator's register window in device memory.
+#[no_mangle]
+pub unsafe extern "C" fn microblossom_rust_service_decode_window(
+    window_base: usize,
+    defects_le: *const u8,
+    defect_count: u16,
+    correction_edges: *mut u16,
+    correction_capacity: u16,
+    correction_count: *mut u16,
+    operations: *mut u16,
+) -> u16 {
+    unsafe {
+        service_decode(
+            ApertureSource::Window(window_base),
+            defects_le,
+            defect_count,
+            correction_edges,
+            correction_capacity,
+            correction_count,
+            operations,
+            false,
+        )
+    }
+}
+
+enum ApertureSource {
+    Callbacks(*const MicroblossomRustMmio),
+    Window(usize),
 }
 
 /// Initializes the decoder workspace ahead of the first decode (idempotent). Returns
@@ -189,7 +228,7 @@ pub extern "C" fn microblossom_rust_service_prepare() -> u16 {
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn service_decode(
-    mmio: *const MicroblossomRustMmio,
+    source: ApertureSource,
     defects_le: *const u8,
     defect_count: u16,
     correction_edges: *mut u16,
@@ -216,8 +255,11 @@ unsafe fn service_decode(
         }
     }
 
-    if mmio.is_null()
-        || !is_aligned(mmio)
+    let callbacks_invalid = match source {
+        ApertureSource::Callbacks(mmio) => mmio.is_null() || !is_aligned(mmio),
+        ApertureSource::Window(base) => base == 0 || base % 8 != 0,
+    };
+    if callbacks_invalid
         || correction_count.is_null()
         || !is_aligned(correction_count)
         || operations.is_null()
@@ -239,8 +281,12 @@ unsafe fn service_decode(
     };
     let corrections =
         unsafe { slice::from_raw_parts_mut(correction_edges, graph::MAX_CORRECTION_EDGES) };
+    let aperture = match source {
+        ApertureSource::Callbacks(mmio) => decoder::Aperture::Callbacks(unsafe { mmio.read() }),
+        ApertureSource::Window(base) => decoder::Aperture::Window(base),
+    };
     let outcome = decoder::decode(
-        unsafe { mmio.read() },
+        aperture,
         defects,
         usize::from(defect_count),
         corrections,
