@@ -621,7 +621,17 @@ bool microblossom_service_provider_compatible(
            identity->endpoint_generation != 0u;
 }
 
+static inline __attribute__((always_inline)) bool generation_current(
+    const struct cyt_provider_status *status, uint32_t binding_generation,
+    uint32_t endpoint_generation);
+
 bool microblossom_service_generation_current(
+    const struct cyt_provider_status *status, uint32_t binding_generation,
+    uint32_t endpoint_generation) {
+    return generation_current(status, binding_generation, endpoint_generation);
+}
+
+static inline __attribute__((always_inline)) bool generation_current(
     const struct cyt_provider_status *status, uint32_t binding_generation,
     uint32_t endpoint_generation) {
     return status != (const void *)0 && binding_generation != 0u &&
@@ -643,14 +653,14 @@ static enum cyt_provider_result service_read_bound_status(
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
-    *current = microblossom_service_generation_current(status, binding_generation,
+    *current = generation_current(status, binding_generation,
                                                        endpoint_generation);
     if (*current) {
         return CYT_PROVIDER_OK;
     }
     result = cyt_provider_read_status(provider, status);
     if (result == CYT_PROVIDER_OK) {
-        *current = microblossom_service_generation_current(status, binding_generation,
+        *current = generation_current(status, binding_generation,
                                                            endpoint_generation);
     }
     return result;
@@ -696,10 +706,22 @@ bool microblossom_service_prepare_response_metadata(
     }
     output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
     /* The response beats carry the request's identity, the entries after them are zero:
-     * one pass over the identity array. */
-    fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
-    clear_packet_bytes(output->beat_id + MICROBLOSSOM_RESPONSE_BEATS,
-                       sizeof(output->beat_id) - MICROBLOSSOM_RESPONSE_BEATS);
+     * one pass over the identity array, a word at a time where it is word-aligned. */
+    if (((uintptr_t)output->beat_id & 3u) == 0u &&
+        MICROBLOSSOM_RESPONSE_BEATS % 4u == 0u && sizeof(output->beat_id) % 4u == 0u) {
+        const packet_word pattern = UINT32_C(0x01010101) * packet_id;
+        packet_word *ids = (packet_word *)output->beat_id;
+        for (beat = 0u; beat < MICROBLOSSOM_RESPONSE_BEATS / 4u; ++beat) {
+            ids[beat] = pattern;
+        }
+        for (; beat < sizeof(output->beat_id) / 4u; ++beat) {
+            ids[beat] = 0u;
+        }
+    } else {
+        fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
+        clear_packet_bytes(output->beat_id + MICROBLOSSOM_RESPONSE_BEATS,
+                           sizeof(output->beat_id) - MICROBLOSSOM_RESPONSE_BEATS);
+    }
     return true;
 }
 
