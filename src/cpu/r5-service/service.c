@@ -1149,32 +1149,37 @@ static enum microblossom_service_step_result serve_request(
     size_t response_length;
     uint16_t edge_count = 0u;
     uint16_t operations = 0u;
-    uint16_t decode_status;
+    uint16_t decode_status = MICROBLOSSOM_DECODE_MALFORMED_RECORD;
     bool partial = false;
     uint32_t marks[SERVICE_TIMING_PHASES + 1u];
+#if PARTIAL_RECEIVE
+    uint16_t count = 0u;
+    bool syndrome_valid = false;
+#endif
 
     marks[0] = 0u;
     marks[1] = service_cycles();
 #if PARTIAL_RECEIVE
-    result = cyt_provider_receive_head(runtime->provider, &request_receive);
-    if (result == CYT_PROVIDER_WOULD_BLOCK) {
-        return MICROBLOSSOM_SERVICE_WAITING;
-    }
+    /* The request is expected to have the graph's size: its head registers are read with
+     * the rest of the record, and a packet of another size takes the whole-packet path. */
+    result = cyt_provider_receive_expect(runtime->provider, &request_receive,
+                                         MICROBLOSSOM_REQUEST_PACKET_BYTES);
     if (result != CYT_PROVIDER_OK) {
         record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);
         service_provider_failure(runtime, result);
         return MICROBLOSSOM_SERVICE_JOB_FAILED;
     }
-    partial = request_receive.bytes == MICROBLOSSOM_REQUEST_PACKET_BYTES &&
-              request_receive.beats == MICROBLOSSOM_REQUEST_BEATS;
-    if (partial) {
-        uint16_t count = 0u;
-        bool syndrome_valid;
+    partial = true;
+    {
         result = receive_syndrome_first(runtime->provider, &count);
 #if !MICROBLOSSOM_RECEIVE_OVERLAP
         if (result == CYT_PROVIDER_OK) {
             result = cyt_provider_receive_finish(runtime->provider, &request_receive,
                                                  &request_metadata);
+        }
+        if (result == CYT_PROVIDER_WOULD_BLOCK) {
+            clear_packet_bytes(response_packet, MICROBLOSSOM_REQUEST_PACKET_BYTES);
+            return MICROBLOSSOM_SERVICE_WAITING;
         }
 #endif
         if (result != CYT_PROVIDER_OK) {
@@ -1200,7 +1205,13 @@ static enum microblossom_service_step_result serve_request(
         /* The syndrome is complete; the header and padding are checked once they arrive.
          * correction_edges is all zero here, and response_packet is zero outside the
          * received words (job storage invariant, clear_sent_job_storage). */
+#if !MICROBLOSSOM_RECEIVE_OVERLAP
+        if (request_receive.expected_size) {
+            syndrome_valid = request_syndrome_valid(response_packet, count);
+        }
+#else
         syndrome_valid = request_syndrome_valid(response_packet, count);
+#endif
         decode_status = MICROBLOSSOM_DECODE_INVALID_SYNDROME;
         if (syndrome_valid) {
             decode_status = decode_request(runtime->provider, response_packet,
@@ -1212,12 +1223,27 @@ static enum microblossom_service_step_result serve_request(
 #if MICROBLOSSOM_RECEIVE_OVERLAP
         result = cyt_provider_receive_finish(runtime->provider, &request_receive,
                                              &request_metadata);
+        if (result == CYT_PROVIDER_WOULD_BLOCK) {
+            /* The queue was flushed under the receive: drop the decode. */
+            clear_sent_job_storage(MICROBLOSSOM_REQUEST_PACKET_BYTES, edge_count);
+            (void)cyt_provider_set_idle(runtime->provider, true);
+            return MICROBLOSSOM_SERVICE_WAITING;
+        }
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);
             service_provider_failure(runtime, result);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
 #endif
+    }
+    if (partial && !request_receive.expected_size) {
+        /* Another size: the words and any decode are not this packet's. */
+        clear_sent_job_storage(MICROBLOSSOM_REQUEST_PACKET_BYTES, edge_count);
+        edge_count = 0u;
+        operations = 0u;
+        partial = false;
+    }
+    if (partial) {
         result = cyt_provider_receive_pop(runtime->provider, &request_receive);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);

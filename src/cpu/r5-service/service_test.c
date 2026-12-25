@@ -419,29 +419,41 @@ enum cyt_provider_result cyt_provider_read_status_block(
  * read covers arrive at finish, and words never asked for are never written. */
 enum cyt_provider_result cyt_provider_receive_head(
     cyt_provider *provider, struct cyt_provider_receive *receive) {
+    (void)provider;
+    (void)receive;
+    assert(false && "the service expects the request size instead");
+    return CYT_PROVIDER_PROTOCOL_ERROR;
+}
+
+/* The head registers come with the started reads: finish reports the packet's size. */
+enum cyt_provider_result cyt_provider_receive_expect(
+    cyt_provider *provider, struct cyt_provider_receive *receive, uint32_t bytes) {
     assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(bytes == MICROBLOSSOM_REQUEST_PACKET_BYTES);
     ++mock.receive_calls;
-    mock.head_valid = false;
+    mock.head_valid = true;
     mock.started = false;
     mock.popped = false;
     memset(mock.word_reads, 0, sizeof(mock.word_reads));
-    if (mock.receive_result != CYT_PROVIDER_OK) {
-        return mock.receive_result;
-    }
-    receive->token = UINT32_C(0x55);
-    receive->generation = mock.status.binding_generation;
-    receive->beats = (uint32_t)mock.receive_metadata.beat_count;
-    receive->bytes = (uint32_t)mock.receive_length;
-    mock.head_valid = true;
+    receive->bytes = bytes;
+    receive->beats = (bytes + 63u) / 64u;
+    receive->expected_size = true;
+    receive->token = 0u;
     return CYT_PROVIDER_OK;
 }
 
 static void copy_received_words(uint8_t *buffer, struct cyt_provider_word_range range) {
     size_t word;
     assert(mock.head_valid && !mock.popped);
-    assert(range.words != 0u && ((size_t)range.first + range.words) * 4u <= mock.receive_length);
+    assert(range.words != 0u &&
+           ((size_t)range.first + range.words) * 4u <= MICROBLOSSOM_REQUEST_PACKET_BYTES);
     for (word = range.first; word < (size_t)range.first + range.words; ++word) {
-        memcpy(buffer + 4u * word, packet + 4u * word, 4u);
+        /* words past the packet end read as zero */
+        if (4u * word < mock.receive_length) {
+            memcpy(buffer + 4u * word, packet + 4u * word, 4u);
+        } else {
+            memset(buffer + 4u * word, 0, 4u);
+        }
         ++mock.word_reads[word];
     }
 }
@@ -479,13 +491,24 @@ enum cyt_provider_result cyt_provider_receive_finish(
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     assert(receive != (void *)0 && mock.started);
     mock.started = false;
+    if (mock.receive_result != CYT_PROVIDER_OK) {
+        return mock.receive_result;
+    }
     if (mock.finish_result != CYT_PROVIDER_OK) {
         return mock.finish_result;
     }
     for (index = 0u; index < mock.start_count; ++index) {
         copy_received_words(mock.start_buffer, mock.start_ranges[index]);
     }
-    *metadata = mock.receive_metadata;
+    receive->token = UINT32_C(0x55);
+    receive->generation = mock.status.binding_generation;
+    receive->beats = (uint32_t)mock.receive_metadata.beat_count;
+    receive->bytes = (uint32_t)mock.receive_length;
+    receive->expected_size = mock.receive_length == MICROBLOSSOM_REQUEST_PACKET_BYTES &&
+                             mock.receive_metadata.beat_count == MICROBLOSSOM_REQUEST_BEATS;
+    if (receive->expected_size) {
+        *metadata = mock.receive_metadata;
+    }
     return CYT_PROVIDER_OK;
 }
 
@@ -1569,6 +1592,23 @@ static void test_runtime_partial_receive(void) {
 #endif
     build_request(1u);
     assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+
+    /* A shorter packet: the speculative words and decode are dropped, the whole-packet
+     * path rejects it, and the next request is served from clean job storage. */
+    build_request(4u);
+    mock.receive_result = CYT_PROVIDER_OK;
+    mock.receive_length = 100u;
+    mock.receive_metadata.beat_count = 2u;
+    mock.whole_receive_calls = 0u;
+    mock.send_calls = 0u;
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_JOB_FAILED);
+    assert(mock.whole_receive_calls == 1u && mock.send_calls == 0u);
+    mock.receive_length = MICROBLOSSOM_REQUEST_PACKET_BYTES;
+    mock.receive_metadata.beat_count = MICROBLOSSOM_REQUEST_BEATS;
+    build_request(2u);
+    (void)serve_and_compare(&runtime);
+    assert(mock.whole_receive_calls == 1u);
 
     /* A failed read of the rest: no pop, no response, the provider is reopened. */
     build_request(1u);
