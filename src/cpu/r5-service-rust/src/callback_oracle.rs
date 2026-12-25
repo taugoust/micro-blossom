@@ -152,7 +152,7 @@ pub(crate) struct SoftwareAccelerator {
     hardware_num_layers: u8,
     /// The accelerator's maximum-growth register (16 bits, as the RTL holds it).
     maximum_growth: u16,
-    /// The accumulated growth since the last reset or clear, reported by each readout.
+    /// The accumulated growth since the last clear (a reset keeps it), reported by each readout.
     accumulated_growth: u16,
     pending_readout: Option<(u64, u64)>,
     /// edges the model matched by itself before the last reset
@@ -162,6 +162,8 @@ pub(crate) struct SoftwareAccelerator {
     set_blossom_writes: u32,
     stuck_growth: bool,
     aperture: BTreeSet<u16>,
+    /// growth reported over the model's lifetime, clears and resets included
+    total_growth: u64,
 }
 
 impl SoftwareAccelerator {
@@ -188,6 +190,7 @@ impl SoftwareAccelerator {
             set_blossom_writes: 0,
             stuck_growth: false,
             aperture: BTreeSet::new(),
+            total_growth: 0,
         }
     }
 
@@ -214,6 +217,7 @@ impl SoftwareAccelerator {
             return Err(());
         }
         self.accumulated_growth = self.accumulated_growth.wrapping_add(grown as u16);
+        self.total_growth += grown as u64;
         let mut node_1 = u16::MAX;
         let mut node_2 = u16::MAX;
         let mut touch_1 = u16::MAX;
@@ -303,7 +307,10 @@ impl SoftwareAccelerator {
                 if instruction == 0x24 {
                     self.last_pre_matching = self.driver.pre_matching_edges();
                     DualStacklessDriver::reset(&mut self.driver);
-                    self.accumulated_growth = 0;
+                    // The RTL clears the accumulated growth when the reset is issued, but the
+                    // reset's response writes back the value it was issued with
+                    // (MicroBlossomBus: grown + tag.accumulatedGrown), so a reset keeps it.
+                    // Only the clear register (0x018) zeroes it.
                     self.maximum_growth = CompactWeight::MAX as u16;
                     return Ok(());
                 }
@@ -496,6 +503,33 @@ fn assert_semantic_correction(
     );
 }
 
+/// One accelerator decodes the corpus over and over. A reset keeps the accumulated growth
+/// (as the RTL does), so without its clears the decoder's growth total would pass
+/// CompactWeight::MAX after enough decodes and the decode would fail closed; every round must
+/// give the first round's results.
+#[test]
+fn repeated_decodes_keep_their_results() {
+    let mut accelerator = SoftwareAccelerator::new();
+    let cases: Vec<_> = corpus().iter().filter(|case| !case.defects.is_empty()).collect();
+    let first: Vec<_> = cases.iter().map(|case| decode(&mut accelerator, case.defects)).collect();
+    assert!(accelerator.total_growth > 0, "the corpus does not grow");
+    let mut round = 1usize;
+    // Until the lifetime growth is twice what a 16-bit accumulator kept across decodes
+    // would allow.
+    while accelerator.total_growth <= 2 * CompactWeight::MAX as u64 {
+        for (case, expected) in cases.iter().zip(&first) {
+            let result = decode(&mut accelerator, case.defects);
+            assert_eq!(&result, expected, "{} round {round}", case.name);
+        }
+        round += 1;
+    }
+    println!(
+        "MICROBLOSSOM_R5_REPEATED_DECODE_PASS graph={} rounds={round} growth={}",
+        graph::GRAPH_ID,
+        accelerator.total_growth
+    );
+}
+
 #[test]
 fn callback_accelerator_matches_solver_serial_corpus() {
     let initializer = initializer();
@@ -512,12 +546,9 @@ fn callback_accelerator_matches_solver_serial_corpus() {
         assert_semantic_correction(&initializer, case, &corrections);
         reference_blossom_cases += usize::from(case.expect_blossom);
         if !case.defects.is_empty() {
-            // The offloading readout keeps the accumulated growth, so it issues no clear (0x018).
-            let expected_aperture = if cfg!(feature = "offloading") {
-                BTreeSet::from([0x000, 0x008, 0x010, 0x020, 0x028, 0x030])
-            } else {
-                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030])
-            };
+            // The offloading readout keeps the accumulated growth; its only clear (0x018)
+            // comes before the reset that prepares the accelerator. Either way 0x018 is used.
+            let expected_aperture = BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030]);
             assert_eq!(
                 accelerator.aperture,
                 expected_aperture,
@@ -633,8 +664,10 @@ fn malformed_inputs_and_nonconvergence_are_bounded() {
     assert_eq!(status, MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE);
     assert!(corrections.is_empty());
     assert_eq!(operations as u32, MAX_MMIO_OPERATIONS);
-    // Three more calls verify and reset the accelerator before the decode (not counted).
-    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 3);
+    // Three more calls verify and reset the accelerator before the decode (not counted), and
+    // with offloading a fourth clears its accumulated growth before that reset.
+    let preparation = if cfg!(feature = "offloading") { 4 } else { 3 };
+    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + preparation);
 }
 
 /// Pairs of pre-matched edges: (defect, peer defect or virtual vertex, peer is a defect).
