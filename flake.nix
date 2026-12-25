@@ -21,6 +21,13 @@
       url = "github:TUM-DSE/coyote/63fac395e4b6ff0c1356aae9aa689690639c8a50";
       flake = false;
     };
+    # Firmware only: the R5 provider with stage defaults and receive occupancy, on the
+    # Coyote base of the combined R5 image (branch feat/r5-combined-provider-tx-defaults).
+    # Only the tx-defaults firmware outputs read it.
+    coyote-r5-tx-defaults = {
+      url = "github:TUM-DSE/coyote/902ab7e665e08298497fd556435bb204802111ce";
+      flake = false;
+    };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
@@ -2459,6 +2466,8 @@
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
           # Same firmware with the provider transport from the coyote-r5-transport input.
           r5TransportFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-transport) r5ServiceDefinitions;
+          # Same firmware with the provider from the coyote-r5-tx-defaults input.
+          r5TxDefaultsFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-tx-defaults) r5ServiceDefinitions;
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -3294,6 +3303,8 @@
           microblossom-d3-r5-service-firmware = r5ServiceFirmware;
           microblossom-circuit-level-d3-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d3".firmware;
           microblossom-circuit-level-d9-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d9".firmware;
+          microblossom-circuit-level-d3-r5-txdefaults-service-firmware = r5TxDefaultsFirmwareEntries."circuit-level-d3".firmware;
+          microblossom-circuit-level-d9-r5-txdefaults-service-firmware = r5TxDefaultsFirmwareEntries."circuit-level-d9".firmware;
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
