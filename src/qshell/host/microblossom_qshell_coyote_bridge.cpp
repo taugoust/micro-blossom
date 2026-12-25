@@ -547,6 +547,25 @@ public:
       throw std::runtime_error("failed to allocate Coyote huge-page buffer");
     }
     std::memset(memory_, 0, 2 * packet_storage_bytes);
+    if (const char *path = std::getenv("MICROBLOSSOM_HOP_CSV")) {
+      hop_csv_path_ = path;
+      hops_.reserve(1u << 16);
+    }
+  }
+
+  // Per-exchange host timestamps (MICROBLOSSOM_HOP_CSV): nanoseconds from the
+  // exchange start to the H2C completion, the C2H submission and the C2H
+  // completion. Kept in memory and written when the bridge closes.
+  ~bridge() {
+    if (hop_csv_path_.empty()) {
+      return;
+    }
+    std::ofstream out(hop_csv_path_);
+    out << "exchange,h2c_done_ns,c2h_posted_ns,c2h_done_ns\n";
+    for (std::size_t index = 0; index < hops_.size(); ++index) {
+      out << index << ',' << hops_[index][0] << ',' << hops_[index][1] << ','
+          << hops_[index][2] << '\n';
+    }
   }
 
   void write_beat(const std::array<std::uint8_t, beat_bytes> &data,
@@ -609,8 +628,18 @@ public:
       throw std::runtime_error("exchange while a beat-level record is in flight");
     }
     try {
+      const auto start = std::chrono::steady_clock::now();
       send_record(request);
+      const auto h2c_done = std::chrono::steady_clock::now();
       receive_record();
+      const auto c2h_done = std::chrono::steady_clock::now();
+      if (!hop_csv_path_.empty()) {
+        const auto ns = [&](std::chrono::steady_clock::time_point at) {
+          return static_cast<std::uint64_t>(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(at - start).count());
+        };
+        hops_.push_back({ns(h2c_done), ns(c2h_posted_), ns(c2h_done)});
+      }
     } catch (...) {
       poisoned_ = true;
       throw;
@@ -633,6 +662,9 @@ private:
   std::size_t rx_beat_;
   bool rx_cached_;
   bool poisoned_;
+  std::string hop_csv_path_;
+  std::vector<std::array<std::uint64_t, 3>> hops_;
+  std::chrono::steady_clock::time_point c2h_posted_{};
 
   std::uint8_t *rx_memory() { return memory_ + packet_storage_bytes; }
 
@@ -675,6 +707,7 @@ private:
           // LOCAL_WRITE copies one trusted, graph-sized correction record from
           // FPGA to host. Coyote reports only final descriptor completion.
           thread_.invoke(coyote::CoyoteOper::LOCAL_WRITE, sg, true);
+          c2h_posted_ = std::chrono::steady_clock::now();
         },
         [this]() { wait_for(coyote::CoyoteOper::LOCAL_WRITE); });
     if (const char *log = std::getenv("MICROBLOSSOM_RESPONSE_LOG")) {
