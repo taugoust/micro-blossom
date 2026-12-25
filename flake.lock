@@ -124,17 +124,17 @@
     "coyote-r5-service-provider": {
       "flake": false,
       "locked": {
-        "lastModified": 1798194924,
-        "narHash": "sha256-2zOPFQDkyk6GJXcqpDQGo/7gXjs1xuAqMogS2S9D15M=",
+        "lastModified": 1798198666,
+        "narHash": "sha256-pJ9o8P0CR++GdxH64WGWVCU6Fiyzq/8Oa6PCvSkv0hs=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "2c8e8f255ecef6f4cde2e5e6d5d0c0d0db4f4cf8",
+        "rev": "f0fa066eb61a0a941159e9c375b9d3a4faa17218",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "2c8e8f255ecef6f4cde2e5e6d5d0c0d0db4f4cf8",
+        "rev": "f0fa066eb61a0a941159e9c375b9d3a4faa17218",
         "type": "github"
       }
     },

@@ -1120,6 +1120,13 @@ static uint8_t syndrome_packet[MICROBLOSSOM_REQUEST_PACKET_BYTES] __attribute__(
 #define SYNDROME_BUFFER response_packet
 #endif
 
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+/* The deferred padding check: the words from padding_first_word on are read by DMA into
+ * this request-shaped buffer (at their request offsets) while the response is staged. */
+static uint8_t padding_packet[MICROBLOSSOM_REQUEST_PACKET_BYTES] __attribute__((aligned(8)));
+static uint16_t padding_first_word;
+#endif
+
 static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
                                                        uint16_t *count) {
     struct cyt_provider_word_range rest;
@@ -1166,7 +1173,10 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
     rest = (struct cyt_provider_word_range){0u, end};
     return cyt_provider_receive_start(provider, &request_receive, response_packet, &rest, 1u);
 #else
-#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    /* The rest is read during the send (deferred_padding_start). */
+    padding_first_word = end;
+#elif MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (end < REQUEST_WORDS) {
         rest = (struct cyt_provider_word_range){end, (uint16_t)(REQUEST_WORDS - end)};
         return cyt_provider_receive_start(provider, &request_receive, response_packet, &rest,
@@ -1192,13 +1202,35 @@ static uint16_t received_request_status(const uint8_t *packet, uint16_t count,
     if (!syndrome_valid) {
         return MICROBLOSSOM_DECODE_INVALID_SYNDROME;
     }
-#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    /* The unused entries in the words already received; the rest is checked before the
+     * commit (deferred_padding_finish). */
+    {
+        const size_t used = QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * (size_t)count;
+        const size_t received = 4u * (size_t)padding_first_word;
+        if (received > used && !zero_packet_bytes(packet + used, received - used)) {
+            return MICROBLOSSOM_DECODE_INVALID_SYNDROME;
+        }
+    }
+#elif MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (!request_padding_zero(packet, count)) {
         return MICROBLOSSOM_DECODE_INVALID_SYNDROME;
     }
 #endif
     *nonzero_extent = QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * (size_t)count;
     return decode_status;
+}
+#endif
+
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+/* Rewrites a built response as decode_request's answer to nonzero padding: status
+ * INVALID_SYNDROME, no corrections, no accelerator operations. */
+static void reject_built_response(uint8_t *record, uint16_t edge_count) {
+    store16(record + QSHELL_HEADER_BYTES + 6u, MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    store16(record + QSHELL_HEADER_BYTES + 40u, 0u);
+    store16(record + QSHELL_HEADER_BYTES + 42u, 0u);
+    clear_packet_bytes(record + QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES,
+                       2u * (size_t)edge_count);
 }
 #endif
 
@@ -1221,6 +1253,11 @@ static enum microblossom_service_step_result serve_request(
     uint16_t count = 0u;
     bool syndrome_valid = false;
     bool busy = false;
+#endif
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    /* The padding words from padding_first_word on are still to be read and checked. */
+    bool deferred = false;
+    uint32_t staged_token = 0u;
 #endif
 
     marks[0] = 0u;
@@ -1317,12 +1354,14 @@ static enum microblossom_service_step_result serve_request(
         }
     }
     if (partial) {
+#if !MICROBLOSSOM_RECEIVE_PADDING_DEFER
         result = cyt_provider_receive_pop(runtime->provider, &request_receive);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);
             service_provider_failure(runtime, result);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+#endif
         request_length = MICROBLOSSOM_REQUEST_PACKET_BYTES;
         {
             const uint16_t request_status = received_request_status(
@@ -1338,6 +1377,11 @@ static enum microblossom_service_step_result serve_request(
                 operations = 0u;
                 decode_status = request_status;
             }
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+            /* Header and syndrome valid and the received unused entries zero. */
+            deferred = request_extent < MICROBLOSSOM_REQUEST_PACKET_BYTES &&
+                       padding_first_word < REQUEST_WORDS;
+#endif
         }
         if (!microblossom_service_prepare_response_metadata(
                 &request_metadata, &response_metadata)) {
@@ -1416,6 +1460,75 @@ static enum microblossom_service_step_result serve_request(
         return MICROBLOSSOM_SERVICE_JOB_FAILED;
     }
 
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    /* After a partial receive the response is staged while the rest of the unused entries
+     * arrives by DMA; nonzero entries turn it into decode_request's INVALID_SYNDROME
+     * answer, staged instead. The request is popped after the last read and the response
+     * committed after the status block below. */
+    if (partial) {
+        const struct cyt_provider_word_range padding = {
+            padding_first_word, (uint16_t)(REQUEST_WORDS - padding_first_word)};
+        marks[5] = service_cycles();
+        if (deferred) {
+            result = cyt_provider_receive_words_start(runtime->provider, &request_receive,
+                                                      padding_packet, padding);
+            if (result != CYT_PROVIDER_OK) {
+                record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);
+                service_provider_failure(runtime, result);
+                return MICROBLOSSOM_SERVICE_JOB_FAILED;
+            }
+        }
+        wait.polls_left = MMIO_POLLS;
+        result = cyt_provider_send_stage(runtime->provider, response_packet, response_length,
+                                         &response_metadata, &wait, &staged_token);
+        if (deferred) {
+            const enum cyt_provider_result read =
+                cyt_provider_receive_words_finish(runtime->provider, &request_receive);
+            if (result == CYT_PROVIDER_OK && read != CYT_PROVIDER_OK) {
+                (void)cyt_provider_send_cancel(runtime->provider, staged_token);
+                result = read;
+            }
+        }
+        if (result != CYT_PROVIDER_OK) {
+            record_status(3u, (uint32_t)result, 8u, runtime->binding_generation);
+            service_provider_failure(runtime, result);
+            return MICROBLOSSOM_SERVICE_JOB_FAILED;
+        }
+        if (deferred && !zero_packet_bytes(padding_packet + 4u * (size_t)padding.first,
+                                           4u * (size_t)padding.words)) {
+            size_t index;
+            clear_packet_bytes(padding_packet + 4u * (size_t)padding.first,
+                               4u * (size_t)padding.words);
+            reject_built_response(response_packet,
+                                  decode_status == MICROBLOSSOM_DECODE_OK ? edge_count : 0u);
+            for (index = 0u; index < edge_count; ++index) {
+                correction_edges[index] = 0u;
+            }
+            edge_count = 0u;
+            operations = 0u;
+            decode_status = MICROBLOSSOM_DECODE_INVALID_SYNDROME;
+            result = cyt_provider_send_cancel(runtime->provider, staged_token);
+            if (result == CYT_PROVIDER_OK) {
+                result = cyt_provider_send_stage(runtime->provider, response_packet,
+                                                 response_length, &response_metadata, &wait,
+                                                 &staged_token);
+            }
+            if (result != CYT_PROVIDER_OK) {
+                record_status(3u, (uint32_t)result, 8u, runtime->binding_generation);
+                service_provider_failure(runtime, result);
+                return MICROBLOSSOM_SERVICE_JOB_FAILED;
+            }
+        }
+        result = cyt_provider_receive_pop(runtime->provider, &request_receive);
+        if (result != CYT_PROVIDER_OK) {
+            (void)cyt_provider_send_cancel(runtime->provider, staged_token);
+            record_status(3u, (uint32_t)result, 3u, runtime->binding_generation);
+            service_provider_failure(runtime, result);
+            return MICROBLOSSOM_SERVICE_JOB_FAILED;
+        }
+    }
+#endif
+
     /* One status block: the binding is still current and, after a partial receive, the
      * pop succeeded. */
     result = cyt_provider_read_status_block(runtime->provider, &block);
@@ -1439,14 +1552,26 @@ static enum microblossom_service_step_result serve_request(
     if (!microblossom_service_generation_current(
             &status, runtime->binding_generation,
             runtime->identity.endpoint_generation)) {
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+        if (partial) {
+            (void)cyt_provider_send_cancel(runtime->provider, staged_token);
+        }
+#endif
         service_status_change(runtime, &status);
         return MICROBLOSSOM_SERVICE_JOB_FAILED;
     }
 
-    marks[5] = service_cycles();
-    wait.polls_left = MMIO_POLLS;
-    result = cyt_provider_send(runtime->provider, response_packet,
-                               response_length, &response_metadata, &wait);
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    if (partial) {
+        result = cyt_provider_send_commit(runtime->provider, staged_token);
+    } else
+#endif
+    {
+        marks[5] = service_cycles();
+        wait.polls_left = MMIO_POLLS;
+        result = cyt_provider_send(runtime->provider, response_packet,
+                                   response_length, &response_metadata, &wait);
+    }
     if (result != CYT_PROVIDER_OK) {
         record_status(3u, (uint32_t)result, 8u,
                       runtime->binding_generation);

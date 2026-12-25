@@ -21,7 +21,7 @@
     # with perf/r5-provider-word-loop). Its register set is that of 15e7ee50. Only the R5
     # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/2c8e8f255ecef6f4cde2e5e6d5d0c0d0db4f4cf8";
+      url = "github:TUM-DSE/coyote/f0fa066eb61a0a941159e9c375b9d3a4faa17218";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -3352,6 +3352,17 @@
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0";
           microblossom-circuit-level-d9-r5-receive-needed-words-sync-O2-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0 -O2";
+          # VALIDATED (padding check kept): the sync receive of needed-words-sync, with the unused
+          # defect entries read by DMA (ADMA channel 4) while the response is staged and
+          # checked before the commit.
+          microblossom-circuit-level-d9-r5-receive-padding-defer-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_DEFER=1 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0 -DCYT_PROVIDER_R5_WORDS_DMA=1";
+          microblossom-circuit-level-d9-r5-receive-padding-defer-O2-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_DEFER=1 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0 -DCYT_PROVIDER_R5_WORDS_DMA=1 -O2";
+          # VALIDATED: the sync receive with the whole record read by load-multiples before the
+          # decode (the padding read by the core, no DMA).
+          microblossom-circuit-level-d9-r5-receive-serial-sync-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0";
           # As needed-words, with every provider register and syndrome word read by a single load.
           microblossom-circuit-level-d9-r5-receive-needed-words-singles-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DCYT_PROVIDER_R5_REGISTER_BURSTS=0";
@@ -4274,6 +4285,9 @@
             r5ServiceByName "circuit-d9"
           );
           r5-service-model-circuit-d9-receive-needed-words-overlap = mkR5ServiceModelCheckWith "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0" (
+            r5ServiceByName "circuit-d9"
+          );
+          r5-service-model-circuit-d9-receive-padding-defer = mkR5ServiceModelCheckWith "-DMICROBLOSSOM_RECEIVE_PADDING_DEFER=1 -DMICROBLOSSOM_RECEIVE_OVERLAP=0" (
             r5ServiceByName "circuit-d9"
           );
           r5-rust-service-circuit-d3 = (r5ServiceByName "circuit-d3").rustArchive;

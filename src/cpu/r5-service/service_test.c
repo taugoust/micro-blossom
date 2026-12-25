@@ -320,6 +320,16 @@ struct provider_mock {
     struct cyt_provider_word_range start_ranges[CYT_PROVIDER_RECEIVE_RANGES];
     uint8_t word_reads[MICROBLOSSOM_PACKET_STORAGE_BYTES / 4u];
     unsigned send_calls;
+    /* Word range read (cyt_provider_receive_words_start) and staged send. */
+    bool words_pending;
+    uint8_t *words_buffer;
+    struct cyt_provider_word_range words_range;
+    unsigned words_calls;
+    bool staged;
+    uint32_t staged_token;
+    size_t staged_length;
+    unsigned stage_calls;
+    unsigned cancel_calls;
     unsigned busy_calls;
     unsigned idle_calls;
     bool idle_after_last_busy;
@@ -518,7 +528,8 @@ enum cyt_provider_result cyt_provider_receive_pop(
     cyt_provider *provider, const struct cyt_provider_receive *receive) {
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     /* The packet is released only after its reads are complete. */
-    assert(receive != (const void *)0 && mock.head_valid && !mock.started && !mock.popped);
+    assert(receive != (const void *)0 && mock.head_valid && !mock.started && !mock.popped &&
+           !mock.words_pending);
     ++mock.pop_calls;
     mock.popped = true;
     return CYT_PROVIDER_OK;
@@ -565,6 +576,76 @@ enum cyt_provider_result cyt_provider_send(
     assert(length <= sizeof(sent_packet));
     memcpy(sent_packet, buffer, length);
     mock.sent_length = length;
+    mock.sent_decode_status = get16(sent_packet + QSHELL_HEADER_BYTES + 6u);
+    mock.sent_edge_count = get16(sent_packet + QSHELL_HEADER_BYTES + 40u);
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_words_start(
+    cyt_provider *provider, struct cyt_provider_receive *receive, void *buffer,
+    struct cyt_provider_word_range range) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(receive != (void *)0 && mock.head_valid && !mock.started && !mock.popped &&
+           !mock.words_pending);
+    assert(((uintptr_t)buffer & 7u) == 0u && (range.first & 1u) == 0u);
+    mock.words_pending = true;
+    mock.words_buffer = buffer;
+    mock.words_range = range;
+    ++mock.words_calls;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_words_finish(
+    cyt_provider *provider, struct cyt_provider_receive *receive) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(receive != (void *)0 && mock.words_pending);
+    mock.words_pending = false;
+    if (mock.finish_result != CYT_PROVIDER_OK) {
+        return mock.finish_result;
+    }
+    copy_received_words(mock.words_buffer, mock.words_range);
+    return CYT_PROVIDER_OK;
+}
+
+/* A staged response becomes the sent one at its commit. */
+static uint8_t staged_packet[MICROBLOSSOM_PACKET_STORAGE_BYTES];
+
+enum cyt_provider_result cyt_provider_send_stage(
+    cyt_provider *provider, const void *buffer, size_t length,
+    const struct cyt_provider_packet_metadata *metadata, struct cyt_provider_wait *wait,
+    uint32_t *token) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(metadata != (const void *)0 && token != (void *)0);
+    assert(wait != (void *)0 && wait->polls_left != 0u);
+    assert(!mock.staged);
+    ++mock.stage_calls;
+    if (mock.send_result != CYT_PROVIDER_OK) {
+        return mock.send_result;
+    }
+    assert(length <= sizeof(staged_packet));
+    memcpy(staged_packet, buffer, length);
+    mock.staged = true;
+    mock.staged_length = length;
+    *token = ++mock.staged_token;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_send_cancel(cyt_provider *provider, uint32_t token) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(mock.staged && token == mock.staged_token);
+    mock.staged = false;
+    ++mock.cancel_calls;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_send_commit(cyt_provider *provider, uint32_t token) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    /* Committed after the request is popped and its reads are complete. */
+    assert(mock.staged && token == mock.staged_token && mock.popped && !mock.words_pending);
+    mock.staged = false;
+    ++mock.send_calls;
+    memcpy(sent_packet, staged_packet, mock.staged_length);
+    mock.sent_length = mock.staged_length;
     mock.sent_decode_status = get16(sent_packet + QSHELL_HEADER_BYTES + 6u);
     mock.sent_edge_count = get16(sent_packet + QSHELL_HEADER_BYTES + 40u);
     return CYT_PROVIDER_OK;
@@ -1599,6 +1680,30 @@ static void test_runtime_partial_receive(void) {
 #if MICROBLOSSOM_RECEIVE_PADDING_CHECK
     assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
     assert(get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 0u);
+    /* Every unused byte, for an odd and an even defect count, each followed by a valid
+     * request: rejected as decode_request rejects it, and the job storage stays clean. */
+    {
+        static const uint16_t counts[] = {1u, 2u};
+        size_t which;
+        for (which = 0u; which < 2u && counts[which] < MICROBLOSSOM_MAX_DEFECTS; ++which) {
+            size_t offset;
+            for (offset = QSHELL_HEADER_BYTES + 40u + 2u * (size_t)counts[which];
+                 offset < MICROBLOSSOM_REQUEST_PACKET_BYTES; offset += 7u) {
+                build_request(counts[which]);
+                packet[offset] = (uint8_t)(UINT8_C(1) << (offset % 8u));
+                assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+                assert(get16(sent_packet + QSHELL_HEADER_BYTES + 40u) == 0u &&
+                       get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 0u);
+                build_request(counts[which]);
+                assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+            }
+        }
+    }
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER
+    /* The rest of the padding is read while a response is staged; a nonzero entry cancels
+     * that response and stages the rejection. */
+    assert(mock.words_calls != 0u && mock.cancel_calls != 0u);
+#endif
 #else
     mock.receive_result = CYT_PROVIDER_OK;
     assert(microblossom_service_step(&runtime, &test_firmware) ==
