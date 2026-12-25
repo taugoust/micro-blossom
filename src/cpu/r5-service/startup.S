@@ -68,22 +68,6 @@ reset_handler:
      * window: DRSR enable with size 2^16, DRACR execute-never, privileged read-write
      * (AP 001), S=1 and B=1 (TEX 000, C 0: Shareable Device). SCTLR.M enables the MPU with
      * SCTLR.BR, so privileged accesses outside the region keep the default memory map. */
-    /* Every other region is disabled first: the MPU was off until now, so regions a
-     * previously loaded image left programmed would otherwise take effect (and could map
-     * the provider window 0x80010000 or the TCMs differently). MPUIR.DREGION gives the
-     * number of data regions. */
-    mrc p15, 0, r1, c0, c0, 4
-    ubfx r1, r1, #8, #8
-    mov r2, #0
-    mov r0, #0
-1:
-    cmp r2, r1
-    bhs 2f
-    mcr p15, 0, r2, c6, c2, 0
-    mcr p15, 0, r0, c6, c1, 2
-    add r2, r2, #1
-    b 1b
-2:
     mov r0, #11
     mcr p15, 0, r0, c6, c2, 0
     ldr r0, =0x80020000
