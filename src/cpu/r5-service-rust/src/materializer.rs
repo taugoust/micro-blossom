@@ -125,6 +125,7 @@ impl MaterializerWorkspace {
         &mut self,
         output: &mut [u16],
         limit: usize,
+        weigh: bool,
     ) -> Result<(usize, u32), MaterializationError> {
         let mut count = 0usize;
         let mut touched_index = 0usize;
@@ -157,7 +158,9 @@ impl MaterializerWorkspace {
                     bits &= bits - 1;
                     output[written] = edge_index as u16;
                     written += 1;
-                    total_weight += graph::WEIGHTED_EDGES[edge_index].weight() as u32;
+                    if weigh {
+                        total_weight += graph::WEIGHTED_EDGES[edge_index].weight() as u32;
+                    }
                 }
             }
             touched_index += 1;
@@ -319,7 +322,7 @@ pub fn materialize_correction(
 ) -> Result<Materialization, MaterializationError> {
     validate_defects(defects)?;
     validate_matching(defects, matching)?;
-    materialize_paths(workspace, defects, matching, correction_edges)
+    materialize_paths(workspace, defects, matching, correction_edges, true)
 }
 
 /// Materializes a correction whose defects the decoder has validated before its first
@@ -333,7 +336,8 @@ pub fn materialize_validated_correction(
     correction_edges: &mut [u16],
 ) -> Result<Materialization, MaterializationError> {
     validate_coverage(defects, matching)?;
-    materialize_paths(workspace, defects, matching, correction_edges)
+    // The decoder reads only the edge count, so the total weight is not summed here.
+    materialize_paths(workspace, defects, matching, correction_edges, false)
 }
 
 fn materialize_paths(
@@ -341,6 +345,7 @@ fn materialize_paths(
     defects: &[u16],
     matching: &[MatchingEndpoint],
     correction_edges: &mut [u16],
+    weigh: bool,
 ) -> Result<Materialization, MaterializationError> {
     if matching.is_empty() {
         return Ok(Materialization {
@@ -359,7 +364,7 @@ fn materialize_paths(
     }
 
     let (edge_count, total_weight) =
-        workspace.drain_correction(correction_edges, graph::MAX_CORRECTION_EDGES)?;
+        workspace.drain_correction(correction_edges, graph::MAX_CORRECTION_EDGES, weigh)?;
     Ok(Materialization {
         edge_count,
         total_weight,
