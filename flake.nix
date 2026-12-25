@@ -16,12 +16,12 @@
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
-    # stores, word-wide packet data loops and packet block copies (branch
-    # perf/r5-adma-word-loop: feat/r5-tcm-burst-transport with perf/r5-provider-word-loop).
-    # Its register set is that of 15e7ee50. Only the R5 service firmware reads it; the
-    # shell and applications keep `coyote`.
+    # stores, word-wide packet data loops, packet block copies and a response stage that is
+    # pre-staged between requests (branch perf/r5-prestaged-send). Its register set is that
+    # of 15e7ee50. Only the R5 service firmware reads it; the shell and applications keep
+    # `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45";
+      url = "github:TUM-DSE/coyote/120e04dfb5c155b44fd3ddc171348fb2be44cd95";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
