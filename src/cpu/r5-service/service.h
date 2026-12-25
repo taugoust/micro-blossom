@@ -8,6 +8,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Receive configuration (service.c, serve_request): read and check the defect list's
+ * unused entries (1), and decode the syndrome while the rest of the record arrives (1). */
+#ifndef MICROBLOSSOM_RECEIVE_PADDING_CHECK
+#define MICROBLOSSOM_RECEIVE_PADDING_CHECK 1
+#endif
+#ifndef MICROBLOSSOM_RECEIVE_OVERLAP
+#define MICROBLOSSOM_RECEIVE_OVERLAP 1
+#endif
+
 enum microblossom_decode_status {
     MICROBLOSSOM_DECODE_OK = 0,
     MICROBLOSSOM_DECODE_MALFORMED_RECORD = 1,

@@ -306,6 +306,18 @@ struct provider_mock {
     unsigned refresh_calls;
     unsigned status_calls;
     unsigned receive_calls;
+    unsigned whole_receive_calls;
+    unsigned pop_calls;
+    enum cyt_provider_result finish_result;
+    enum cyt_provider_result pop_result;
+    /* Partial receive of the head packet: words read so far, and the reads started. */
+    bool head_valid;
+    bool started;
+    bool popped;
+    uint8_t *start_buffer;
+    size_t start_count;
+    struct cyt_provider_word_range start_ranges[CYT_PROVIDER_RECEIVE_RANGES];
+    uint8_t word_reads[MICROBLOSSOM_PACKET_STORAGE_BYTES / 4u];
     unsigned send_calls;
     unsigned busy_calls;
     unsigned idle_calls;
@@ -332,6 +344,8 @@ static void reset_provider_mock(void) {
     mock.refresh_result = CYT_PROVIDER_OK;
     mock.status_result = CYT_PROVIDER_OK;
     mock.receive_result = CYT_PROVIDER_WOULD_BLOCK;
+    mock.finish_result = CYT_PROVIDER_OK;
+    mock.pop_result = CYT_PROVIDER_OK;
     mock.send_result = CYT_PROVIDER_OK;
     mock.busy_result = CYT_PROVIDER_OK;
     mock.idle_result = CYT_PROVIDER_OK;
@@ -392,12 +406,113 @@ enum cyt_provider_result cyt_provider_read_status(
     return CYT_PROVIDER_OK;
 }
 
+enum cyt_provider_result cyt_provider_read_status_block(
+    cyt_provider *provider, struct cyt_provider_status_block *block) {
+    enum cyt_provider_result result = cyt_provider_read_status(provider, &block->status);
+    block->receive_pending = mock.receive_result != CYT_PROVIDER_WOULD_BLOCK;
+    block->last_command = mock.popped ? (UINT32_C(3) << 8u) : 0u;
+    block->last_token = mock.popped ? UINT32_C(0x55) : 0u;
+    return result;
+}
+
+/* The packet's words reach the service only through these calls: words that a started
+ * read covers arrive at finish, and words never asked for are never written. */
+enum cyt_provider_result cyt_provider_receive_head(
+    cyt_provider *provider, struct cyt_provider_receive *receive) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    ++mock.receive_calls;
+    mock.head_valid = false;
+    mock.started = false;
+    mock.popped = false;
+    memset(mock.word_reads, 0, sizeof(mock.word_reads));
+    if (mock.receive_result != CYT_PROVIDER_OK) {
+        return mock.receive_result;
+    }
+    receive->token = UINT32_C(0x55);
+    receive->generation = mock.status.binding_generation;
+    receive->beats = (uint32_t)mock.receive_metadata.beat_count;
+    receive->bytes = (uint32_t)mock.receive_length;
+    mock.head_valid = true;
+    return CYT_PROVIDER_OK;
+}
+
+static void copy_received_words(uint8_t *buffer, struct cyt_provider_word_range range) {
+    size_t word;
+    assert(mock.head_valid && !mock.popped);
+    assert(range.words != 0u && ((size_t)range.first + range.words) * 4u <= mock.receive_length);
+    for (word = range.first; word < (size_t)range.first + range.words; ++word) {
+        memcpy(buffer + 4u * word, packet + 4u * word, 4u);
+        ++mock.word_reads[word];
+    }
+}
+
+enum cyt_provider_result cyt_provider_receive_words(
+    cyt_provider *provider, const struct cyt_provider_receive *receive, void *buffer,
+    struct cyt_provider_word_range range) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(receive != (const void *)0 && ((uintptr_t)buffer & 3u) == 0u);
+    copy_received_words(buffer, range);
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_start(
+    cyt_provider *provider, struct cyt_provider_receive *receive, void *buffer,
+    const struct cyt_provider_word_range *ranges, size_t count) {
+    size_t index;
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(receive != (void *)0 && mock.head_valid && !mock.started);
+    assert(count <= CYT_PROVIDER_RECEIVE_RANGES && ((uintptr_t)buffer & 7u) == 0u);
+    for (index = 0u; index < count; ++index) {
+        assert((ranges[index].first & 1u) == 0u);
+        mock.start_ranges[index] = ranges[index];
+    }
+    mock.start_buffer = buffer;
+    mock.start_count = count;
+    mock.started = true;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_finish(
+    cyt_provider *provider, struct cyt_provider_receive *receive,
+    struct cyt_provider_packet_metadata *metadata) {
+    size_t index;
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(receive != (void *)0 && mock.started);
+    mock.started = false;
+    if (mock.finish_result != CYT_PROVIDER_OK) {
+        return mock.finish_result;
+    }
+    for (index = 0u; index < mock.start_count; ++index) {
+        copy_received_words(mock.start_buffer, mock.start_ranges[index]);
+    }
+    *metadata = mock.receive_metadata;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_pop(
+    cyt_provider *provider, const struct cyt_provider_receive *receive) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    /* The packet is released only after its reads are complete. */
+    assert(receive != (const void *)0 && mock.head_valid && !mock.started && !mock.popped);
+    ++mock.pop_calls;
+    mock.popped = true;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_popped(
+    const struct cyt_provider_status_block *block,
+    const struct cyt_provider_receive *receive) {
+    assert(block != (const void *)0 && receive != (const void *)0);
+    assert(mock.popped && block->last_token == receive->token);
+    return mock.pop_result;
+}
+
 enum cyt_provider_result cyt_provider_receive(
     cyt_provider *provider, void *buffer, size_t capacity, size_t *length,
     struct cyt_provider_packet_metadata *metadata, struct cyt_provider_wait *wait) {
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     assert(wait != (void *)0);
-    ++mock.receive_calls;
+    ++mock.whole_receive_calls;
     mock.receive_capacity = capacity;
     if (mock.receive_result != CYT_PROVIDER_OK) {
         return mock.receive_result;
@@ -1098,7 +1213,7 @@ static void test_runtime_receive_storage_boundary(void) {
     assert(microblossom_service_step(&runtime, &test_firmware) ==
            MICROBLOSSOM_SERVICE_JOB_FAILED);
     assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
-    assert(mock.receive_calls == 1u);
+    assert(mock.receive_calls == 1u && mock.whole_receive_calls == 1u);
     assert(mock.receive_capacity == MICROBLOSSOM_PACKET_STORAGE_BYTES);
     assert(mock.busy_calls == 0u && mock.send_calls == 0u && mmio_calls == 0u);
 
@@ -1111,7 +1226,8 @@ static void test_runtime_receive_storage_boundary(void) {
     assert(microblossom_service_step(&runtime, &test_firmware) ==
            MICROBLOSSOM_SERVICE_RESPONSE_SENT);
     assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
-    assert(mock.receive_calls == 2u && mock.send_calls == 1u);
+    assert(mock.receive_calls == 2u && mock.whole_receive_calls == 1u &&
+           mock.send_calls == 1u && mock.pop_calls == 1u);
     assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
 }
 
@@ -1349,6 +1465,140 @@ static void test_runtime_production_and_error_responses(void) {
 #endif
 }
 
+/* The response the whole-record path gives the request in `packet`. */
+static void whole_record_response(uint8_t *output) {
+    uint16_t reference_edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
+    uint16_t count = 0u;
+    uint16_t operations = 0u;
+    uint16_t status;
+    reset_mmio();
+    status = microblossom_service_decode((cyt_provider *)1, packet,
+                                         MICROBLOSSOM_REQUEST_PACKET_BYTES, reference_edges,
+                                         MICROBLOSSOM_MAX_CORRECTION_EDGES, &count, &operations);
+    memset(output, 0, MICROBLOSSOM_PACKET_STORAGE_BYTES);
+    assert(microblossom_service_make_response(
+               packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, output,
+               MICROBLOSSOM_PACKET_STORAGE_BYTES, status, reference_edges, count,
+               operations) == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+    reset_mmio();
+}
+
+/* Serves `packet` through the step and compares the sent record with the whole-record
+ * path's. Returns the sent decode status. */
+static uint16_t serve_and_compare(struct microblossom_service_runtime *runtime) {
+    static uint8_t expected[MICROBLOSSOM_PACKET_STORAGE_BYTES];
+    whole_record_response(expected);
+    mock.receive_result = CYT_PROVIDER_OK;
+    assert(microblossom_service_step(runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+    assert(memcmp(sent_packet, expected, MICROBLOSSOM_RESPONSE_PACKET_BYTES) == 0);
+    return mock.sent_decode_status;
+}
+
+/* Partial receive: the syndrome is decoded before the header and padding arrive, words
+ * not needed are not read, and every response equals the whole-record path's, including
+ * the rejections that come before a decode. */
+static void test_runtime_partial_receive(void) {
+    struct microblossom_service_runtime runtime;
+    const size_t request_words = MICROBLOSSOM_REQUEST_PACKET_BYTES / 4u;
+    size_t word;
+
+    initialize_bound_runtime(&runtime);
+    build_request(1u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+    assert(mock.whole_receive_calls == 0u && mock.pop_calls == 1u);
+    for (word = 0u; word < request_words; ++word) {
+        const bool needed = word < 24u || MICROBLOSSOM_RECEIVE_PADDING_CHECK;
+        assert(mock.word_reads[word] == (needed ? 1u : 0u));
+    }
+
+    /* More defects than the initial read covers: the defect list is read in full. */
+    if (MICROBLOSSOM_MAX_DEFECTS >= 6u) {
+        build_request(6u);
+        (void)serve_and_compare(&runtime);
+        for (word = 0u; word < 26u; ++word) {
+            assert(mock.word_reads[word] == 1u);
+        }
+    }
+
+    /* The empty syndrome, then a malformed header after a decoded syndrome: rejected as
+     * malformed, with no corrections and no operations, and the next request is served
+     * from clean job storage. */
+    build_request(0u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+    build_request(1u);
+    put32(packet + QSHELL_OFFSET_RECORD_SEQUENCE, 1u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    assert(get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 0u);
+    build_request(1u);
+    memset(packet + QSHELL_HEADER_BYTES + 8u, 0x5a, 4u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    build_request(1u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+
+    /* An invalid syndrome is not decoded; a malformed header still takes precedence. */
+    build_request(2u);
+    {
+        const uint16_t first = get16(packet + QSHELL_HEADER_BYTES + 40u);
+        put16(packet + QSHELL_HEADER_BYTES + 40u, get16(packet + QSHELL_HEADER_BYTES + 42u));
+        put16(packet + QSHELL_HEADER_BYTES + 42u, first);
+    }
+    reset_mmio();
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    assert(mmio_calls == 0u);
+    put16(packet + QSHELL_OFFSET_FLAGS, 0u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    build_request(1u);
+    put16(packet + QSHELL_HEADER_BYTES + 6u, MICROBLOSSOM_MAX_DEFECTS + 1u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+
+    /* A nonzero unused defect entry: rejected with the padding check. The variant without
+     * it does not read the entry and decodes the syndrome. */
+    build_request(1u);
+    put16(packet + MICROBLOSSOM_REQUEST_PACKET_BYTES - 2u, 1u);
+#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    assert(get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 0u);
+#else
+    mock.receive_result = CYT_PROVIDER_OK;
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
+    assert(mock.word_reads[request_words - 1u] == 0u);
+#endif
+    build_request(1u);
+    assert(serve_and_compare(&runtime) == MICROBLOSSOM_DECODE_OK);
+
+    /* A failed read of the rest: no pop, no response, the provider is reopened. */
+    build_request(1u);
+    mock.receive_result = CYT_PROVIDER_OK;
+    mock.finish_result = CYT_PROVIDER_BUS_ERROR;
+    mock.send_calls = 0u;
+    mock.pop_calls = 0u;
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_JOB_FAILED);
+    assert(mock.pop_calls == 0u && mock.send_calls == 0u);
+    assert(runtime.connection == MICROBLOSSOM_SERVICE_CLOSED);
+
+    /* A refused pop: no response. */
+    initialize_bound_runtime(&runtime);
+    build_request(1u);
+    mock.receive_result = CYT_PROVIDER_OK;
+    mock.pop_result = CYT_PROVIDER_UNBOUND;
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_JOB_FAILED);
+    assert(mock.pop_calls == 1u && mock.send_calls == 0u);
+    assert(runtime.connection == MICROBLOSSOM_SERVICE_OPEN_UNBOUND);
+    mock.pop_result = CYT_PROVIDER_OK;
+
+    /* An empty queue: one status block read, no receive. */
+    initialize_bound_runtime(&runtime);
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_WAITING);
+    assert(mock.status_calls == 1u && mock.receive_calls == 0u);
+}
+
 int main(void) {
     assert(MICROBLOSSOM_REQUEST_PACKET_BYTES <=
            MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES);
@@ -1372,6 +1622,7 @@ int main(void) {
     test_runtime_publication_failures();
     test_runtime_generation_recheck();
     test_runtime_production_and_error_responses();
+    test_runtime_partial_receive();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     microblossom_rust_software_accelerator_destroy(software_accelerator);
     software_accelerator = (void *)0;

@@ -16,12 +16,12 @@
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
-    # stores, word-wide packet data loops and packet block copies (branch
-    # perf/r5-adma-word-loop: feat/r5-tcm-burst-transport with perf/r5-provider-word-loop).
-    # Its register set is that of 15e7ee50. Only the R5 service firmware reads it; the
-    # shell and applications keep `coyote`.
+    # stores, word-wide packet data loops, packet block copies and the partial receive
+    # (branch perf/r5-receive-trim on perf/r5-adma-word-loop: feat/r5-tcm-burst-transport
+    # with perf/r5-provider-word-loop). Its register set is that of 15e7ee50. Only the R5
+    # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45";
+      url = "github:TUM-DSE/coyote/e274c3a24f16c60134abb5d5e8ed5d77164aa132";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2290,8 +2290,10 @@
           r5ProviderRoot = inputs.coyote-r5-service-provider;
           # Packet words move by LPD DMA between TCM and the provider window.
           r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2";
-          mkR5FirmwareEntry =
-            name: definition:
+          mkR5FirmwareEntry = mkR5FirmwareEntryWith "";
+          # `serviceFlags`: the receive configuration of a labelled variant (service.h).
+          mkR5FirmwareEntryWith =
+            serviceFlags: name: definition:
             let
               graphContract = graphServiceContracts.${name};
               contractRoot = "${graphContract}/share/microblossom/r5-service/${definition.spec.id}-v1";
@@ -2316,6 +2318,7 @@
                   ]
                   ++ lib.optional definition.rpuDirect "microblossom-rpu-direct-v1"
                   ++ [ "provider-flags ${r5ProviderFlags}" ]
+                  ++ lib.optional (serviceFlags != "") "service-flags ${serviceFlags}"
                   ++ lib.optionals definition.linkMapOnly [
                     (builtins.hashFile "sha256" ./src/cpu/r5-service/linker.d15-map-only.ld)
                   ]
@@ -2368,7 +2371,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  } ${r5ProviderFlags}"
+                  } ${r5ProviderFlags}${lib.optionalString (serviceFlags != "") " ${serviceFlags}"}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
@@ -2484,6 +2487,9 @@
                 ;
             };
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
+          # Labelled receive variants of the d9 firmware.
+          r5ReceiveVariantFirmware =
+            flags: (mkR5FirmwareEntryWith flags "circuit-level-d9" r5ServiceDefinitions."circuit-level-d9").firmware;
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -3318,6 +3324,15 @@
           microblossom-d3-r5-service-contract = legacyR5FirmwareEntry.graphContract;
           microblossom-d3-r5-service-source = r5ServiceSource;
           microblossom-d3-r5-service-firmware = r5ServiceFirmware;
+          # The whole record read before the decode (no overlap).
+          microblossom-circuit-level-d9-r5-receive-serial-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_OVERLAP=0";
+          # Only the words the decode and response use (no padding check), read before the decode.
+          microblossom-circuit-level-d9-r5-receive-needed-words-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0";
+          # As needed-words, with the header and beat attributes read during the decode.
+          microblossom-circuit-level-d9-r5-receive-needed-words-overlap-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0";
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
@@ -3528,8 +3543,10 @@
           r5Services = map r5CasePackages r5ServiceCases;
           r5ServiceByName =
             name: lib.findFirst (service: service.name == name) (throw "missing R5 service case") r5Services;
-          mkR5ServiceModelCheck =
-            service:
+          mkR5ServiceModelCheck = mkR5ServiceModelCheckWith "";
+          # `serviceFlags`: the receive configuration of a labelled firmware variant.
+          mkR5ServiceModelCheckWith =
+            serviceFlags: service:
             let
               contractRoot = "${service.contract}/share/microblossom/r5-service/${service.graphId}-v1";
               rustModelLibrary = service.rustModelLibrary;
@@ -3544,7 +3561,9 @@
                 else
                   "";
             in
-            pkgs.runCommand "microblossom-r5-service-model-${service.name}"
+            pkgs.runCommand "microblossom-r5-service-model-${service.name}${
+              lib.optionalString (serviceFlags != "") "-variant"
+            }"
               {
                 nativeBuildInputs = [ pkgs.stdenv.cc ];
               }
@@ -3554,8 +3573,8 @@
                   identity_flags="$identity_flags -DCYT_PROVIDER_IDENTITY_WORD_$index=0"
                 done
                 cc -std=c11 -Wall -Wextra -Werror $identity_flags \
-                  ${decoderFlags} \
-                  -I${coyote}/sw/firmware/coprocessor \
+                  ${decoderFlags} ${serviceFlags} \
+                  -I${service.source}/coyote/sw/firmware/coprocessor \
                   -I${service.source} \
                   -I${contractRoot} \
                   ${service.source}/service.c ${service.source}/service_test.c \
@@ -4225,6 +4244,16 @@
           r5-service-model = mkR5ServiceModelCheck (r5ServiceByName "legacy-d3");
           r5-service-model-circuit-d3 = mkR5ServiceModelCheck (r5ServiceByName "circuit-d3");
           r5-service-model-circuit-d9 = mkR5ServiceModelCheck (r5ServiceByName "circuit-d9");
+          # Labelled receive variants (src/cpu/r5-service/service.h).
+          r5-service-model-circuit-d9-receive-serial = mkR5ServiceModelCheckWith "-DMICROBLOSSOM_RECEIVE_OVERLAP=0" (
+            r5ServiceByName "circuit-d9"
+          );
+          r5-service-model-circuit-d9-receive-needed-words = mkR5ServiceModelCheckWith "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0" (
+            r5ServiceByName "circuit-d9"
+          );
+          r5-service-model-circuit-d9-receive-needed-words-overlap = mkR5ServiceModelCheckWith "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0" (
+            r5ServiceByName "circuit-d9"
+          );
           r5-rust-service-circuit-d3 = (r5ServiceByName "circuit-d3").rustArchive;
           r5-rust-service-circuit-d9 = (r5ServiceByName "circuit-d9").rustArchive;
           r5-rust-materializer-circuit-d3 =
