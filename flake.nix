@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-combined&rev=fbbca1bbd9f2bfc163d70a9f26875ade99370f77";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-combined-txdefaults-coyote&rev=5f94c3ef3285f5758bf94e05177fb1a1383b30c2";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider transport from a Coyote feature branch. Only the

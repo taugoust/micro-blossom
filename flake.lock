@@ -260,17 +260,17 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1798130219,
-        "narHash": "sha256-Fr4p1tDcwaywsRtUdDR5ZzttKozmpN75/Roa8hGd7GI=",
-        "ref": "feat/v80-r5-combined",
-        "rev": "c57100cfe78413a34ab59ccf37266fa668b8184c",
-        "revCount": 1069,
+        "lastModified": 1798162323,
+        "narHash": "sha256-SYFu6f8tres6uXWxWx5yPftWdFskEP6hCAfmRKno53E=",
+        "ref": "feat/r5-combined-provider-tx-defaults",
+        "rev": "902ab7e665e08298497fd556435bb204802111ce",
+        "revCount": 1072,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/coyote.git"
       },
       "original": {
-        "ref": "feat/v80-r5-combined",
-        "rev": "c57100cfe78413a34ab59ccf37266fa668b8184c",
+        "ref": "feat/r5-combined-provider-tx-defaults",
+        "rev": "902ab7e665e08298497fd556435bb204802111ce",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/coyote.git"
       }
@@ -1835,17 +1835,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798130449,
-        "narHash": "sha256-gUOctLx1BhmwvERrbi1hliVZJJFMLMPTAIbkVEfgmRE=",
-        "ref": "feat/r5-combined",
-        "rev": "fbbca1bbd9f2bfc163d70a9f26875ade99370f77",
-        "revCount": 353,
+        "lastModified": 1798163274,
+        "narHash": "sha256-5PcQlvB93pA3XYEVe2jdIFipOCA9DaHTuXwbs3uji70=",
+        "ref": "feat/r5-combined-txdefaults-coyote",
+        "rev": "5f94c3ef3285f5758bf94e05177fb1a1383b30c2",
+        "revCount": 354,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "feat/r5-combined",
-        "rev": "fbbca1bbd9f2bfc163d70a9f26875ade99370f77",
+        "ref": "feat/r5-combined-txdefaults-coyote",
+        "rev": "5f94c3ef3285f5758bf94e05177fb1a1383b30c2",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
