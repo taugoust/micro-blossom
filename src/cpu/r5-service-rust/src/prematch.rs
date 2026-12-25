@@ -31,6 +31,12 @@ pub const SEARCH_BUDGET: u32 = 1 << 16;
 
 const DEFECT_BITMAP_BYTES: usize = (graph::MAX_DEFECTS + 7) / 8;
 const NO_PEER: u8 = u8::MAX;
+/// `reach` entry of a neighbour index distance that does not fit a byte
+const UNBOUNDED: u8 = u8::MAX;
+/// `boundary_edge` entry of a vertex without a virtual edge
+const NO_EDGE: u16 = u16::MAX;
+const _: () = assert!(graph::EDGE_COUNT < NO_EDGE as usize);
+const _: () = assert!(graph::MAX_DEFECTS <= u16::MAX as usize);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompletionError {
@@ -60,6 +66,16 @@ pub struct CompletionWorkspace {
     best_depth: usize,
     best_weight: u32,
     steps: u32,
+    /// per vertex: its defect index in the decode that last named it; valid only
+    /// when the current syndrome has that vertex at that index, so it is never cleared
+    slot: [u16; graph::VERTEX_COUNT],
+    /// per vertex: the edge of its lightest virtual edge (lowest virtual vertex on
+    /// equal weight), `NO_EDGE` if it has none; fixed by the graph
+    boundary_edge: [u16; graph::VERTEX_COUNT],
+    /// per vertex: how far below and above it its neighbours' indices reach
+    /// (`UNBOUNDED`: further than a byte); fixed by the graph
+    reach: [(u8, u8); graph::VERTEX_COUNT],
+    boundary_ready: bool,
 }
 
 impl CompletionWorkspace {
@@ -73,7 +89,104 @@ impl CompletionWorkspace {
             best_depth: 0,
             best_weight: u32::MAX,
             steps: 0,
+            slot: [0; graph::VERTEX_COUNT],
+            boundary_edge: [NO_EDGE; graph::VERTEX_COUNT],
+            reach: [(UNBOUNDED, UNBOUNDED); graph::VERTEX_COUNT],
+            boundary_ready: false,
         }
+    }
+
+    /// Initializes the workspace in place, with the graph's boundary table, so
+    /// that no decode builds it and no large value passes through the stack.
+    ///
+    /// # Safety
+    /// `destination` must be valid for writes and not point to a live value.
+    pub unsafe fn initialize_in_place(destination: *mut Self) {
+        unsafe {
+            core::ptr::write_bytes(destination, 0, 1);
+            let workspace = &mut *destination;
+            workspace.best_weight = u32::MAX;
+            let _ = workspace.prepare_boundary();
+        }
+    }
+
+    /// Builds `boundary_edge` and `reach` once.
+    fn prepare_boundary(&mut self) -> Result<(), CompletionError> {
+        if self.boundary_ready {
+            return Ok(());
+        }
+        let mut vertex = 0usize;
+        while vertex < graph::VERTEX_COUNT {
+            let mut best: Option<(u32, u16, u16)> = None;
+            let (mut below, mut above) = (0usize, 0usize);
+            for &edge_index in arcs(vertex as u16)? {
+                let (peer, weight) = arc(vertex as u16, edge_index)?;
+                let peer_index = peer as usize;
+                below = below.max(vertex.saturating_sub(peer_index));
+                above = above.max(peer_index.saturating_sub(vertex));
+                if graph::is_virtual(peer)
+                    && best.map_or(true, |(w, v, _)| (weight, peer) < (w, v))
+                {
+                    best = Some((weight, peer, edge_index));
+                }
+            }
+            self.boundary_edge[vertex] = best.map_or(NO_EDGE, |(_, _, edge)| edge);
+            let byte = |distance: usize| {
+                if distance < UNBOUNDED as usize {
+                    distance as u8
+                } else {
+                    UNBOUNDED
+                }
+            };
+            self.reach[vertex] = (byte(below), byte(above));
+            vertex += 1;
+        }
+        self.boundary_ready = true;
+        Ok(())
+    }
+
+    /// The lightest virtual edge of a vertex: (weight, virtual vertex), lowest
+    /// virtual vertex on equal weight.
+    fn boundary(&self, vertex: u16) -> Result<Option<(u32, u16)>, CompletionError> {
+        let edge = *self
+            .boundary_edge
+            .get(vertex as usize)
+            .ok_or(CompletionError::GraphInvariant)?;
+        if edge == NO_EDGE {
+            return Ok(None);
+        }
+        arc(vertex, edge).map(|(peer, weight)| Some((weight, peer)))
+    }
+
+    /// Whether an uncovered defect other than `member` lies within the index
+    /// reach of `member`'s neighbours (`defects` is strictly increasing). If none
+    /// does, no neighbour of `member` is an uncovered defect.
+    fn uncovered_within_reach(&self, defects: &[u16], member: usize) -> bool {
+        let vertex = defects[member];
+        let (below, above) = self.reach[vertex as usize];
+        let low = if below == UNBOUNDED { 0 } else { vertex.saturating_sub(below as u16) };
+        let high = if above == UNBOUNDED { u16::MAX } else { vertex.saturating_add(above as u16) };
+        let mut index = member;
+        while index > 0 && defects[index - 1] >= low {
+            index -= 1;
+            if !self.is_covered(index) {
+                return true;
+            }
+        }
+        let mut index = member + 1;
+        while index < defects.len() && defects[index] <= high {
+            if !self.is_covered(index) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    /// The defect index of a syndrome vertex.
+    fn defect_index(&self, defects: &[u16], vertex: u16) -> Option<usize> {
+        let index = *self.slot.get(vertex as usize)? as usize;
+        (defects.get(index) == Some(&vertex)).then_some(index)
     }
 
     fn is_covered(&self, defect: usize) -> bool {
@@ -126,24 +239,6 @@ fn arc(vertex: u16, edge_index: u16) -> Result<(u16, u32), CompletionError> {
     Ok((peer, edge.weight() as u32))
 }
 
-/// The lightest virtual edge of a vertex: (weight, virtual vertex), lowest
-/// virtual vertex on equal weight.
-fn boundary(vertex: u16) -> Result<Option<(u32, u16)>, CompletionError> {
-    let mut best: Option<(u32, u16)> = None;
-    for &edge_index in arcs(vertex)? {
-        let (peer, weight) = arc(vertex, edge_index)?;
-        if graph::is_virtual(peer) && best.map_or(true, |current| (weight, peer) < current) {
-            best = Some((weight, peer));
-        }
-    }
-    Ok(best)
-}
-
-/// The defect index of a syndrome vertex (`defects` is strictly increasing).
-fn defect_index(defects: &[u16], vertex: u16) -> Option<usize> {
-    defects.binary_search(&vertex).ok()
-}
-
 /// Appends to `matching[*count..]` a minimum-weight matching, over direct
 /// edges, of every defect that `matching[..*count]` leaves uncovered.
 /// Returns the number of pairs appended.
@@ -156,8 +251,16 @@ pub fn complete(
     if defects.len() > graph::MAX_DEFECTS || *count > matching.len() {
         return Err(CompletionError::InvalidMatching);
     }
-    for byte in &mut workspace.covered {
+    workspace.prepare_boundary()?;
+    // only the bits of this syndrome's defects are read
+    for byte in &mut workspace.covered[..(defects.len() + 7) / 8] {
         *byte = 0;
+    }
+    for (index, &vertex) in defects.iter().enumerate() {
+        *workspace
+            .slot
+            .get_mut(vertex as usize)
+            .ok_or(CompletionError::InvalidMatching)? = index as u16;
     }
     for endpoint in &matching[..*count] {
         let source = endpoint.source_node as usize;
@@ -201,10 +304,15 @@ fn collect_component(
     workspace.cover(start);
     let mut cursor = 0usize;
     while cursor < workspace.member_count {
-        let vertex = defects[workspace.members[cursor] as usize];
+        let member = workspace.members[cursor] as usize;
+        if !workspace.uncovered_within_reach(defects, member) {
+            cursor += 1;
+            continue;
+        }
+        let vertex = defects[member];
         for &edge_index in arcs(vertex)? {
             let (peer, _) = arc(vertex, edge_index)?;
-            let Some(peer_defect) = defect_index(defects, peer) else {
+            let Some(peer_defect) = workspace.defect_index(defects, peer) else {
                 continue;
             };
             if workspace.is_covered(peer_defect) {
@@ -230,8 +338,19 @@ fn solve_component(
     workspace.best_weight = u32::MAX;
     workspace.best_depth = 0;
     workspace.steps = 0;
-    let all = (1u32 << workspace.member_count) - 1;
-    search(workspace, defects, all, 0, 0)?;
+    if workspace.member_count == 1 {
+        // a lone member can only take its virtual edge (what the search finds)
+        let vertex = defects[workspace.members[0] as usize];
+        if let Some((weight, _)) = workspace.boundary(vertex)? {
+            workspace.path[0] = (0, NO_PEER);
+            workspace.best[0] = (0, NO_PEER);
+            workspace.best_depth = 1;
+            workspace.best_weight = weight;
+        }
+    } else {
+        let all = (1u32 << workspace.member_count) - 1;
+        search(workspace, defects, all, 0, 0)?;
+    }
     if workspace.best_weight == u32::MAX {
         return Err(CompletionError::Unmatchable);
     }
@@ -263,7 +382,7 @@ fn search(
     let first = remaining.trailing_zeros() as usize;
     let rest = remaining & !(1u32 << first);
     let vertex = defects[workspace.members[first] as usize];
-    if let Some((boundary_weight, _)) = boundary(vertex)? {
+    if let Some((boundary_weight, _)) = workspace.boundary(vertex)? {
         workspace.path[depth] = (first as u8, NO_PEER);
         search(
             workspace,
@@ -275,7 +394,7 @@ fn search(
     }
     for &edge_index in arcs(vertex)? {
         let (peer, edge_weight) = arc(vertex, edge_index)?;
-        let Some(peer_defect) = defect_index(defects, peer) else {
+        let Some(peer_defect) = workspace.defect_index(defects, peer) else {
             continue;
         };
         let Some(position) = workspace.position(peer_defect) else {
@@ -308,8 +427,9 @@ fn emit_component(
         }
         let source = workspace.members[member as usize];
         matching[*count] = if peer == NO_PEER {
-            let (_, virtual_vertex) =
-                boundary(defects[source as usize])?.ok_or(CompletionError::GraphInvariant)?;
+            let (_, virtual_vertex) = workspace
+                .boundary(defects[source as usize])?
+                .ok_or(CompletionError::GraphInvariant)?;
             MatchingEndpoint::virtual_vertex(source, virtual_vertex)
         } else {
             MatchingEndpoint::peer(source, workspace.members[peer as usize])
