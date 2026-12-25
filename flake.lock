@@ -141,17 +141,17 @@
     "coyote-r5-tx-defaults": {
       "flake": false,
       "locked": {
-        "lastModified": 1798162323,
-        "narHash": "sha256-SYFu6f8tres6uXWxWx5yPftWdFskEP6hCAfmRKno53E=",
+        "lastModified": 1798170553,
+        "narHash": "sha256-A7Yt39XWvl2Xwx+pMmUn0Jl6wXf68SFN/CQ0+fqoV5Q=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "902ab7e665e08298497fd556435bb204802111ce",
+        "rev": "5262ac42402b5f1f9be2769e59c281782c8c3977",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "902ab7e665e08298497fd556435bb204802111ce",
+        "rev": "5262ac42402b5f1f9be2769e59c281782c8c3977",
         "type": "github"
       }
     },
@@ -260,17 +260,17 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1798115271,
-        "narHash": "sha256-ylSGJs1Oh9bdB6rQNZx6cS6j4MmiLKyr/teIazN4Nso=",
+        "lastModified": 1798170553,
+        "narHash": "sha256-A7Yt39XWvl2Xwx+pMmUn0Jl6wXf68SFN/CQ0+fqoV5Q=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "15e7ee50dbb54c47cb08e69b80c539e47e633c11",
+        "rev": "5262ac42402b5f1f9be2769e59c281782c8c3977",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "15e7ee50dbb54c47cb08e69b80c539e47e633c11",
+        "rev": "5262ac42402b5f1f9be2769e59c281782c8c3977",
         "type": "github"
       }
     },
@@ -1834,17 +1834,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798115304,
-        "narHash": "sha256-IUxCskAouB1edOvOPCUGrMVmO1L0J8H3STHH3KfL/u4=",
-        "ref": "feat/r5-direct-ctrl",
-        "rev": "98e7564e6a879c00e4cbb62452d923e706c34385",
-        "revCount": 352,
+        "lastModified": 1798170642,
+        "narHash": "sha256-QxllJi8bW1yDdH6DrxBbS0UXrQA1XfZoCe7m5YvTHUM=",
+        "ref": "feat/r5-direct-txdefaults-coyote",
+        "rev": "af6e52baa02fca6878c391a610689ca615a2ade1",
+        "revCount": 353,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "feat/r5-direct-ctrl",
-        "rev": "98e7564e6a879c00e4cbb62452d923e706c34385",
+        "ref": "feat/r5-direct-txdefaults-coyote",
+        "rev": "af6e52baa02fca6878c391a610689ca615a2ade1",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }

@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-direct-ctrl&rev=98e7564e6a879c00e4cbb62452d923e706c34385";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-direct-txdefaults-coyote&rev=af6e52baa02fca6878c391a610689ca615a2ade1";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider transport from a Coyote feature branch. Only the
@@ -22,10 +22,10 @@
       flake = false;
     };
     # Firmware only: the R5 provider with stage defaults and receive occupancy, on the
-    # Coyote base of the combined R5 image (branch feat/r5-combined-provider-tx-defaults).
+    # Coyote direct-window base (branch feat/r5-direct-provider-tx-defaults).
     # Only the tx-defaults firmware outputs read it.
     coyote-r5-tx-defaults = {
-      url = "github:TUM-DSE/coyote/902ab7e665e08298497fd556435bb204802111ce";
+      url = "github:TUM-DSE/coyote/5262ac42402b5f1f9be2769e59c281782c8c3977";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
