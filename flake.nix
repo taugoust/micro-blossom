@@ -3342,6 +3342,10 @@
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0";
           microblossom-circuit-level-d9-r5-receive-needed-words-overlap-notiming-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_MMIO_TIMING=0";
+          # needed-words-overlap compiled at C -O2 (the service C is -O3 otherwise), to check
+          # that the receive does not depend on the optimization level.
+          microblossom-circuit-level-d9-r5-receive-needed-words-overlap-O2-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -O2";
           # As needed-words, with every provider register and syndrome word read by a single load.
           microblossom-circuit-level-d9-r5-receive-needed-words-singles-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DCYT_PROVIDER_R5_REGISTER_BURSTS=0";
