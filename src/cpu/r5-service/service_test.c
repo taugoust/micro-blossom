@@ -313,6 +313,11 @@ struct provider_mock {
     size_t sent_length;
     uint16_t sent_decode_status;
     uint16_t sent_edge_count;
+    /* A send is posted, as with the provider's packet mover: its buffer must stay
+     * unchanged until send_complete, which comes before the next receive. */
+    const uint8_t *send_buffer;
+    bool send_pending;
+    unsigned send_complete_calls;
 };
 
 static struct provider_mock mock;
@@ -398,6 +403,7 @@ enum cyt_provider_result cyt_provider_receive(
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     assert(wait != (void *)0);
     ++mock.receive_calls;
+    assert(!mock.send_pending);
     mock.receive_capacity = capacity;
     if (mock.receive_result != CYT_PROVIDER_OK) {
         return mock.receive_result;
@@ -427,6 +433,20 @@ enum cyt_provider_result cyt_provider_send(
     mock.sent_length = length;
     mock.sent_decode_status = get16(sent_packet + QSHELL_HEADER_BYTES + 6u);
     mock.sent_edge_count = get16(sent_packet + QSHELL_HEADER_BYTES + 40u);
+    mock.send_buffer = buffer;
+    mock.send_pending = true;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_send_complete(
+    cyt_provider *provider, struct cyt_provider_wait *wait) {
+    assert(provider == (cyt_provider *)(uintptr_t)1u);
+    assert(wait != (void *)0 && wait->polls_left != 0u);
+    ++mock.send_complete_calls;
+    if (mock.send_pending) {
+        assert(memcmp(mock.send_buffer, sent_packet, mock.sent_length) == 0);
+        mock.send_pending = false;
+    }
     return CYT_PROVIDER_OK;
 }
 
