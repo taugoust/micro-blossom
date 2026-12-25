@@ -942,24 +942,42 @@ static void write_response_record(uint8_t *output, uint32_t request_source,
                                   const uint16_t *edges, uint16_t edge_count,
                                   uint16_t operations) {
     size_t index;
-    store32(output + QSHELL_OFFSET_MAGIC, QSHELL_MAGIC);
-    output[QSHELL_OFFSET_ABI_VERSION] = QSHELL_ABI_VERSION;
-    output[QSHELL_OFFSET_RECORD_CLASS] = QSHELL_CLASS_CORRECTION;
-    store16(output + QSHELL_OFFSET_FLAGS, QSHELL_FLAG_END_OF_ROUND);
-    store16(output + QSHELL_OFFSET_HEADER_BYTES, QSHELL_HEADER_BYTES);
-    store16(output + QSHELL_OFFSET_RESERVED, 0u);
-    store32(output + QSHELL_OFFSET_PAYLOAD_BYTES,
-            MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES);
-    store32(output + QSHELL_OFFSET_SCHEMA_ID,
-            MICROBLOSSOM_SCHEMA_DECODE_RESULT);
-    store32(output + QSHELL_OFFSET_SOURCE_ENDPOINT_ID, request_destination);
-    store32(output + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID, request_source);
-    store32(output + QSHELL_HEADER_BYTES, RESULT_MAGIC);
-    store16(output + QSHELL_HEADER_BYTES + 4u, SERVICE_VERSION);
-    store16(output + QSHELL_HEADER_BYTES + 6u, status);
-    identity_field_copy(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity());
-    store16(output + QSHELL_HEADER_BYTES + 40u, edge_count);
-    store16(output + QSHELL_HEADER_BYTES + 42u, operations);
+    if (((uintptr_t)output & 3u) == 0u) {
+        /* Word-aligned record: the fields that share a word are written together. */
+        packet_word *w = (packet_word *)output;
+        w[QSHELL_OFFSET_MAGIC / 4u] = QSHELL_MAGIC;
+        w[QSHELL_OFFSET_ABI_VERSION / 4u] = (uint32_t)QSHELL_ABI_VERSION |
+                                             ((uint32_t)QSHELL_CLASS_CORRECTION << 8u) |
+                                             ((uint32_t)QSHELL_FLAG_END_OF_ROUND << 16u);
+        w[QSHELL_OFFSET_HEADER_BYTES / 4u] = (uint32_t)QSHELL_HEADER_BYTES;
+        w[QSHELL_OFFSET_PAYLOAD_BYTES / 4u] = MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES;
+        w[QSHELL_OFFSET_SCHEMA_ID / 4u] = MICROBLOSSOM_SCHEMA_DECODE_RESULT;
+        w[QSHELL_OFFSET_SOURCE_ENDPOINT_ID / 4u] = request_destination;
+        w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u] = request_source;
+        w[QSHELL_HEADER_BYTES / 4u] = RESULT_MAGIC;
+        w[QSHELL_HEADER_BYTES / 4u + 1u] = (uint32_t)SERVICE_VERSION | ((uint32_t)status << 16u);
+        identity_field_copy(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity());
+        w[(QSHELL_HEADER_BYTES + 40u) / 4u] = (uint32_t)edge_count | ((uint32_t)operations << 16u);
+    } else {
+        store32(output + QSHELL_OFFSET_MAGIC, QSHELL_MAGIC);
+        output[QSHELL_OFFSET_ABI_VERSION] = QSHELL_ABI_VERSION;
+        output[QSHELL_OFFSET_RECORD_CLASS] = QSHELL_CLASS_CORRECTION;
+        store16(output + QSHELL_OFFSET_FLAGS, QSHELL_FLAG_END_OF_ROUND);
+        store16(output + QSHELL_OFFSET_HEADER_BYTES, QSHELL_HEADER_BYTES);
+        store16(output + QSHELL_OFFSET_RESERVED, 0u);
+        store32(output + QSHELL_OFFSET_PAYLOAD_BYTES,
+                MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES);
+        store32(output + QSHELL_OFFSET_SCHEMA_ID,
+                MICROBLOSSOM_SCHEMA_DECODE_RESULT);
+        store32(output + QSHELL_OFFSET_SOURCE_ENDPOINT_ID, request_destination);
+        store32(output + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID, request_source);
+        store32(output + QSHELL_HEADER_BYTES, RESULT_MAGIC);
+        store16(output + QSHELL_HEADER_BYTES + 4u, SERVICE_VERSION);
+        store16(output + QSHELL_HEADER_BYTES + 6u, status);
+        identity_field_copy(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity());
+        store16(output + QSHELL_HEADER_BYTES + 40u, edge_count);
+        store16(output + QSHELL_HEADER_BYTES + 42u, operations);
+    }
     for (index = 0u; index < edge_count; ++index) {
         store16(output + QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * index,
                 edges[index]);
