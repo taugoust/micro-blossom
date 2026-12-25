@@ -127,6 +127,65 @@ pub unsafe extern "C" fn microblossom_rust_service_decode(
     correction_count: *mut u16,
     operations: *mut u16,
 ) -> u16 {
+    unsafe {
+        service_decode(
+            mmio,
+            defects_le,
+            defect_count,
+            correction_edges,
+            correction_capacity,
+            correction_count,
+            operations,
+            true,
+        )
+    }
+}
+
+/// `microblossom_rust_service_decode` for a correction buffer that is already all
+/// zero: the entry clear of the buffer is skipped. The decode writes only the first
+/// `*correction_count` entries, so the rest of the buffer stays zero, and a failed
+/// decode leaves the whole buffer zero.
+///
+/// # Safety
+///
+/// As for `microblossom_rust_service_decode`. In addition, the first
+/// `correction_capacity` entries of `correction_edges` must be zero on entry.
+#[no_mangle]
+pub unsafe extern "C" fn microblossom_rust_service_decode_zeroed(
+    mmio: *const MicroblossomRustMmio,
+    defects_le: *const u8,
+    defect_count: u16,
+    correction_edges: *mut u16,
+    correction_capacity: u16,
+    correction_count: *mut u16,
+    operations: *mut u16,
+) -> u16 {
+    unsafe {
+        service_decode(
+            mmio,
+            defects_le,
+            defect_count,
+            correction_edges,
+            correction_capacity,
+            correction_count,
+            operations,
+            false,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn service_decode(
+    mmio: *const MicroblossomRustMmio,
+    defects_le: *const u8,
+    defect_count: u16,
+    correction_edges: *mut u16,
+    correction_capacity: u16,
+    correction_count: *mut u16,
+    operations: *mut u16,
+    clear_on_entry: bool,
+) -> u16 {
     if !correction_count.is_null() && is_aligned(correction_count) {
         unsafe { correction_count.write(0) };
     }
@@ -134,12 +193,14 @@ pub unsafe extern "C" fn microblossom_rust_service_decode(
         unsafe { operations.write(0) };
     }
 
-    let clear_capacity = usize::from(correction_capacity).min(graph::MAX_CORRECTION_EDGES);
-    if !correction_edges.is_null() && is_aligned(correction_edges) {
-        let mut index = 0usize;
-        while index < clear_capacity {
-            unsafe { correction_edges.add(index).write(0) };
-            index += 1;
+    if clear_on_entry {
+        let clear_capacity = usize::from(correction_capacity).min(graph::MAX_CORRECTION_EDGES);
+        if !correction_edges.is_null() && is_aligned(correction_edges) {
+            let mut index = 0usize;
+            while index < clear_capacity {
+                unsafe { correction_edges.add(index).write(0) };
+                index += 1;
+            }
         }
     }
 
@@ -268,6 +329,36 @@ mod tests {
         };
         assert_eq!(status, MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE);
         assert_ne!(status, MICROBLOSSOM_DECODE_OK);
+        assert_eq!(edge_count, 0);
+        assert_eq!(operations, 1);
+        assert!(edges.iter().all(|&edge| edge == 0));
+    }
+
+    #[test]
+    fn zeroed_decoder_boundary_is_fail_closed() {
+        let _guard = test_decode_guard();
+        let defects = [0u8, 0u8];
+        let mut edges = [0u16; graph::MAX_CORRECTION_EDGES];
+        let mut edge_count = 7u16;
+        let mut operations = 9u16;
+        let mut context = 0u8;
+        let mmio = MicroblossomRustMmio {
+            context: (&mut context as *mut u8).cast(),
+            read64: Some(reject_read),
+            write64: Some(reject_write),
+        };
+        let status = unsafe {
+            microblossom_rust_service_decode_zeroed(
+                &mmio,
+                defects.as_ptr(),
+                1,
+                edges.as_mut_ptr(),
+                edges.len() as u16,
+                &mut edge_count,
+                &mut operations,
+            )
+        };
+        assert_eq!(status, MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE);
         assert_eq!(edge_count, 0);
         assert_eq!(operations, 1);
         assert!(edges.iter().all(|&edge| edge == 0));

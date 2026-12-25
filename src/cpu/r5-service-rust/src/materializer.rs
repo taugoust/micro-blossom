@@ -55,17 +55,26 @@ pub struct Materialization {
     pub total_weight: u32,
 }
 
+const CORRECTION_WORDS: usize = (graph::EDGE_COUNT + 31) / 32;
+const TOUCHED_WORDS: usize = (CORRECTION_WORDS + 31) / 32;
+
 #[repr(C)]
 pub struct MaterializerWorkspace {
     /// Edges of the correction, one bit per edge index. Each matched pair toggles the edges
-    /// of its path here.
-    correction_bitmap: [u8; (graph::EDGE_COUNT + 7) / 8],
+    /// of its path here. All zero between materializations: the output scan clears the words
+    /// it reads, and a failed materialization clears the whole map.
+    correction_bitmap: [u32; CORRECTION_WORDS],
+    /// One bit per `correction_bitmap` word that a toggle reached during this
+    /// materialization, so the output scan reads only those words. All zero between
+    /// materializations, like the bitmap.
+    touched_words: [u32; TOUCHED_WORDS],
 }
 
 impl MaterializerWorkspace {
     pub const fn new() -> Self {
         Self {
-            correction_bitmap: [0; (graph::EDGE_COUNT + 7) / 8],
+            correction_bitmap: [0; CORRECTION_WORDS],
+            touched_words: [0; TOUCHED_WORDS],
         }
     }
 
@@ -82,30 +91,78 @@ impl MaterializerWorkspace {
     }
 
     fn clear_correction(&mut self) {
-        for byte in &mut self.correction_bitmap {
-            *byte = 0;
+        for word in &mut self.correction_bitmap {
+            *word = 0;
+        }
+        for word in &mut self.touched_words {
+            *word = 0;
         }
     }
 
     fn toggle_correction_edge(&mut self, edge: usize) {
-        self.correction_bitmap[edge / 8] ^= 1u8 << (edge % 8);
+        let word = edge / 32;
+        self.correction_bitmap[word] ^= 1u32 << (edge % 32);
+        self.touched_words[word / 32] |= 1u32 << (word % 32);
     }
 
     #[cfg(test)]
     fn correction_contains(&self, edge: usize) -> bool {
-        self.correction_bitmap[edge / 8] & (1u8 << (edge % 8)) != 0
+        self.correction_bitmap[edge / 32] & (1u32 << (edge % 32)) != 0
     }
 
-    /// Edge indices in the correction, in increasing order.
+    /// Edge indices in the correction, in increasing order, without changing the map.
+    #[cfg(test)]
     fn correction_edges(&self) -> impl Iterator<Item = usize> + '_ {
-        self.correction_bitmap
-            .iter()
-            .enumerate()
-            .flat_map(|(byte_index, &byte)| {
-                (0..8usize)
-                    .filter(move |bit| byte & (1u8 << bit) != 0)
-                    .map(move |bit| byte_index * 8 + bit)
-            })
+        (0..graph::EDGE_COUNT).filter(move |&edge| self.correction_contains(edge))
+    }
+
+    /// Writes the edge indices of the correction to `output` in increasing order and
+    /// returns their number and total weight. Only the touched words are read, and the
+    /// map is left all zero. `limit` bounds the number of edges written; a correction
+    /// with more edges than `limit` is reported as `OutputCapacity` and nothing is
+    /// written.
+    fn drain_correction(
+        &mut self,
+        output: &mut [u16],
+        limit: usize,
+    ) -> Result<(usize, u32), MaterializationError> {
+        let mut count = 0usize;
+        let mut touched_index = 0usize;
+        while touched_index < TOUCHED_WORDS {
+            let mut touched = self.touched_words[touched_index];
+            while touched != 0 {
+                let word_index = touched_index * 32 + touched.trailing_zeros() as usize;
+                touched &= touched - 1;
+                count += self.correction_bitmap[word_index].count_ones() as usize;
+            }
+            touched_index += 1;
+        }
+        if count > limit || count > output.len() {
+            self.clear_correction();
+            return Err(MaterializationError::OutputCapacity);
+        }
+        let mut written = 0usize;
+        let mut total_weight = 0u32;
+        touched_index = 0;
+        while touched_index < TOUCHED_WORDS {
+            let mut touched = self.touched_words[touched_index];
+            self.touched_words[touched_index] = 0;
+            while touched != 0 {
+                let word_index = touched_index * 32 + touched.trailing_zeros() as usize;
+                touched &= touched - 1;
+                let mut bits = self.correction_bitmap[word_index];
+                self.correction_bitmap[word_index] = 0;
+                while bits != 0 {
+                    let edge_index = word_index * 32 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    output[written] = edge_index as u16;
+                    written += 1;
+                    total_weight += graph::WEIGHTED_EDGES[edge_index].weight() as u32;
+                }
+            }
+            touched_index += 1;
+        }
+        Ok((written, total_weight))
     }
 
     /// Toggles the edges of one shortest path from `source` to `target`.
@@ -120,7 +177,8 @@ impl MaterializerWorkspace {
         if source >= graph::VERTEX_COUNT || target >= graph::VERTEX_COUNT || source == target {
             return Err(MaterializationError::InvalidMatchingTarget);
         }
-        let row = correction_table::source_row(source).ok_or(MaterializationError::GraphInvariant)?;
+        let row =
+            correction_table::source_row(source).ok_or(MaterializationError::GraphInvariant)?;
         let mut current = target;
         let mut path_edges = 0usize;
         while current != source {
@@ -149,10 +207,9 @@ impl MaterializerWorkspace {
                 .get(edge_index)
                 .copied()
                 .ok_or(MaterializationError::GraphInvariant)?;
-            let predecessor = edge
-                .neighbor(current as u16)
-                .ok_or(MaterializationError::InvalidPredecessorChain)?
-                as usize;
+            let predecessor =
+                edge.neighbor(current as u16)
+                    .ok_or(MaterializationError::InvalidPredecessorChain)? as usize;
             self.toggle_correction_edge(edge_index);
             current = predecessor;
             path_edges += 1;
@@ -251,28 +308,24 @@ pub fn materialize_correction(
 ) -> Result<Materialization, MaterializationError> {
     validate_defects(defects)?;
     validate_matching(defects, matching)?;
-    workspace.clear_correction();
+    if matching.is_empty() {
+        return Ok(Materialization {
+            edge_count: 0,
+            total_weight: 0,
+        });
+    }
 
     for &endpoint in matching {
-        let (source, target) = endpoint_vertices(defects, endpoint)?;
-        workspace.table_path_xor(source, target)?;
+        let toggled = endpoint_vertices(defects, endpoint)
+            .and_then(|(source, target)| workspace.table_path_xor(source, target));
+        if let Err(error) = toggled {
+            workspace.clear_correction();
+            return Err(error);
+        }
     }
 
-    let mut edge_count = 0usize;
-    let mut total_weight = 0u32;
-    for edge_index in workspace.correction_edges() {
-        edge_count += 1;
-        total_weight = total_weight
-            .checked_add(graph::WEIGHTED_EDGES[edge_index].weight() as u32)
-            .ok_or(MaterializationError::DistanceOverflow)?;
-    }
-    if edge_count > correction_edges.len() || edge_count > graph::MAX_CORRECTION_EDGES {
-        return Err(MaterializationError::OutputCapacity);
-    }
-
-    for (output_index, edge_index) in workspace.correction_edges().enumerate() {
-        correction_edges[output_index] = edge_index as u16;
-    }
+    let (edge_count, total_weight) =
+        workspace.drain_correction(correction_edges, graph::MAX_CORRECTION_EDGES)?;
     Ok(Materialization {
         edge_count,
         total_weight,
@@ -281,7 +334,9 @@ pub fn materialize_correction(
 
 const _: [(); 6] = [(); core::mem::size_of::<MatchingEndpoint>()];
 const _: [(); 2] = [(); core::mem::align_of::<MatchingEndpoint>()];
-const _: () = assert!(core::mem::size_of::<MaterializerWorkspace>() == (graph::EDGE_COUNT + 7) / 8);
+const _: () = assert!(
+    core::mem::size_of::<MaterializerWorkspace>() == 4 * (CORRECTION_WORDS + TOUCHED_WORDS)
+);
 const _: () = assert!(
     core::mem::size_of::<MaterializerWorkspace>() <= graph::MATERIALIZER_PROJECTED_WORKSPACE_BYTES
 );
@@ -533,7 +588,10 @@ mod tests {
     /// The shortest-path search before the frontier rewrite: every iteration scans all
     /// vertices for the next one to settle and runs until nothing reachable is left.
     /// Its edge list (for one path) is the behavioural reference.
-    fn reference_path_edges(source: usize, target: usize) -> Result<Vec<u16>, MaterializationError> {
+    fn reference_path_edges(
+        source: usize,
+        target: usize,
+    ) -> Result<Vec<u16>, MaterializationError> {
         let mut distance = vec![NONE; graph::VERTEX_COUNT];
         let mut predecessor_vertex = vec![NONE; graph::VERTEX_COUNT];
         let mut predecessor_edge = vec![NONE; graph::VERTEX_COUNT];
@@ -696,11 +754,22 @@ mod tests {
                 let expected = frontier_path_edges(source, target);
                 let actual = workspace
                     .table_path_xor(source as u16, target as u16)
-                    .map(|()| workspace.correction_edges().map(|edge| edge as u16).collect::<Vec<u16>>());
+                    .map(|()| {
+                        workspace
+                            .correction_edges()
+                            .map(|edge| edge as u16)
+                            .collect::<Vec<u16>>()
+                    });
                 match (expected, actual) {
-                    (Ok(expected), Ok(actual)) => assert_eq!(actual, expected, "{source} -> {target}"),
-                    (Err(expected), Err(actual)) => assert_eq!(actual, expected, "{source} -> {target}"),
-                    (expected, actual) => panic!("{source} -> {target}: {expected:?} vs {actual:?}"),
+                    (Ok(expected), Ok(actual)) => {
+                        assert_eq!(actual, expected, "{source} -> {target}")
+                    }
+                    (Err(expected), Err(actual)) => {
+                        assert_eq!(actual, expected, "{source} -> {target}")
+                    }
+                    (expected, actual) => {
+                        panic!("{source} -> {target}: {expected:?} vs {actual:?}")
+                    }
                 }
                 pairs += 1;
             }
@@ -769,9 +838,14 @@ mod tests {
                 .map(|edge| edge as u16)
                 .collect();
 
-            let result = materialize_correction(&mut workspace, &defects, &matching, &mut correction)
-                .unwrap();
-            assert_eq!(&correction[..result.edge_count], expected.as_slice(), "{defects:?} {matching:?}");
+            let result =
+                materialize_correction(&mut workspace, &defects, &matching, &mut correction)
+                    .unwrap();
+            assert_eq!(
+                &correction[..result.edge_count],
+                expected.as_slice(),
+                "{defects:?} {matching:?}"
+            );
         }
     }
 }
