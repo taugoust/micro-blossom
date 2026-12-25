@@ -430,6 +430,30 @@ static const uint8_t *aligned_graph_identity(void) {
     return identity;
 }
 
+/* The 32-byte graph identity field of a packet against, or from, the aligned copy: eight
+ * word accesses without a loop when the field is word-aligned (always, in the packet
+ * buffers), the general helpers otherwise. */
+static bool identity_field_equal(const uint8_t *field, const uint8_t *identity) {
+    if (((uintptr_t)field & 3u) == 0u) {
+        const packet_word *a = (const packet_word *)field;
+        const packet_word *b = (const packet_word *)identity;
+        return (((a[0] ^ b[0]) | (a[1] ^ b[1])) | ((a[2] ^ b[2]) | (a[3] ^ b[3])) |
+                ((a[4] ^ b[4]) | (a[5] ^ b[5])) | ((a[6] ^ b[6]) | (a[7] ^ b[7]))) == 0u;
+    }
+    return equal_packet_bytes(field, identity, 32u);
+}
+
+static void identity_field_copy(uint8_t *field, const uint8_t *identity) {
+    if (((uintptr_t)field & 3u) == 0u) {
+        packet_word *a = (packet_word *)field;
+        const packet_word *b = (const packet_word *)identity;
+        a[0] = b[0]; a[1] = b[1]; a[2] = b[2]; a[3] = b[3];
+        a[4] = b[4]; a[5] = b[5]; a[6] = b[6]; a[7] = b[7];
+        return;
+    }
+    copy_packet_bytes(field, identity, 32u);
+}
+
 static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
     while (length-- != 0u) {
         if (*left++ != *right++) {
@@ -690,8 +714,7 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         load32(packet + QSHELL_OFFSET_RECORD_SEQUENCE) != 0u ||
         load32(packet + QSHELL_HEADER_BYTES) != REQUEST_MAGIC ||
         load16(packet + QSHELL_HEADER_BYTES + 4u) != SERVICE_VERSION ||
-        !equal_packet_bytes(packet + QSHELL_HEADER_BYTES + 8u,
-                            aligned_graph_identity(), 32u)) {
+        !identity_field_equal(packet + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity())) {
         return decode_failure(MICROBLOSSOM_DECODE_MALFORMED_RECORD, edges,
                               edge_capacity, edge_count);
     }
@@ -909,7 +932,7 @@ static void write_response_record(uint8_t *output, uint32_t request_source,
     store32(output + QSHELL_HEADER_BYTES, RESULT_MAGIC);
     store16(output + QSHELL_HEADER_BYTES + 4u, SERVICE_VERSION);
     store16(output + QSHELL_HEADER_BYTES + 6u, status);
-    copy_packet_bytes(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity(), 32u);
+    identity_field_copy(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity());
     store16(output + QSHELL_HEADER_BYTES + 40u, edge_count);
     store16(output + QSHELL_HEADER_BYTES + 42u, operations);
     for (index = 0u; index < edge_count; ++index) {
