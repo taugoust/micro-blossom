@@ -3350,6 +3350,8 @@
           # core (load-multiples) instead of DMA.
           microblossom-circuit-level-d9-r5-receive-needed-words-sync-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0";
+          microblossom-circuit-level-d9-r5-receive-needed-words-sync-O2-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0 -O2";
           # As needed-words, with every provider register and syndrome word read by a single load.
           microblossom-circuit-level-d9-r5-receive-needed-words-singles-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DCYT_PROVIDER_R5_REGISTER_BURSTS=0";
