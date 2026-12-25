@@ -174,6 +174,18 @@ pub unsafe extern "C" fn microblossom_rust_service_decode_zeroed(
     }
 }
 
+/// Initializes the decoder workspace ahead of the first decode (idempotent). Returns
+/// `MICROBLOSSOM_DECODE_OK`, or `MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE` while a decode
+/// is in progress. No accelerator access is made.
+#[no_mangle]
+pub extern "C" fn microblossom_rust_service_prepare() -> u16 {
+    if decoder::prepare() {
+        MICROBLOSSOM_DECODE_OK
+    } else {
+        MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn service_decode(

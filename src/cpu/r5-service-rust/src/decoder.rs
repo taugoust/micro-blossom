@@ -519,14 +519,31 @@ pub fn decode(
     let Some(_guard) = WorkspaceGuard::acquire() else {
         return outcome(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, 0, 0);
     };
-    let workspace = unsafe {
+    let workspace = unsafe { initialized_workspace() };
+    decode_with_workspace(workspace, mmio, defects_le, defect_count, correction_edges)
+}
+
+/// Initializes the decoder workspace if no decode has done so yet, so that the first
+/// decode does not pay for it. Returns false while a decode holds the workspace.
+pub fn prepare() -> bool {
+    let Some(_guard) = WorkspaceGuard::acquire() else {
+        return false;
+    };
+    let _ = unsafe { initialized_workspace() };
+    true
+}
+
+/// # Safety
+///
+/// The caller must hold the `WorkspaceGuard`.
+unsafe fn initialized_workspace() -> &'static mut ServiceWorkspace {
+    unsafe {
         if !WORKSPACE_INITIALIZED.load(Ordering::Relaxed) {
             ServiceWorkspace::initialize_in_place((*WORKSPACE.0.get()).as_mut_ptr());
             WORKSPACE_INITIALIZED.store(true, Ordering::Release);
         }
         (&mut *WORKSPACE.0.get()).assume_init_mut()
-    };
-    decode_with_workspace(workspace, mmio, defects_le, defect_count, correction_edges)
+    }
 }
 
 fn decode_with_workspace(

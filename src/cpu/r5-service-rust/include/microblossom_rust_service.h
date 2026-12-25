@@ -62,6 +62,11 @@ uint16_t microblossom_rust_service_decode_zeroed(
     uint16_t correction_capacity, uint16_t *correction_count,
     uint16_t *operations);
 
+/* Initializes the decoder workspace ahead of the first decode (idempotent, no
+ * accelerator access). Returns MICROBLOSSOM_RUST_SERVICE_DECODE_OK, or
+ * MICROBLOSSOM_RUST_SERVICE_ACCELERATOR_FAILURE while a decode is in progress. */
+uint16_t microblossom_rust_service_prepare(void);
+
 #ifdef __cplusplus
 }
 #endif
