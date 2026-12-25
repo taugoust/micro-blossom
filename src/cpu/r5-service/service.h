@@ -16,6 +16,17 @@
 #ifndef MICROBLOSSOM_RECEIVE_OVERLAP
 #define MICROBLOSSOM_RECEIVE_OVERLAP 1
 #endif
+/* With the padding check and without the overlap: read the unused entries that the
+ * receive did not read by DMA while the response is staged, and check them before the
+ * commit (1). Needs a provider with cyt_provider_receive_words_start and
+ * cyt_provider_send_stage. */
+#ifndef MICROBLOSSOM_RECEIVE_PADDING_DEFER
+#define MICROBLOSSOM_RECEIVE_PADDING_DEFER 0
+#endif
+#if MICROBLOSSOM_RECEIVE_PADDING_DEFER && \
+    (!MICROBLOSSOM_RECEIVE_PADDING_CHECK || MICROBLOSSOM_RECEIVE_OVERLAP)
+#error "MICROBLOSSOM_RECEIVE_PADDING_DEFER needs the padding check and no overlap"
+#endif
 
 enum microblossom_decode_status {
     MICROBLOSSOM_DECODE_OK = 0,
