@@ -519,6 +519,12 @@ static void assert_success_trace(uint16_t operations, uint16_t expected_operatio
         }
     }
     for (index = 0u; index < sizeof(seen) / sizeof(seen[0]); ++index) {
+#if defined(MICROBLOSSOM_OFFLOADING)
+        /* The offloading readout keeps the accumulated growth: no clear write (offset 0x018). */
+        if (exact_aperture[index] == UINT16_C(0x018)) {
+            continue;
+        }
+#endif
         assert(seen[index]);
     }
 }
@@ -706,34 +712,34 @@ static void test_decode_boundaries(void) {
         static const uint16_t direct_pair[] = {0u, 3u};
         decode_semantic_case("empty", (const void *)0, 0u, 0u, 0u);
         decode_semantic_case("singleton-smoke", singleton_smoke, 1u, 12u,
-                             EXPECTED_OPERATIONS(10u, 6u));
-        production_singleton_operations = EXPECTED_OPERATIONS(10u, 6u);
+                             EXPECTED_OPERATIONS(10u, 5u));
+        production_singleton_operations = EXPECTED_OPERATIONS(10u, 5u);
         decode_semantic_case("direct-pair", direct_pair, 2u, 14u,
-                             EXPECTED_OPERATIONS(12u, 7u));
+                             EXPECTED_OPERATIONS(12u, 6u));
         if (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u) {
             static const uint16_t singleton_other[] = {18u};
             static const uint16_t four_defects[] = {0u, 7u, 14u, 18u};
             static const uint16_t blossom_case[] = {0u, 3u, 4u, 13u};
             static const uint16_t tied_pair[] = {3u, 6u};
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 EXPECTED_OPERATIONS(10u, 6u));
+                                 EXPECTED_OPERATIONS(10u, 5u));
             decode_semantic_case("four-defect", four_defects, 4u, 36u,
-                                 EXPECTED_OPERATIONS(32u, 28u));
+                                 EXPECTED_OPERATIONS(32u, 24u));
             decode_semantic_case("blossom", blossom_case, 4u, 28u,
-                                 EXPECTED_OPERATIONS(29u, 27u));
+                                 EXPECTED_OPERATIONS(29u, 23u));
             decode_semantic_case("equal-weight-tie", tied_pair, 2u, 26u,
-                                 EXPECTED_OPERATIONS(16u, 16u));
+                                 EXPECTED_OPERATIONS(16u, 13u));
         } else {
             static const uint16_t singleton_other[] = {432u};
             static const uint16_t four_defects[] = {0u, 147u, 294u, 432u};
             static const uint16_t tied_pair[] = {0u, 6u};
             assert(MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u);
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 EXPECTED_OPERATIONS(10u, 6u));
+                                 EXPECTED_OPERATIONS(10u, 5u));
             decode_semantic_case("four-defect", four_defects, 4u, 48u,
-                                 EXPECTED_OPERATIONS(25u, 9u));
+                                 EXPECTED_OPERATIONS(25u, 8u));
             decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u,
-                                 EXPECTED_OPERATIONS(16u, 16u));
+                                 EXPECTED_OPERATIONS(16u, 13u));
         }
     }
 #else
@@ -922,10 +928,10 @@ static void test_decode_failure_scrubs_every_mmio_exit(void) {
             MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? d3_fault_defects
                                                    : d9_fault_defects;
         const unsigned successful_operations =
-            (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? EXPECTED_OPERATIONS(32u, 28u)
-                                                    : EXPECTED_OPERATIONS(25u, 9u)) +
+            (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? EXPECTED_OPERATIONS(32u, 24u)
+                                                    : EXPECTED_OPERATIONS(25u, 8u)) +
             PREPARE_CALLS;
-        assert(production_singleton_operations == EXPECTED_OPERATIONS(10u, 6u));
+        assert(production_singleton_operations == EXPECTED_OPERATIONS(10u, 5u));
         for (failure_call = 1u; failure_call <= successful_operations;
              ++failure_call) {
             reset_mmio();

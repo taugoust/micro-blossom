@@ -1823,7 +1823,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "e142ee8e5ce86988239b62cb57c4b798843174c22eb9658d5231fe537d837c90";
+                rustArchiveSha256 = "0e0e9ead26445d731a363f7a15a6066719da509f080e73218dd3ee06bb36bab9";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1832,7 +1832,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "8dc982d83a5b75c6581ca0b89299731ce750e1120e0f0aebdbbd91c40ba7ca54";
+                rustArchiveSha256 = "99405ea52ca1bc9bbaa8675858fee0ce6f06110c47b9e49e023f2ffb70db3264";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d3-offloading";
@@ -1842,7 +1842,7 @@
                 outputPrefix = "microblossom-circuit-level-d3-offloading";
                 runnerBinary = "microblossom_circuit_d3_offloading_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "1125a8f1acb0eb209ecd35b2a591aebb1a477b9b1fdaf59bae3a751fdfa50819";
+                rustArchiveSha256 = "7d21672ce714cc7c27bbe1b6fa19c6dba90ed03309a890b9b9617f627edf0219";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-offloading";
@@ -1852,7 +1852,7 @@
                 outputPrefix = "microblossom-circuit-level-d9-offloading";
                 runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "f99a88c3a82f6c116d17122d1c5e53e96296202d1ae80bd41e15649f8fe0eaa9";
+                rustArchiveSha256 = "898633499723dd13cd669a034db1d7c2a58db2e938f3478bd90101188af4f62f";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -3838,7 +3838,7 @@
                 else
                   "-DMICROBLOSSOM_TEST_SMOKE_DECODER=1";
               singletonTrace =
-                if service.offloading then "operations=6 reads=4 writes=5" else "operations=10 reads=6 writes=7";
+                if service.offloading then "operations=5 reads=4 writes=4" else "operations=10 reads=6 writes=7";
               decoderLibrary =
                 if service.rustService then
                   "${rustModelLibrary}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm"

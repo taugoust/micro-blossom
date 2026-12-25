@@ -43,10 +43,19 @@ const HARDWARE_FLAGS: u16 = (1 << 0)
     };
 const HARDWARE_NUM_LAYERS: u8 = graph::NUM_LAYERS;
 
+/// The accelerator's accumulated growth is kept across readouts (offloading accelerator), so
+/// a readout does not clear it. Without offloading, each readout clears it, as before.
+const KEEP_ACCUMULATED_GROWTH: bool = cfg!(feature = "offloading");
+
+const MMIO_CLEAR_GROWN: u16 = 0x018;
 const MMIO_HARDWARE_INFO_0: u16 = 0x000;
 const MMIO_HARDWARE_INFO_1: u16 = 0x008;
 const MMIO_INSTRUCTION: u16 = 0x010;
-const MMIO_CLEAR_GROWN: u16 = 0x018;
+/// The accelerator's maximum growth while no tracked blossom limits the growth. A finite
+/// growth step never exceeds the largest edge weight (below 16 for every graph of this
+/// accelerator), so this budget never limits a step while the accumulated growth stays
+/// within `CompactWeight::MAX`.
+const UNBOUNDED_MAXIMUM_GROWTH: u16 = u16::MAX;
 const MMIO_MAXIMUM_GROWTH: u16 = 0x020;
 const MMIO_READOUT_LOW: u16 = 0x028;
 const MMIO_READOUT_HIGH: u16 = 0x030;
@@ -81,6 +90,12 @@ struct CallbackDriver {
     /// The maximum growth this decode last wrote, while the accelerator still holds it:
     /// a find with the same limit does not write it again. Cleared by a reset or a fault.
     maximum_growth: Option<u16>,
+    /// Growth accumulated by the accelerator since its last reset (its 16-bit accumulator,
+    /// unwrapped): a readout reports the accumulator, and the growth of one find is the change
+    /// since the previous readout.
+    grown_total: u32,
+    /// The accumulator as the last readout reported it.
+    grown_read: u16,
 }
 
 /// Accesses to a memory-mapped accelerator register window (device memory, one access per
@@ -112,6 +127,8 @@ impl CallbackDriver {
             operations: 0,
             fault: None,
             maximum_growth: None,
+            grown_total: 0,
+            grown_read: 0,
         }
     }
 
@@ -119,6 +136,8 @@ impl CallbackDriver {
         self.operations = 0;
         self.fault = None;
         self.maximum_growth = None;
+        self.grown_total = 0;
+        self.grown_read = 0;
         match aperture {
             Aperture::Callbacks(mmio) => {
                 self.mmio = mmio;
@@ -249,10 +268,25 @@ impl CallbackDriver {
         let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
             return (CompactObstacle::None, 0);
         };
-        if !self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {
-            return (CompactObstacle::None, 0);
-        }
-
+        let grown = if KEEP_ACCUMULATED_GROWTH {
+            // The accumulator is not cleared by a readout: this find's growth is its change since
+            // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
+            // budget of every find stays above the largest edge weight.
+            let accumulated = (high >> 48) as u16;
+            let grown = accumulated.wrapping_sub(self.grown_read);
+            self.grown_read = accumulated;
+            self.grown_total += u32::from(grown);
+            if self.grown_total > CompactWeight::MAX as u32 {
+                self.fail(DriverFault::Accelerator);
+                return (CompactObstacle::None, 0);
+            }
+            grown
+        } else {
+            if !self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {
+                return (CompactObstacle::None, 0);
+            }
+            (high >> 48) as u16
+        };
         let node_1 = low as u16;
         let node_2 = (low >> 16) as u16;
         let touch_1 = (low >> 32) as u16;
@@ -261,8 +295,6 @@ impl CallbackDriver {
         let vertex_2 = (high >> 16) as u16;
         let conflict_valid = (high >> 32) as u8;
         let max_growable = (high >> 40) as u8;
-        let grown = (high >> 48) as u16;
-
         if conflict_valid > 1 || grown > CompactWeight::MAX as u16 {
             self.fail(DriverFault::Accelerator);
             return (CompactObstacle::None, 0);
@@ -351,6 +383,8 @@ impl DualStacklessDriver for CallbackDriver {
     fn reset(&mut self) {
         self.maximum_growth = None;
         let _ = self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff);
+        self.grown_total = 0;
+        self.grown_read = 0;
     }
 
     fn set_speed(&mut self, _is_blossom: bool, node: CompactNodeIndex, speed: CompactGrowState) {
@@ -388,12 +422,20 @@ impl DualTrackedDriver for CallbackDriver {
             self.fail(DriverFault::Accelerator);
             return (CompactObstacle::None, 0);
         }
-        let limit = maximum_growth as u16;
-        if self.maximum_growth != Some(limit) {
-            if !self.write64(MMIO_MAXIMUM_GROWTH, limit as u64, 0x03) {
+        // The accelerator subtracts the accumulated growth from the register for each find, so
+        // the register holds the limit plus the growth already accumulated.
+        let register = if !KEEP_ACCUMULATED_GROWTH {
+            maximum_growth as u16
+        } else if maximum_growth == CompactWeight::MAX {
+            UNBOUNDED_MAXIMUM_GROWTH
+        } else {
+            (maximum_growth as u32 + self.grown_total) as u16
+        };
+        if self.maximum_growth != Some(register) {
+            if !self.write64(MMIO_MAXIMUM_GROWTH, register as u64, 0x03) {
                 return (CompactObstacle::None, 0);
             }
-            self.maximum_growth = Some(limit);
+            self.maximum_growth = Some(register);
         }
         self.read_obstacle()
     }
