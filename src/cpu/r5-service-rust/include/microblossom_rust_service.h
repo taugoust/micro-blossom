@@ -62,6 +62,20 @@ uint16_t microblossom_rust_service_decode_zeroed(
     uint16_t correction_capacity, uint16_t *correction_count,
     uint16_t *operations);
 
+/* As microblossom_rust_service_decode_zeroed, with the accelerator reached through a
+ * memory-mapped register window at window_base (8-byte aligned device memory) instead
+ * of callbacks. Each register operation is one device access; the operation count is
+ * the same as through callbacks. */
+uint16_t microblossom_rust_service_decode_window(
+    uintptr_t window_base, const uint8_t *defects_le, uint16_t defect_count,
+    uint16_t *correction_edges, uint16_t correction_capacity,
+    uint16_t *correction_count, uint16_t *operations);
+
+/* Initializes the decoder workspace ahead of the first decode (idempotent, no
+ * accelerator access). Returns MICROBLOSSOM_RUST_SERVICE_DECODE_OK, or
+ * MICROBLOSSOM_RUST_SERVICE_ACCELERATOR_FAILURE while a decode is in progress. */
+uint16_t microblossom_rust_service_prepare(void);
+
 #ifdef __cplusplus
 }
 #endif
