@@ -21,7 +21,7 @@
     # with perf/r5-provider-word-loop). Its register set is that of 15e7ee50. Only the R5
     # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e90a610fb32166eb2a5bcf2b84703da7508b9912";
+      url = "github:TUM-DSE/coyote/005aae9a572f34bf2b4e89925b1fd15032152ce9";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -3333,6 +3333,15 @@
           # As needed-words, with the header and beat attributes read during the decode.
           microblossom-circuit-level-d9-r5-receive-needed-words-overlap-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0";
+          # As needed-words-overlap, with single-beat DMA reads during the decode.
+          microblossom-circuit-level-d9-r5-receive-needed-words-overlap-narrow-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DCYT_PROVIDER_R5_RECEIVE_ARLEN=0";
+          # needed-words and needed-words-overlap without the cycle counter around each
+          # accelerator access (MICROBLOSSOM_MMIO_TIMING=0).
+          microblossom-circuit-level-d9-r5-receive-needed-words-notiming-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0";
+          microblossom-circuit-level-d9-r5-receive-needed-words-overlap-notiming-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_MMIO_TIMING=0";
           # As needed-words, with every provider register and syndrome word read by a single load.
           microblossom-circuit-level-d9-r5-receive-needed-words-singles-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DCYT_PROVIDER_R5_REGISTER_BURSTS=0";

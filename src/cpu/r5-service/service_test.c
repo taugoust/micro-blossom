@@ -321,6 +321,7 @@ struct provider_mock {
     unsigned send_calls;
     unsigned busy_calls;
     unsigned idle_calls;
+    bool idle_after_last_busy;
     unsigned quiesce_calls;
     size_t sent_length;
     uint16_t sent_decode_status;
@@ -572,9 +573,11 @@ enum cyt_provider_result cyt_provider_set_idle(cyt_provider *provider, bool idle
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     if (idle) {
         ++mock.idle_calls;
+        mock.idle_after_last_busy = true;
         return mock.idle_result;
     }
     ++mock.busy_calls;
+    mock.idle_after_last_busy = false;
     return mock.busy_result;
 }
 
@@ -1238,7 +1241,11 @@ static void test_runtime_receive_storage_boundary(void) {
     assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
     assert(mock.receive_calls == 1u && mock.whole_receive_calls == 1u);
     assert(mock.receive_capacity == MICROBLOSSOM_PACKET_STORAGE_BYTES);
-    assert(mock.busy_calls == 0u && mock.send_calls == 0u && mmio_calls == 0u);
+    assert(mock.send_calls == 0u && mock.idle_after_last_busy);
+#if !MICROBLOSSOM_RECEIVE_OVERLAP
+    /* The size is known before the decode: no decode of a packet of another size. */
+    assert(mock.busy_calls == 0u && mmio_calls == 0u);
+#endif
 
     build_request(1u);
     mock.receive_length = MICROBLOSSOM_REQUEST_PACKET_BYTES;
