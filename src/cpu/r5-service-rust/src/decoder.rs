@@ -470,7 +470,7 @@ impl ServiceWorkspace {
             ));
             ptr::write_bytes(ptr::addr_of_mut!((*destination).defects), 0, 1);
             #[cfg(feature = "offloading")]
-            ptr::addr_of_mut!((*destination).completion).write(CompletionWorkspace::new());
+            CompletionWorkspace::initialize_in_place(ptr::addr_of_mut!((*destination).completion));
 
             let matching = ptr::addr_of_mut!((*destination).matching).cast::<MatchingEndpoint>();
             let mut index = 0;
