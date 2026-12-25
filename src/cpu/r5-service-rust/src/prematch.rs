@@ -361,6 +361,28 @@ fn solve_component(
             workspace.best_depth = 1;
             workspace.best_weight = weight;
         }
+    } else if workspace.member_count == 2 {
+        // Two members: the search's order, without its recursion. First both virtual
+        // edges, then each direct edge from the lower member in adjacency order, kept
+        // only if strictly lighter.
+        let first = defects[workspace.members[0] as usize];
+        let second = defects[workspace.members[1] as usize];
+        if let (Some((first_weight, _)), Some((second_weight, _))) =
+            (workspace.boundary(first)?, workspace.boundary(second)?)
+        {
+            workspace.best[0] = (0, NO_PEER);
+            workspace.best[1] = (1, NO_PEER);
+            workspace.best_depth = 2;
+            workspace.best_weight = first_weight + second_weight;
+        }
+        for &edge_index in arcs(first)? {
+            let (peer, edge_weight) = arc(first, edge_index)?;
+            if peer == second && edge_weight < workspace.best_weight {
+                workspace.best[0] = (0, 1);
+                workspace.best_depth = 1;
+                workspace.best_weight = edge_weight;
+            }
+        }
     } else {
         let all = (1u32 << workspace.member_count) - 1;
         search(workspace, defects, all, 0, 0)?;
