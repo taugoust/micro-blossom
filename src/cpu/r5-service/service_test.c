@@ -578,7 +578,13 @@ static void decode_semantic_case(const char *name, const uint16_t *defects,
         (cyt_provider *)1, packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, edges,
         MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations);
     assert(status == MICROBLOSSOM_DECODE_OK);
-    assert_success_trace(operations, expected_operations);
+    if (defect_count == 0u) {
+        /* An empty syndrome is decoded without the accelerator. */
+        assert(operations == expected_operations && operations == 0u);
+        assert(mmio_calls == 0u);
+    } else {
+        assert_success_trace(operations, expected_operations);
+    }
     assert_semantic_correction(defects, defect_count, edge_count,
                                minimum_weight);
     printf("MICROBLOSSOM_R5_PRODUCTION_TRACE graph=%s case=%s operations=%u reads=%u writes=%u correction_edges=%u weight=%u\n",
@@ -686,7 +692,7 @@ static void test_decode_boundaries(void) {
     {
         static const uint16_t singleton_smoke[] = {0u};
         static const uint16_t direct_pair[] = {0u, 3u};
-        decode_semantic_case("empty", (const void *)0, 0u, 0u, 8u);
+        decode_semantic_case("empty", (const void *)0, 0u, 0u, 0u);
         decode_semantic_case("singleton-smoke", singleton_smoke, 1u, 12u,
                              14u);
         production_singleton_operations = 14u;
@@ -1338,7 +1344,7 @@ static void test_runtime_production_and_error_responses(void) {
     assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
     assert(mock.sent_edge_count == 0u);
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
-    assert(get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 8u);
+    assert(get16(sent_packet + QSHELL_HEADER_BYTES + 42u) == 0u);
 #endif
 }
 

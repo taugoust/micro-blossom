@@ -555,6 +555,12 @@ fn decode_with_workspace(
         index += 1;
     }
 
+    // An empty syndrome has the empty matching and the empty correction. The accelerator
+    // is not used: it was left reset by the previous decode.
+    if defect_count == 0 {
+        return outcome(MICROBLOSSOM_DECODE_OK, 0, 0);
+    }
+
     let expected_weight_bits = workspace.expected_weight_bits;
     let driver = &mut workspace.dual.driver.driver;
     driver.begin(mmio);

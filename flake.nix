@@ -1713,7 +1713,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "0d651479750b2779d083418bd6988571a0f1fd01d5126f1ae5468df10bafb1a4";
+                rustArchiveSha256 = "f4b9ab40a30fbc10363bfd896fad58ebd4ece97f0e5cc793f3727e85b425744f";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1722,7 +1722,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "4e49228018fca4e1bee631b488ca7745762c6e8d4e710be07fa70ed08af4ffd0";
+                rustArchiveSha256 = "eb319ab97a2b75c892a8c1cb94339f9fb7528a622baf1dc7540886b462a1e305";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -3580,7 +3580,7 @@
                   grep -E '[[:space:]][Tt][[:space:]]+microblossom_rust_software_accelerator_create$' \
                     linked-symbols.txt >/dev/null
                   grep -F \
-                    'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=empty operations=8 reads=4 writes=4 correction_edges=0 weight=0' \
+                    'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=empty operations=0 reads=0 writes=0 correction_edges=0 weight=0' \
                     service-test.log >/dev/null
                   grep -F \
                     'MICROBLOSSOM_R5_PRODUCTION_TRACE graph=${service.graphId}-v1 case=singleton-smoke operations=14 reads=6 writes=8 correction_edges=1 weight=12' \
