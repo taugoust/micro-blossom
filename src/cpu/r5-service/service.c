@@ -659,6 +659,45 @@ bool microblossom_service_prepare_response_metadata(
     return true;
 }
 
+/* The request's QShell header and request-prefix fields (all but the graph identity).
+ * In a word-aligned packet each header word is one load; the byte, halfword and
+ * reserved fields that share a word are compared together. Other addresses check field
+ * by field; both accept exactly the same records. */
+static bool request_header_fields_valid(const uint8_t *packet) {
+    if (((uintptr_t)packet & 3u) == 0u) {
+        const packet_word *w = (const packet_word *)packet;
+        return w[QSHELL_OFFSET_MAGIC / 4u] == QSHELL_MAGIC &&
+               w[QSHELL_OFFSET_ABI_VERSION / 4u] ==
+                   ((uint32_t)QSHELL_ABI_VERSION |
+                    ((uint32_t)QSHELL_CLASS_SYNDROME << 8u) |
+                    ((uint32_t)QSHELL_FLAG_END_OF_ROUND << 16u)) &&
+               w[QSHELL_OFFSET_HEADER_BYTES / 4u] == (uint32_t)QSHELL_HEADER_BYTES &&
+               w[QSHELL_OFFSET_PAYLOAD_BYTES / 4u] == MICROBLOSSOM_REQUEST_PAYLOAD_BYTES &&
+               w[QSHELL_OFFSET_SCHEMA_ID / 4u] == MICROBLOSSOM_SCHEMA_DECODE_REQUEST &&
+               w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u] != 0u &&
+               w[QSHELL_OFFSET_ROUTE_VERSION / 4u] != 0u &&
+               w[QSHELL_OFFSET_RECORD_SEQUENCE / 4u] == 0u &&
+               w[QSHELL_HEADER_BYTES / 4u] == REQUEST_MAGIC &&
+               (uint16_t)w[QSHELL_HEADER_BYTES / 4u + 1u] == SERVICE_VERSION;
+    }
+    return !(
+        load32(packet + QSHELL_OFFSET_MAGIC) != QSHELL_MAGIC ||
+        packet[QSHELL_OFFSET_ABI_VERSION] != QSHELL_ABI_VERSION ||
+        packet[QSHELL_OFFSET_RECORD_CLASS] != QSHELL_CLASS_SYNDROME ||
+        load16(packet + QSHELL_OFFSET_FLAGS) != QSHELL_FLAG_END_OF_ROUND ||
+        load16(packet + QSHELL_OFFSET_HEADER_BYTES) != QSHELL_HEADER_BYTES ||
+        load16(packet + QSHELL_OFFSET_RESERVED) != 0u ||
+        load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES) !=
+            MICROBLOSSOM_REQUEST_PAYLOAD_BYTES ||
+        load32(packet + QSHELL_OFFSET_SCHEMA_ID) !=
+            MICROBLOSSOM_SCHEMA_DECODE_REQUEST ||
+        load32(packet + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID) == 0u ||
+        load32(packet + QSHELL_OFFSET_ROUTE_VERSION) == 0u ||
+        load32(packet + QSHELL_OFFSET_RECORD_SEQUENCE) != 0u ||
+        load32(packet + QSHELL_HEADER_BYTES) != REQUEST_MAGIC ||
+        load16(packet + QSHELL_HEADER_BYTES + 4u) != SERVICE_VERSION);
+}
+
 /* Decodes one request. With `edges_zeroed`, the first MICROBLOSSOM_MAX_CORRECTION_EDGES
  * entries of `edges` are zero on entry: the entry clear and the zero check of the entries
  * after the correction are skipped, because the Rust decoder writes only the first
@@ -699,21 +738,7 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         provider == (void *)0 || packet == (const void *)0 ||
         length != MICROBLOSSOM_REQUEST_PACKET_BYTES ||
         edge_capacity < MICROBLOSSOM_MAX_CORRECTION_EDGES ||
-        load32(packet + QSHELL_OFFSET_MAGIC) != QSHELL_MAGIC ||
-        packet[QSHELL_OFFSET_ABI_VERSION] != QSHELL_ABI_VERSION ||
-        packet[QSHELL_OFFSET_RECORD_CLASS] != QSHELL_CLASS_SYNDROME ||
-        load16(packet + QSHELL_OFFSET_FLAGS) != QSHELL_FLAG_END_OF_ROUND ||
-        load16(packet + QSHELL_OFFSET_HEADER_BYTES) != QSHELL_HEADER_BYTES ||
-        load16(packet + QSHELL_OFFSET_RESERVED) != 0u ||
-        load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES) !=
-            MICROBLOSSOM_REQUEST_PAYLOAD_BYTES ||
-        load32(packet + QSHELL_OFFSET_SCHEMA_ID) !=
-            MICROBLOSSOM_SCHEMA_DECODE_REQUEST ||
-        load32(packet + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID) == 0u ||
-        load32(packet + QSHELL_OFFSET_ROUTE_VERSION) == 0u ||
-        load32(packet + QSHELL_OFFSET_RECORD_SEQUENCE) != 0u ||
-        load32(packet + QSHELL_HEADER_BYTES) != REQUEST_MAGIC ||
-        load16(packet + QSHELL_HEADER_BYTES + 4u) != SERVICE_VERSION ||
+        !request_header_fields_valid(packet) ||
         !identity_field_equal(packet + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity())) {
         return decode_failure(MICROBLOSSOM_DECODE_MALFORMED_RECORD, edges,
                               edge_capacity, edge_count);
