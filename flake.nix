@@ -21,7 +21,7 @@
     # with perf/r5-provider-word-loop). Its register set is that of 15e7ee50. Only the R5
     # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/7620de4cc8f435e4bfa27203936bb374795a4c37";
+      url = "github:TUM-DSE/coyote/e90a610fb32166eb2a5bcf2b84703da7508b9912";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
