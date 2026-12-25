@@ -124,7 +124,7 @@ __attribute__((section(".fixture_status"), aligned(64), used))
 static struct service_status resident_status;
 
 /* Packet-sized and graph-sized storage lives in BTCM, never on the R5 stack. */
-static uint8_t request_packet[MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES];
+static uint8_t request_packet[MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES] __attribute__((aligned(8)));
 /* The provider-sized response buffer also stages a received record before its
  * declared length is checked against the smaller graph-specific request store.
  * Word alignment lets the provider copy packets as blocks. */
@@ -336,11 +336,12 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
         any |= *bytes++;
         --length;
     }
-    while (length >= 16u) {
+    while (length >= 32u) {
         const packet_word *words = (const packet_word *)bytes;
-        any |= words[0] | words[1] | words[2] | words[3];
-        bytes += 16u;
-        length -= 16u;
+        any |= (words[0] | words[1] | words[2] | words[3]) |
+               (words[4] | words[5] | words[6] | words[7]);
+        bytes += 32u;
+        length -= 32u;
     }
     while (length >= 4u) {
         any |= *(const packet_word *)bytes;
@@ -351,6 +352,34 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
         any |= *bytes++;
     }
     return any == 0u;
+}
+
+/* Equality of two request regions: as 32-bit words when both are 4-byte aligned. */
+static bool equal_packet_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
+    uint32_t differ = 0u;
+    if ((((uintptr_t)left | (uintptr_t)right) & 3u) == 0u) {
+        while (length >= 4u) {
+            differ |= *(const packet_word *)left ^ *(const packet_word *)right;
+            left += 4u;
+            right += 4u;
+            length -= 4u;
+        }
+    }
+    while (length-- != 0u) {
+        differ |= (uint32_t)(*left++ ^ *right++);
+    }
+    return differ == 0u;
+}
+
+/* The graph identity, copied once into word-aligned storage for the request check. */
+static const uint8_t *aligned_graph_identity(void) {
+    static uint8_t identity[32] __attribute__((aligned(4)));
+    static bool copied;
+    if (!copied) {
+        copy_bytes(identity, microblossom_graph_identity, sizeof(identity));
+        copied = true;
+    }
+    return identity;
 }
 
 static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
@@ -610,8 +639,8 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         load32(packet + QSHELL_OFFSET_RECORD_SEQUENCE) != 0u ||
         load32(packet + QSHELL_HEADER_BYTES) != REQUEST_MAGIC ||
         load16(packet + QSHELL_HEADER_BYTES + 4u) != SERVICE_VERSION ||
-        !equal_bytes(packet + QSHELL_HEADER_BYTES + 8u,
-                     microblossom_graph_identity, 32u)) {
+        !equal_packet_bytes(packet + QSHELL_HEADER_BYTES + 8u,
+                            aligned_graph_identity(), 32u)) {
         return decode_failure(MICROBLOSSOM_DECODE_MALFORMED_RECORD, edges,
                               edge_capacity, edge_count);
     }
