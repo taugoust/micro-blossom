@@ -15,13 +15,13 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-combined-readonly-data-region&rev=1fb3d168a22b7e2dab834ee5c0586386942bf89c";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
-    # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
-    # stores, word-wide packet data loops and packet block copies (branch
-    # perf/r5-adma-word-loop: feat/r5-tcm-burst-transport with perf/r5-provider-word-loop).
-    # Its register set is that of 15e7ee50. Only the R5 service firmware reads it; the
-    # shell and applications keep `coyote`.
+    # Firmware only: the R5 provider with stage defaults and receive occupancy (Coyote
+    # 5262ac42, fewer MMIO reads 23f0c240) and packet block copies (branch
+    # perf/r5-adma-provider-features). It reads PROVIDER_FEATURES, so it needs the
+    # provider-RTL image. Only the R5 service firmware reads it; the shell and applications
+    # keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45";
+      url = "github:TUM-DSE/coyote/7e06db6cc060d3fddfa59e56d1cb92be8d8fb6db";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
