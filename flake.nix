@@ -21,6 +21,12 @@
       url = "github:TUM-DSE/coyote/63fac395e4b6ff0c1356aae9aa689690639c8a50";
       flake = false;
     };
+    # Firmware only: the R5 provider with packet block copies (branch
+    # feat/r5-tcm-burst-transport, provider RTL of the direct-window image).
+    coyote-r5-blocks = {
+      url = "github:TUM-DSE/coyote/6b66f1fa34cc9028f4554c32ca18f59195f75db2";
+      flake = false;
+    };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
     # (v80Apu.mkApplication) needs Coyote with A72 support, which the QShell
     # Coyote does not have. Other uses pass coyoteRoot and pkgs explicitly.
@@ -2263,8 +2269,9 @@
             providerRoot:
             r5ServiceOwnIdentityFiles
             ++ map (fileName: "${providerRoot}/sw/firmware/coprocessor/${fileName}") r5ProviderFileNames;
+          # providerFlags: extra C flags for the provider library, part of the runtime identity.
           mkR5FirmwareEntryFor =
-            providerRoot: name: definition:
+            providerRoot: providerFlags: name: definition:
             let
               graphContract = graphServiceContracts.${name};
               contractRoot = "${graphContract}/share/microblossom/r5-service/${definition.spec.id}-v1";
@@ -2288,6 +2295,7 @@
                     (builtins.toJSON r5PlatformContract)
                   ]
                   ++ lib.optional definition.rpuDirect "microblossom-rpu-direct-v1"
+                  ++ lib.optional (providerFlags != "") "provider-flags ${providerFlags}"
                   ++ lib.optionals definition.linkMapOnly [
                     (builtins.hashFile "sha256" ./src/cpu/r5-service/linker.d15-map-only.ld)
                   ]
@@ -2340,7 +2348,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }"
+                  }${lib.optionalString (providerFlags != "") " ${providerFlags}"}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
@@ -2455,10 +2463,18 @@
                 runnerPackage
                 ;
             };
-          mkR5FirmwareEntry = mkR5FirmwareEntryFor coyote;
+          mkR5FirmwareEntry = mkR5FirmwareEntryFor coyote "";
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
           # Same firmware with the provider transport from the coyote-r5-transport input.
-          r5TransportFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-transport) r5ServiceDefinitions;
+          r5TransportFirmwareEntries = lib.mapAttrs (mkR5FirmwareEntryFor inputs.coyote-r5-transport "") r5ServiceDefinitions;
+          # The provider from coyote-r5-blocks with packet words copied as LDM/STM bursts
+          # (CYT_PROVIDER_R5_BLOCKS=1) or by LPD DMA between TCM and the provider window (2).
+          r5BurstFirmwareEntries = lib.mapAttrs (
+            mkR5FirmwareEntryFor inputs.coyote-r5-blocks "-DCYT_PROVIDER_R5_BLOCKS=1"
+          ) r5ServiceDefinitions;
+          r5AdmaFirmwareEntries = lib.mapAttrs (
+            mkR5FirmwareEntryFor inputs.coyote-r5-blocks "-DCYT_PROVIDER_R5_BLOCKS=2"
+          ) r5ServiceDefinitions;
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -3294,6 +3310,10 @@
           microblossom-d3-r5-service-firmware = r5ServiceFirmware;
           microblossom-circuit-level-d3-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d3".firmware;
           microblossom-circuit-level-d9-r5-transport-service-firmware = r5TransportFirmwareEntries."circuit-level-d9".firmware;
+          microblossom-circuit-level-d3-r5-burst-service-firmware = r5BurstFirmwareEntries."circuit-level-d3".firmware;
+          microblossom-circuit-level-d9-r5-burst-service-firmware = r5BurstFirmwareEntries."circuit-level-d9".firmware;
+          microblossom-circuit-level-d3-r5-adma-service-firmware = r5AdmaFirmwareEntries."circuit-level-d3".firmware;
+          microblossom-circuit-level-d9-r5-adma-service-firmware = r5AdmaFirmwareEntries."circuit-level-d9".firmware;
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
