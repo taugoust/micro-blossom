@@ -13,6 +13,7 @@ mod graph {
     include!(env!("MICROBLOSSOM_R5_GRAPH_MODULE"));
 }
 
+mod correction_table;
 mod decoder;
 pub mod materializer;
 

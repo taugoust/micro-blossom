@@ -1,6 +1,7 @@
-use crate::graph;
+use crate::{correction_table, graph};
 use core::ptr;
 
+#[cfg(test)]
 const NONE: u16 = u16::MAX;
 
 pub const MATCH_TARGET_PEER_NODE: u16 = 0;
@@ -56,23 +57,14 @@ pub struct Materialization {
 
 #[repr(C)]
 pub struct MaterializerWorkspace {
-    distance: [u16; graph::VERTEX_COUNT],
-    /// The edge that gave each vertex its current distance. Its other endpoint is the
-    /// predecessor vertex, so no separate vertex table is kept.
-    predecessor_edge: [u16; graph::VERTEX_COUNT],
-    /// Discovered vertices that are not yet settled, in no particular order.
-    frontier: [u16; graph::VERTEX_COUNT],
-    settled_bitmap: [u8; graph::VIRTUAL_BITMAP_BYTES],
+    /// Edges of the correction, one bit per edge index. Each matched pair toggles the edges
+    /// of its path here.
     correction_bitmap: [u8; (graph::EDGE_COUNT + 7) / 8],
 }
 
 impl MaterializerWorkspace {
     pub const fn new() -> Self {
         Self {
-            distance: [0; graph::VERTEX_COUNT],
-            predecessor_edge: [0; graph::VERTEX_COUNT],
-            frontier: [0; graph::VERTEX_COUNT],
-            settled_bitmap: [0; graph::VIRTUAL_BITMAP_BYTES],
             correction_bitmap: [0; (graph::EDGE_COUNT + 7) / 8],
         }
     }
@@ -89,154 +81,83 @@ impl MaterializerWorkspace {
         }
     }
 
-    fn clear_shortest_path_state(&mut self, source: usize) {
-        let mut vertex = 0;
-        while vertex < graph::VERTEX_COUNT {
-            self.distance[vertex] = NONE;
-            self.predecessor_edge[vertex] = NONE;
-            vertex += 1;
-        }
-        for byte in &mut self.settled_bitmap {
-            *byte = 0;
-        }
-        self.distance[source] = 0;
-    }
-
     fn clear_correction(&mut self) {
         for byte in &mut self.correction_bitmap {
             *byte = 0;
         }
     }
 
-    fn is_settled(&self, vertex: usize) -> bool {
-        self.settled_bitmap[vertex / 8] & (1u8 << (vertex % 8)) != 0
-    }
-
-    fn settle(&mut self, vertex: usize) {
-        self.settled_bitmap[vertex / 8] |= 1u8 << (vertex % 8);
-    }
-
     fn toggle_correction_edge(&mut self, edge: usize) {
         self.correction_bitmap[edge / 8] ^= 1u8 << (edge % 8);
     }
 
+    #[cfg(test)]
     fn correction_contains(&self, edge: usize) -> bool {
         self.correction_bitmap[edge / 8] & (1u8 << (edge % 8)) != 0
     }
 
+    /// Edge indices in the correction, in increasing order.
+    fn correction_edges(&self) -> impl Iterator<Item = usize> + '_ {
+        self.correction_bitmap
+            .iter()
+            .enumerate()
+            .flat_map(|(byte_index, &byte)| {
+                (0..8usize)
+                    .filter(move |bit| byte & (1u8 << bit) != 0)
+                    .map(move |bit| byte_index * 8 + bit)
+            })
+    }
+
     /// Toggles the edges of one shortest path from `source` to `target`.
     ///
-    /// Vertices are settled in increasing (distance, index) order, the order a scan over
-    /// all vertices would pick them. The search keeps only discovered, unsettled vertices
-    /// in `frontier` and stops as soon as `target` is settled: a settled vertex's
-    /// predecessor edge never changes again, so the path back from `target` is the same
-    /// one a complete search would give.
-    fn shortest_path_xor(&mut self, source: u16, target: u16) -> Result<(), MaterializationError> {
+    /// The path is read from the predecessor table: each step from a vertex goes through
+    /// the arc the table records for that vertex in the tree of `source`, and the walk
+    /// ends at `source`. The table holds the tree the frontier search builds, so the
+    /// toggled edges are the same ones.
+    fn table_path_xor(&mut self, source: u16, target: u16) -> Result<(), MaterializationError> {
         let source = source as usize;
         let target = target as usize;
         if source >= graph::VERTEX_COUNT || target >= graph::VERTEX_COUNT || source == target {
             return Err(MaterializationError::InvalidMatchingTarget);
         }
-        self.clear_shortest_path_state(source);
-        self.frontier[0] = source as u16;
-        let mut frontier_len = 1usize;
-
-        while frontier_len != 0 {
-            let mut best_slot = 0usize;
-            let mut slot = 1usize;
-            while slot < frontier_len {
-                if self.settles_before(self.frontier[slot] as usize, self.frontier[best_slot] as usize) {
-                    best_slot = slot;
-                }
-                slot += 1;
-            }
-            let vertex = self.frontier[best_slot] as usize;
-            frontier_len -= 1;
-            self.frontier[best_slot] = self.frontier[frontier_len];
-            self.settle(vertex);
-            if vertex == target {
-                break;
-            }
-
-            let start = *graph::CSR_ROW_OFFSETS
-                .get(vertex)
-                .ok_or(MaterializationError::GraphInvariant)? as usize;
-            let end = *graph::CSR_ROW_OFFSETS
-                .get(vertex + 1)
-                .ok_or(MaterializationError::GraphInvariant)? as usize;
-            if start > end || end > graph::ARC_COUNT {
-                return Err(MaterializationError::GraphInvariant);
-            }
-            for &edge_index in &graph::CSR_EDGE_INDICES[start..end] {
-                let edge = graph::WEIGHTED_EDGES
-                    .get(edge_index as usize)
-                    .copied()
-                    .ok_or(MaterializationError::GraphInvariant)?;
-                let neighbor = edge
-                    .neighbor(vertex as u16)
-                    .ok_or(MaterializationError::GraphInvariant)? as usize;
-                if neighbor >= graph::VERTEX_COUNT || self.is_settled(neighbor) {
-                    continue;
-                }
-                let candidate = self.distance[vertex]
-                    .checked_add(edge.weight() as u16)
-                    .ok_or(MaterializationError::DistanceOverflow)?;
-                if candidate == NONE || candidate > graph::SIMPLE_PATH_DISTANCE_UPPER_BOUND {
-                    return Err(MaterializationError::DistanceOverflow);
-                }
-                let existing = self.distance[neighbor];
-                if existing == NONE {
-                    self.frontier[frontier_len] = neighbor as u16;
-                    frontier_len += 1;
-                }
-                // Equal distances go to the lower edge index. Edge indices are unique per
-                // endpoint pair and each vertex is relaxed once, so the recorded
-                // predecessor edge of `neighbor` is never this same edge.
-                if candidate < existing
-                    || (candidate == existing && edge_index < self.predecessor_edge[neighbor])
-                {
-                    self.distance[neighbor] = candidate;
-                    self.predecessor_edge[neighbor] = edge_index;
-                }
-            }
-        }
-
-        if self.distance[target] == NONE {
-            return Err(MaterializationError::TargetUnreachable);
-        }
+        let row = correction_table::source_row(source).ok_or(MaterializationError::GraphInvariant)?;
         let mut current = target;
-        let mut path_edges = 0;
+        let mut path_edges = 0usize;
         while current != source {
             if path_edges >= graph::VERTEX_COUNT {
                 return Err(MaterializationError::InvalidPredecessorChain);
             }
-            let edge_index = self.predecessor_edge[current];
-            if edge_index == NONE {
-                return Err(MaterializationError::InvalidPredecessorChain);
+            let slot = correction_table::predecessor_slot(row, current)
+                .ok_or(MaterializationError::GraphInvariant)?;
+            if slot == correction_table::NO_SLOT {
+                return Err(MaterializationError::TargetUnreachable);
             }
+            let start = *graph::CSR_ROW_OFFSETS
+                .get(current)
+                .ok_or(MaterializationError::GraphInvariant)? as usize;
+            let end = *graph::CSR_ROW_OFFSETS
+                .get(current + 1)
+                .ok_or(MaterializationError::GraphInvariant)? as usize;
+            let arc = start + slot as usize;
+            if start > end || end > graph::ARC_COUNT || arc >= end {
+                return Err(MaterializationError::GraphInvariant);
+            }
+            let edge_index = *graph::CSR_EDGE_INDICES
+                .get(arc)
+                .ok_or(MaterializationError::GraphInvariant)? as usize;
             let edge = graph::WEIGHTED_EDGES
-                .get(edge_index as usize)
+                .get(edge_index)
                 .copied()
                 .ok_or(MaterializationError::GraphInvariant)?;
             let predecessor = edge
                 .neighbor(current as u16)
                 .ok_or(MaterializationError::InvalidPredecessorChain)?
                 as usize;
-            if predecessor >= graph::VERTEX_COUNT
-                || self.distance[predecessor] >= self.distance[current]
-            {
-                return Err(MaterializationError::InvalidPredecessorChain);
-            }
-            self.toggle_correction_edge(edge_index as usize);
+            self.toggle_correction_edge(edge_index);
             current = predecessor;
             path_edges += 1;
         }
         Ok(())
-    }
-
-    fn settles_before(&self, left: usize, right: usize) -> bool {
-        self.distance[left] < self.distance[right]
-            || (self.distance[left] == self.distance[right] && left < right)
     }
 }
 
@@ -334,33 +255,23 @@ pub fn materialize_correction(
 
     for &endpoint in matching {
         let (source, target) = endpoint_vertices(defects, endpoint)?;
-        workspace.shortest_path_xor(source, target)?;
+        workspace.table_path_xor(source, target)?;
     }
 
     let mut edge_count = 0usize;
     let mut total_weight = 0u32;
-    let mut edge_index = 0usize;
-    while edge_index < graph::EDGE_COUNT {
-        if workspace.correction_contains(edge_index) {
-            edge_count += 1;
-            total_weight = total_weight
-                .checked_add(graph::WEIGHTED_EDGES[edge_index].weight() as u32)
-                .ok_or(MaterializationError::DistanceOverflow)?;
-        }
-        edge_index += 1;
+    for edge_index in workspace.correction_edges() {
+        edge_count += 1;
+        total_weight = total_weight
+            .checked_add(graph::WEIGHTED_EDGES[edge_index].weight() as u32)
+            .ok_or(MaterializationError::DistanceOverflow)?;
     }
     if edge_count > correction_edges.len() || edge_count > graph::MAX_CORRECTION_EDGES {
         return Err(MaterializationError::OutputCapacity);
     }
 
-    let mut output_index = 0usize;
-    edge_index = 0;
-    while edge_index < graph::EDGE_COUNT {
-        if workspace.correction_contains(edge_index) {
-            correction_edges[output_index] = edge_index as u16;
-            output_index += 1;
-        }
-        edge_index += 1;
+    for (output_index, edge_index) in workspace.correction_edges().enumerate() {
+        correction_edges[output_index] = edge_index as u16;
     }
     Ok(Materialization {
         edge_count,
@@ -370,8 +281,7 @@ pub fn materialize_correction(
 
 const _: [(); 6] = [(); core::mem::size_of::<MatchingEndpoint>()];
 const _: [(); 2] = [(); core::mem::align_of::<MatchingEndpoint>()];
-const _: [(); (graph::MATERIALIZER_FIXED_ARRAY_BYTES + 1) & !1] =
-    [(); core::mem::size_of::<MaterializerWorkspace>()];
+const _: () = assert!(core::mem::size_of::<MaterializerWorkspace>() == (graph::EDGE_COUNT + 7) / 8);
 const _: () = assert!(
     core::mem::size_of::<MaterializerWorkspace>() <= graph::MATERIALIZER_PROJECTED_WORKSPACE_BYTES
 );
@@ -688,9 +598,69 @@ mod tests {
             .collect()
     }
 
+    /// The frontier search that the predecessor table replaces. It settles vertices in
+    /// increasing (distance, index) order, stops once the target settles, and returns the
+    /// sorted edges of the path. It is the oracle for the table.
+    fn frontier_path_edges(source: usize, target: usize) -> Result<Vec<u16>, MaterializationError> {
+        let mut distance = vec![NONE; graph::VERTEX_COUNT];
+        let mut predecessor_edge = vec![NONE; graph::VERTEX_COUNT];
+        let mut settled = vec![false; graph::VERTEX_COUNT];
+        let mut frontier: Vec<usize> = vec![source];
+        distance[source] = 0;
+        while !frontier.is_empty() {
+            let mut best = 0usize;
+            for slot in 1..frontier.len() {
+                let (left, right) = (frontier[slot], frontier[best]);
+                if distance[left] < distance[right]
+                    || (distance[left] == distance[right] && left < right)
+                {
+                    best = slot;
+                }
+            }
+            let vertex = frontier.swap_remove(best);
+            settled[vertex] = true;
+            if vertex == target {
+                break;
+            }
+            let start = graph::CSR_ROW_OFFSETS[vertex] as usize;
+            let end = graph::CSR_ROW_OFFSETS[vertex + 1] as usize;
+            for &edge_index in &graph::CSR_EDGE_INDICES[start..end] {
+                let edge = graph::WEIGHTED_EDGES[edge_index as usize];
+                let neighbor = edge.neighbor(vertex as u16).unwrap() as usize;
+                if settled[neighbor] {
+                    continue;
+                }
+                let candidate = distance[vertex] + edge.weight() as u16;
+                let existing = distance[neighbor];
+                if existing == NONE {
+                    frontier.push(neighbor);
+                }
+                if candidate < existing
+                    || (candidate == existing && edge_index < predecessor_edge[neighbor])
+                {
+                    distance[neighbor] = candidate;
+                    predecessor_edge[neighbor] = edge_index;
+                }
+            }
+        }
+        if distance[target] == NONE {
+            return Err(MaterializationError::TargetUnreachable);
+        }
+        let mut edges = Vec::new();
+        let mut current = target;
+        while current != source {
+            let edge_index = predecessor_edge[current];
+            edges.push(edge_index);
+            current = graph::WEIGHTED_EDGES[edge_index as usize]
+                .neighbor(current as u16)
+                .unwrap() as usize;
+        }
+        edges.sort_unstable();
+        Ok(edges)
+    }
+
     #[test]
     fn frontier_search_matches_full_scan_reference() {
-        let mut workspace = MaterializerWorkspace::new();
         let mut random = Xorshift(0x9e37_79b9_7f4a_7c15);
         for _ in 0..400 {
             let source = random.below(graph::VERTEX_COUNT);
@@ -698,17 +668,47 @@ mod tests {
             if source == target {
                 continue;
             }
-            workspace.clear_correction();
             let expected = reference_path_edges(source, target);
-            let actual = workspace
-                .shortest_path_xor(source as u16, target as u16)
-                .map(|()| correction_edge_list(&workspace));
+            let actual = frontier_path_edges(source, target);
             match (expected, actual) {
                 (Ok(expected), Ok(actual)) => assert_eq!(actual, expected, "{source} -> {target}"),
                 (Err(expected), Err(actual)) => assert_eq!(actual, expected),
                 (expected, actual) => panic!("{source} -> {target}: {expected:?} vs {actual:?}"),
             }
         }
+    }
+
+    /// The predecessor table reproduces the frontier search for every (non-virtual source,
+    /// any other target) pair of the graph.
+    #[test]
+    fn table_matches_frontier_search_for_every_pair() {
+        let mut workspace = MaterializerWorkspace::new();
+        let mut pairs = 0usize;
+        for source in 0..graph::VERTEX_COUNT {
+            if graph::is_virtual(source as u16) {
+                continue;
+            }
+            for target in 0..graph::VERTEX_COUNT {
+                if target == source {
+                    continue;
+                }
+                workspace.clear_correction();
+                let expected = frontier_path_edges(source, target);
+                let actual = workspace
+                    .table_path_xor(source as u16, target as u16)
+                    .map(|()| workspace.correction_edges().map(|edge| edge as u16).collect::<Vec<u16>>());
+                match (expected, actual) {
+                    (Ok(expected), Ok(actual)) => assert_eq!(actual, expected, "{source} -> {target}"),
+                    (Err(expected), Err(actual)) => assert_eq!(actual, expected, "{source} -> {target}"),
+                    (expected, actual) => panic!("{source} -> {target}: {expected:?} vs {actual:?}"),
+                }
+                pairs += 1;
+            }
+        }
+        println!(
+            "MICROBLOSSOM_R5_CORRECTION_TABLE_PAIRS_PASS graph={} pairs={pairs}",
+            graph::GRAPH_ID
+        );
     }
 
     #[test]

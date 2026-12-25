@@ -1740,6 +1740,20 @@
               })
             ]
           );
+          mkR5CorrectionTable =
+            name: definition:
+            let
+              graphContractRoot = "${graphServiceContracts.${name}}/share/microblossom/r5-service/${definition.spec.id}-v1";
+            in
+            pkgs.runCommand "${definition.outputPrefix}-r5-correction-table-0.1.0"
+              { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                mkdir -p "$out"
+                python3 -I ${./src/cpu/r5-service-rust/tools/generate_correction_table.py} \
+                  ${graphContractRoot}/microblossom_graph.rs \
+                  "$out/microblossom_correction_table.bin" \
+                  --summary "$out/correction-table.json"
+              '';
           mkR5RustService =
             name: definition:
             let
@@ -1769,6 +1783,8 @@
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/rust-toolchain.toml)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/lib.rs)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/materializer.rs)
+                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/src/correction_table.rs)
+                  (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/tools/generate_correction_table.py)
                   (builtins.hashString "sha256" (toString r5RustSource))
                   (builtins.hashFile "sha256" ./src/cpu/r5-service-rust/include/microblossom_rust_service.h)
                   (builtins.hashFile "sha256" ./src/cpu/r5-service/check_r5_binary.py)
@@ -1799,6 +1815,7 @@
               CARGO_INCREMENTAL = "0";
               SOURCE_DATE_EPOCH = "1";
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               RUSTFLAGS = lib.concatStringsSep " " [
                 "-C target-cpu=cortex-r5"
                 "-C force-unwind-tables=no"
@@ -1961,6 +1978,8 @@
                 platforms = systems;
               };
             };
+          r5CorrectionTableBlob =
+            name: definition: "${mkR5CorrectionTable name definition}/microblossom_correction_table.bin";
           r5RustServices = lib.mapAttrs mkR5RustService (
             lib.filterAttrs (_name: definition: definition.rustService) r5ServiceDefinitions
           );
@@ -1987,6 +2006,7 @@
                 sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
               '';
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               MICROBLOSSOM_SKIP_CBINDGEN = "1";
               RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
               buildPhaseCargoCommand = ''
@@ -2071,6 +2091,7 @@
                 sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
               '';
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
+              MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               MICROBLOSSOM_SKIP_CBINDGEN = "1";
               RUSTFLAGS = "--remap-path-prefix=${r5RustSource}=.";
               buildPhaseCargoCommand = "cargo build --profile release --locked --lib --features service-model";
@@ -2215,6 +2236,11 @@
             btcm = {
               base = "0x00020000";
               bytes = "0x00010000";
+            };
+            readOnlyData = {
+              section = ".correction_table";
+              base = "0xfffc0000";
+              bytes = "0x00040000";
             };
             scratch = {
               base = "0x80000000";
@@ -3235,6 +3261,7 @@
               "${prefix}-r5-service-source" = service.source;
               "${prefix}-r5-rust-service" = service.rustService;
               "${prefix}-r5-rust-materializer-test" = r5RustMaterializerTests.${service.key};
+              "${prefix}-r5-correction-table" = mkR5CorrectionTable service.key r5ServiceDefinitions.${service.key};
               "${prefix}-r5-rust-service-model-library" = r5RustServiceModelLibraries.${service.key};
               "${prefix}-r5-service-firmware" = service.firmware;
               "${prefix}-coprocessor-run" = service.runnerPackage;
