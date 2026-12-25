@@ -707,21 +707,22 @@ bool microblossom_service_prepare_response_metadata(
     output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
     /* The response beats carry the request's identity, the entries after them are zero:
      * one pass over the identity array, a word at a time where it is word-aligned. */
-    if (((uintptr_t)output->beat_id & 3u) == 0u &&
-        MICROBLOSSOM_RESPONSE_BEATS % 4u == 0u && sizeof(output->beat_id) % 4u == 0u) {
+#if (MICROBLOSSOM_RESPONSE_BEATS % 4) == 0 && (CYT_PROVIDER_MAX_PACKET_BEATS % 4) == 0
+    if (((uintptr_t)output->beat_id & 3u) == 0u) {
         const packet_word pattern = UINT32_C(0x01010101) * packet_id;
         packet_word *ids = (packet_word *)output->beat_id;
         for (beat = 0u; beat < MICROBLOSSOM_RESPONSE_BEATS / 4u; ++beat) {
             ids[beat] = pattern;
         }
-        for (; beat < sizeof(output->beat_id) / 4u; ++beat) {
+        for (; beat < CYT_PROVIDER_MAX_PACKET_BEATS / 4u; ++beat) {
             ids[beat] = 0u;
         }
-    } else {
-        fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
-        clear_packet_bytes(output->beat_id + MICROBLOSSOM_RESPONSE_BEATS,
-                           sizeof(output->beat_id) - MICROBLOSSOM_RESPONSE_BEATS);
+        return true;
     }
+#endif
+    fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
+    clear_packet_bytes(output->beat_id + MICROBLOSSOM_RESPONSE_BEATS,
+                       sizeof(output->beat_id) - MICROBLOSSOM_RESPONSE_BEATS);
     return true;
 }
 
