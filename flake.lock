@@ -124,17 +124,17 @@
     "coyote-r5-blocks": {
       "flake": false,
       "locked": {
-        "lastModified": 1798185929,
-        "narHash": "sha256-lWoKpAXtkr7d6go5DeBPfxjUHiB2GpexTZSS5P4WU88=",
+        "lastModified": 1798186245,
+        "narHash": "sha256-1qSu3YLdveKMe/qgeqTV20oGwU2txl5r5omegdFV/R4=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "6b66f1fa34cc9028f4554c32ca18f59195f75db2",
+        "rev": "1661d11393e9d7f43f73a8af827505b89e2bfac3",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "6b66f1fa34cc9028f4554c32ca18f59195f75db2",
+        "rev": "1661d11393e9d7f43f73a8af827505b89e2bfac3",
         "type": "github"
       }
     },

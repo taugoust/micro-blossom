@@ -24,7 +24,7 @@
     # Firmware only: the R5 provider with packet block copies (branch
     # feat/r5-tcm-burst-transport, provider RTL of the direct-window image).
     coyote-r5-blocks = {
-      url = "github:TUM-DSE/coyote/6b66f1fa34cc9028f4554c32ca18f59195f75db2";
+      url = "github:TUM-DSE/coyote/1661d11393e9d7f43f73a8af827505b89e2bfac3";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2475,6 +2475,10 @@
           r5AdmaFirmwareEntries = lib.mapAttrs (
             mkR5FirmwareEntryFor inputs.coyote-r5-blocks "-DCYT_PROVIDER_R5_BLOCKS=2"
           ) r5ServiceDefinitions;
+          # As the burst variant, with the RX pages mapped Normal non-cacheable by the MPU (3).
+          r5BurstNormalFirmwareEntries = lib.mapAttrs (
+            mkR5FirmwareEntryFor inputs.coyote-r5-blocks "-DCYT_PROVIDER_R5_BLOCKS=3"
+          ) r5ServiceDefinitions;
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -3314,6 +3318,8 @@
           microblossom-circuit-level-d9-r5-burst-service-firmware = r5BurstFirmwareEntries."circuit-level-d9".firmware;
           microblossom-circuit-level-d3-r5-adma-service-firmware = r5AdmaFirmwareEntries."circuit-level-d3".firmware;
           microblossom-circuit-level-d9-r5-adma-service-firmware = r5AdmaFirmwareEntries."circuit-level-d9".firmware;
+          microblossom-circuit-level-d3-r5-burst-normal-service-firmware = r5BurstNormalFirmwareEntries."circuit-level-d3".firmware;
+          microblossom-circuit-level-d9-r5-burst-normal-service-firmware = r5BurstNormalFirmwareEntries."circuit-level-d9".firmware;
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
