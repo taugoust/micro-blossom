@@ -2289,7 +2289,7 @@
           # Provider firmware source for the R5 service firmware (firmware-only input).
           r5ProviderRoot = inputs.coyote-r5-service-provider;
           # Packet words move by LPD DMA between TCM and the provider window.
-          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2";
+          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2 -DCYT_PROVIDER_R5_FILL_CHUNK_WORDS=0u";
           mkR5FirmwareEntry =
             name: definition:
             let
