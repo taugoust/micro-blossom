@@ -76,6 +76,11 @@ uint16_t microblossom_rust_service_decode_window(
  * MICROBLOSSOM_RUST_SERVICE_ACCELERATOR_FAILURE while a decode is in progress. */
 uint16_t microblossom_rust_service_prepare(void);
 
+/* A decode verifies and resets an accelerator the first time it uses it, outside the
+ * decode's operation count, and again after an accelerator fault. This forgets the
+ * verified accelerator, so the next decode prepares it again. */
+uint16_t microblossom_rust_service_unprepare(void);
+
 #ifdef __cplusplus
 }
 #endif
