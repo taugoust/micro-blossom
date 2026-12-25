@@ -47,6 +47,19 @@ const HARDWARE_NUM_LAYERS: u8 = graph::NUM_LAYERS;
 /// a readout does not clear it. Without offloading, each readout clears it, as before.
 const KEEP_ACCUMULATED_GROWTH: bool = cfg!(feature = "offloading");
 
+/// A reset instruction does not clear the accumulated growth: the RTL clears it when the reset
+/// is issued, but the reset's response writes back the value it was issued with
+/// (`MicroBlossomBus.scala`, response state: `grown + tag.accumulatedGrown`). So with
+/// `KEEP_ACCUMULATED_GROWTH` the growth of every decode adds up across decodes, and only the
+/// clear register zeroes it. A readout reports the total, which the driver takes as this
+/// decode's growth: correct, as the budget the accelerator applies (maximum growth minus the
+/// total) is relative to the same total, but the total must stay within `CompactWeight::MAX`.
+/// So the accumulator is cleared before a decode's final reset once the total reaches this
+/// value, and before the reset that prepares the accelerator. The clear is not one of the
+/// decode's operations, like the preparation: the response does not depend on the history.
+const CLEAR_ACCUMULATED_AT: u16 = 0x1000;
+const _: () = assert!((CLEAR_ACCUMULATED_AT as i32) < (CompactWeight::MAX as i32) / 2);
+
 const MMIO_CLEAR_GROWN: u16 = 0x018;
 const MMIO_HARDWARE_INFO_0: u16 = 0x000;
 const MMIO_HARDWARE_INFO_1: u16 = 0x008;
@@ -228,6 +241,29 @@ impl CallbackDriver {
         } else {
             true
         }
+    }
+
+    /// Zeroes the accelerator's accumulated growth (offloading): one store of the clear
+    /// register, not counted in the decode's operations. Issued before a reset, so the reset
+    /// is issued with, and its response writes back, the cleared value.
+    fn clear_accumulated_growth(&mut self) {
+        if self.fault.is_some() {
+            return;
+        }
+        if self.window != 0 {
+            unsafe { window::write16(self.window + MMIO_CLEAR_GROWN as usize, 0) };
+        } else {
+            let Some(callback) = self.mmio.write64 else {
+                self.fail(DriverFault::Accelerator);
+                return;
+            };
+            if unsafe { callback(self.mmio.context, MMIO_CLEAR_GROWN, 0, 0x03) } != 0 {
+                self.fail(DriverFault::Accelerator);
+                return;
+            }
+        }
+        self.grown_total = 0;
+        self.grown_read = 0;
     }
 
     fn verify_hardware(&mut self, expected_weight_bits: u8) -> bool {
@@ -683,6 +719,10 @@ fn decode_with_workspace(
                 driver.operations as u16,
             );
         }
+        if KEEP_ACCUMULATED_GROWTH {
+            // The accumulator holds whatever earlier decodes left (a reset keeps it).
+            workspace.dual.driver.driver.clear_accumulated_growth();
+        }
         workspace.dual.reset();
         if let Some(status) = workspace.dual.driver.driver.status() {
             return failed_cleanup(workspace, status, correction_edges);
@@ -827,6 +867,12 @@ fn decode_with_workspace(
     };
 
     workspace.primal.reset();
+    if KEEP_ACCUMULATED_GROWTH
+        && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
+    {
+        // The total this decode read last carries into the next one (a reset keeps it).
+        workspace.dual.driver.driver.clear_accumulated_growth();
+    }
     workspace.dual.reset();
     if let Some(status) = workspace.dual.driver.driver.status() {
         workspace.prepared = None;
