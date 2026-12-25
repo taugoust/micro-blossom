@@ -477,9 +477,22 @@ static void rpu_store16(uintptr_t address, uint16_t value) {
 }
 #endif
 
+/* MICROBLOSSOM_MMIO_TIMING=0 counts accelerator operations without the two cycle-counter
+ * reads around each (the per-operation cycle total then reads zero). */
+#ifndef MICROBLOSSOM_MMIO_TIMING
+#define MICROBLOSSOM_MMIO_TIMING 1
+#endif
+#if MICROBLOSSOM_MMIO_TIMING
+#define MMIO_TIMING_START() const uint32_t start = service_cycles()
+#define MMIO_TIMING_END() (service_timing_mmio_cycles += service_cycles() - start)
+#else
+#define MMIO_TIMING_START() ((void)0)
+#define MMIO_TIMING_END() ((void)0)
+#endif
+
 static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
                                        uint64_t *value) {
-    const uint32_t start = service_cycles();
+    MMIO_TIMING_START();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
     const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
@@ -489,14 +502,14 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     result = cyt_provider_app_read64(provider, offset, value, &wait);
 #endif
-    service_timing_mmio_cycles += service_cycles() - start;
+    MMIO_TIMING_END();
     service_timing_mmio_operations += 1u;
     return result;
 }
 
 static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
                                         uint64_t value, uint8_t strobe) {
-    const uint32_t start = service_cycles();
+    MMIO_TIMING_START();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
     const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
@@ -515,7 +528,7 @@ static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     result = cyt_provider_app_write64(provider, offset, value, strobe, &wait);
 #endif
-    service_timing_mmio_cycles += service_cycles() - start;
+    MMIO_TIMING_END();
     service_timing_mmio_operations += 1u;
     return result;
 }
@@ -1256,6 +1269,14 @@ static enum microblossom_service_step_result serve_request(
         edge_count = 0u;
         operations = 0u;
         partial = false;
+#if MICROBLOSSOM_RECEIVE_OVERLAP
+        result = cyt_provider_set_idle(runtime->provider, true);
+        if (result != CYT_PROVIDER_OK) {
+            record_status(3u, (uint32_t)result, 5u, runtime->binding_generation);
+            service_close(runtime);
+            return MICROBLOSSOM_SERVICE_JOB_FAILED;
+        }
+#endif
     }
     if (partial) {
         result = cyt_provider_receive_pop(runtime->provider, &request_receive);
