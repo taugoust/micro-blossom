@@ -150,7 +150,10 @@ pub(crate) struct SoftwareAccelerator {
     hardware_vertex_bits: u8,
     hardware_flags: u16,
     hardware_num_layers: u8,
-    maximum_growth: CompactWeight,
+    /// The accelerator's maximum-growth register (16 bits, as the RTL holds it).
+    maximum_growth: u16,
+    /// The accumulated growth since the last reset or clear, reported by each readout.
+    accumulated_growth: u16,
     pending_readout: Option<(u64, u64)>,
     /// edges the model matched by itself before the last reset
     last_pre_matching: Vec<usize>,
@@ -176,7 +179,8 @@ impl SoftwareAccelerator {
             hardware_vertex_bits: graph::VERTEX_BITS as u8,
             hardware_flags: HARDWARE_FLAGS,
             hardware_num_layers: graph::NUM_LAYERS,
-            maximum_growth: CompactWeight::MAX,
+            maximum_growth: CompactWeight::MAX as u16,
+            accumulated_growth: 0,
             pending_readout: None,
             last_pre_matching: Vec::new(),
             callback_calls: 0,
@@ -200,11 +204,16 @@ impl SoftwareAccelerator {
         if self.stuck_growth {
             return Ok((0, (1u64 << 40) | (1u64 << 48)));
         }
-        let (obstacle, grown) =
-            DualTrackedDriver::find_conflict(&mut self.driver, self.maximum_growth);
+        // The step budget is the register minus the growth accumulated since the last reset
+        // or clear. A step never exceeds the largest edge weight, so the budget is capped at
+        // CompactWeight::MAX without changing any step.
+        let budget = self.maximum_growth.checked_sub(self.accumulated_growth).ok_or(())?;
+        let budget = CompactWeight::try_from(budget).unwrap_or(CompactWeight::MAX);
+        let (obstacle, grown) = DualTrackedDriver::find_conflict(&mut self.driver, budget);
         if grown < 0 {
             return Err(());
         }
+        self.accumulated_growth = self.accumulated_growth.wrapping_add(grown as u16);
         let mut node_1 = u16::MAX;
         let mut node_2 = u16::MAX;
         let mut touch_1 = u16::MAX;
@@ -245,7 +254,7 @@ impl SoftwareAccelerator {
             | ((vertex_2 as u64) << 16)
             | ((conflict_valid as u64) << 32)
             | ((max_growable as u64) << 40)
-            | ((grown as u16 as u64) << 48);
+            | ((self.accumulated_growth as u64) << 48);
         Ok((low, high))
     }
 
@@ -270,8 +279,10 @@ impl SoftwareAccelerator {
             0x000 => Ok(self.hardware_version as u64 | (1u64 << 32)),
             0x008 => Ok(self.hardware_info_word_1()),
             0x028 => {
-                if self.pending_readout.is_some() {
-                    return Err(());
+                // A readout stays valid until an instruction or a maximum-growth change
+                // invalidates it; reading again reports the same obstacle, as the RTL does.
+                if let Some(readout) = self.pending_readout {
+                    return Ok(readout.0);
                 }
                 let readout = self.encode_readout()?;
                 self.pending_readout = Some(readout);
@@ -287,11 +298,13 @@ impl SoftwareAccelerator {
         match offset {
             0x010 if strobe == 0xff && value >> 48 == 0 && (value >> 32) as u16 == 0 => {
                 let instruction = value as u32;
+                // an instruction invalidates the readout of the last find
+                self.pending_readout = None;
                 if instruction == 0x24 {
                     self.last_pre_matching = self.driver.pre_matching_edges();
                     DualStacklessDriver::reset(&mut self.driver);
-                    self.pending_readout = None;
-                    self.maximum_growth = CompactWeight::MAX;
+                    self.accumulated_growth = 0;
+                    self.maximum_growth = CompactWeight::MAX as u16;
                     return Ok(());
                 }
                 match instruction & 0x3 {
@@ -325,11 +338,15 @@ impl SoftwareAccelerator {
                 Ok(())
             }
             0x018 if strobe == 0x03 && value == 0 => {
-                self.pending_readout.take().ok_or(())?;
+                self.accumulated_growth = 0;
                 Ok(())
             }
-            0x020 if strobe == 0x03 && value <= CompactWeight::MAX as u64 => {
-                self.maximum_growth = value as CompactWeight;
+            0x020 if strobe == 0x03 && value <= u16::MAX as u64 => {
+                // a changed maximum growth invalidates the readout of the last find
+                if value as u16 != self.maximum_growth {
+                    self.pending_readout = None;
+                }
+                self.maximum_growth = value as u16;
                 Ok(())
             }
             _ => Err(()),
@@ -495,10 +512,16 @@ fn callback_accelerator_matches_solver_serial_corpus() {
         assert_semantic_correction(&initializer, case, &corrections);
         reference_blossom_cases += usize::from(case.expect_blossom);
         if !case.defects.is_empty() {
+            // The offloading readout keeps the accumulated growth, so it issues no clear (0x018).
+            let expected_aperture = if cfg!(feature = "offloading") {
+                BTreeSet::from([0x000, 0x008, 0x010, 0x020, 0x028, 0x030])
+            } else {
+                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030])
+            };
             assert_eq!(
                 accelerator.aperture,
-                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030]),
-                "{}: driver did not use the exact seven-register aperture",
+                expected_aperture,
+                "{}: driver did not use the expected register aperture",
                 case.name
             );
         }
