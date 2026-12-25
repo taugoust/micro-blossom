@@ -22,7 +22,7 @@ COMMON_FLAGS := $(ARCH_FLAGS) -Os -g -ffreestanding -fno-builtin -fno-common \
 	-ffunction-sections -fdata-sections -fstack-usage -fno-stack-protector -fno-pic -fno-pie \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -Wa,--noexecstack \
 	-fdebug-prefix-map=$(CURDIR)=. -Wall -Wextra -Werror -I. -I$(PROVIDER_DIR)
-CFLAGS := $(COMMON_FLAGS) -std=c11 $(RUST_SERVICE_CFLAGS) $(RPU_DIRECT_CFLAGS) $(EXTRA_CFLAGS)
+CFLAGS := $(COMMON_FLAGS) -mthumb -O2 -std=c11 $(RUST_SERVICE_CFLAGS) $(RPU_DIRECT_CFLAGS) $(EXTRA_CFLAGS)
 ASFLAGS := $(COMMON_FLAGS)
 LDFLAGS := $(ARCH_FLAGS) -nostdlib -nostartfiles -nodefaultlibs -static -no-pie \
 	-Wl,-T,$(LINKER_SCRIPT) -Wl,-e,_start -Wl,--gc-sections -Wl,--no-undefined \
