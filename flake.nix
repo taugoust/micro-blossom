@@ -17,11 +17,11 @@
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider firmware with the PL packet mover (branch
     # fix/r5-provider-status-fault-epoch-slverr: perf/r5-provider-status-fault on
-    # feat/r5-provider-pl-mover, with fix/r5-provider-epoch-slverr merged; the shell's
-    # Coyote plus firmware-only commits). Only the R5 service firmware reads it; the shell and
+    # feat/r5-provider-pl-mover, with fix/r5-provider-epoch-slverr and the mover's
+    # cyt_provider_send_complete merged; the shell's Coyote plus firmware-only commits). Only the R5 service firmware reads it; the shell and
     # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e4d926a0f293ff43e62e227ef3218aff9f7b4634";
+      url = "github:TUM-DSE/coyote/373ded78bdc89f2aaba2ef97f8130299e709768a";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application

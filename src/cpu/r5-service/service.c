@@ -133,6 +133,11 @@ static uint8_t response_packet[MICROBLOSSOM_PACKET_STORAGE_BYTES] __attribute__(
 static uint16_t correction_edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
 static struct cyt_provider_packet_metadata request_metadata;
 static struct cyt_provider_packet_metadata response_metadata;
+/* The sent response's bytes and correction entries, cleared before the next receive once
+ * the mover has read the response (cyt_provider_send_complete). */
+static size_t sent_response_bytes;
+static uint16_t sent_correction_entries;
+static bool sent_clear_pending;
 
 static void record_status(uint32_t phase, uint32_t result, uint32_t detail,
                           uint32_t generation) {
@@ -1161,6 +1166,7 @@ static void clear_packet_metadata(
 }
 
 static void clear_job_storage(void) {
+    sent_clear_pending = false;
     clear_packet_bytes(response_packet, sizeof(response_packet));
     clear_correction_output(correction_edges,
                             MICROBLOSSOM_MAX_CORRECTION_EDGES, (void *)0);
@@ -1168,11 +1174,13 @@ static void clear_job_storage(void) {
     clear_packet_metadata(&response_metadata);
 }
 
-/* Job storage is all zero between requests. After a sent response only the bytes and
- * correction entries this request wrote are nonzero, so only those are cleared. Every
- * other exit from a request clears the whole storage (clear_job_storage). */
+/* Job storage is all zero when a request is received. After a sent response only the
+ * bytes and correction entries this request wrote are nonzero, so only those are cleared,
+ * before the next receive. Every other exit from a request clears the whole storage
+ * (clear_job_storage). */
 static void clear_sent_job_storage(size_t response_bytes, uint16_t correction_entries) {
     size_t index;
+    sent_clear_pending = false;
     clear_packet_bytes(response_packet, response_bytes);
     for (index = 0u; index < correction_entries; ++index) {
         correction_edges[index] = 0u;
@@ -1373,6 +1381,20 @@ enum microblossom_service_step_result microblossom_service_step(
         uint16_t decode_status;
         uint32_t marks[SERVICE_TIMING_PHASES + 1u];
 
+        /* The send returned when the pull was requested: the response may be cleared,
+         * and the buffer armed for the next request, only once the mover has read it. */
+        if (sent_clear_pending) {
+            wait.polls_left = MMIO_POLLS;
+            result = cyt_provider_send_complete(runtime->provider, &wait);
+            if (result != CYT_PROVIDER_OK) {
+                record_status(3u, (uint32_t)result, 9u,
+                              runtime->binding_generation);
+                service_provider_failure(runtime, result);
+                return MICROBLOSSOM_SERVICE_JOB_FAILED;
+            }
+            clear_sent_job_storage(sent_response_bytes, sent_correction_entries);
+            wait.polls_left = 0u;
+        }
         marks[0] = 0u;
         marks[1] = service_cycles();
         result = cyt_provider_receive(
@@ -1471,8 +1493,9 @@ enum microblossom_service_step_result microblossom_service_step(
                       runtime->binding_generation);
         {
             const uint16_t sent_edges = decode_status == MICROBLOSSOM_DECODE_OK ? edge_count : 0u;
-            clear_sent_job_storage(QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * (size_t)sent_edges,
-                                   sent_edges);
+            sent_response_bytes = QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * (size_t)sent_edges;
+            sent_correction_entries = sent_edges;
+            sent_clear_pending = true;
         }
         return MICROBLOSSOM_SERVICE_RESPONSE_SENT;
     }
