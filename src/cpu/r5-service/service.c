@@ -631,6 +631,23 @@ bool microblossom_service_generation_current(
            status->endpoint_generation == endpoint_generation;
 }
 
+/* The bound service's binding check. STATUS alone (cyt_provider_read_binding_status, which
+ * reports the generations this firmware published and acknowledged) decides a current
+ * binding: while the provider is healthy, selected and the generation acknowledged, the
+ * provider's generation registers equal them. Otherwise the registers are read, so a
+ * status change sees the provider's own values. */
+static enum cyt_provider_result service_read_bound_status(
+    cyt_provider *provider, uint32_t binding_generation, uint32_t endpoint_generation,
+    struct cyt_provider_status *status) {
+    const enum cyt_provider_result result = cyt_provider_read_binding_status(provider, status);
+    if (result != CYT_PROVIDER_OK ||
+        microblossom_service_generation_current(status, binding_generation,
+                                                endpoint_generation)) {
+        return result;
+    }
+    return cyt_provider_read_status(provider, status);
+}
+
 bool microblossom_service_prepare_response_metadata(
     const struct cyt_provider_packet_metadata *input,
     struct cyt_provider_packet_metadata *output) {
@@ -1258,7 +1275,8 @@ enum microblossom_service_step_result microblossom_service_step(
         return MICROBLOSSOM_SERVICE_JOB_FAILED;
     }
 
-    result = cyt_provider_read_status(runtime->provider, &status);
+    result = service_read_bound_status(runtime->provider, runtime->binding_generation,
+                                       runtime->identity.endpoint_generation, &status);
     if (result != CYT_PROVIDER_OK) {
         record_status(3u, (uint32_t)result, 0u,
                       runtime->binding_generation);
@@ -1362,7 +1380,8 @@ enum microblossom_service_step_result microblossom_service_step(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
 
-        result = cyt_provider_read_status(runtime->provider, &status);
+        result = service_read_bound_status(runtime->provider, runtime->binding_generation,
+                                           runtime->identity.endpoint_generation, &status);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 7u,
                           runtime->binding_generation);

@@ -303,6 +303,8 @@ struct provider_mock {
     size_t receive_length;
     size_t receive_capacity;
     unsigned change_status_read;
+    /* the binding generation the firmware last acknowledged (cyt_provider_refresh_binding) */
+    uint32_t acknowledged_binding;
     unsigned open_calls;
     unsigned refresh_calls;
     unsigned status_calls;
@@ -347,6 +349,7 @@ static void reset_provider_mock(void) {
     mock.identity.endpoint_generation = 7u;
     mock.status.endpoint_generation = 7u;
     mock.status.binding_generation = 11u;
+    mock.acknowledged_binding = 11u;
     mock.status.available = true;
     mock.status.healthy = true;
     mock.status.selected = true;
@@ -375,6 +378,9 @@ enum cyt_provider_result cyt_provider_open(
 enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
     assert(provider == (cyt_provider *)(uintptr_t)1u);
     ++mock.refresh_calls;
+    if (mock.refresh_result == CYT_PROVIDER_OK) {
+        mock.acknowledged_binding = mock.status.binding_generation;
+    }
     return mock.refresh_result;
 }
 
@@ -390,6 +396,27 @@ enum cyt_provider_result cyt_provider_read_status(
         mock.status = mock.changed_status;
     }
     *status = mock.status;
+    return CYT_PROVIDER_OK;
+}
+
+/* As the provider: STATUS, with the generations the firmware acknowledged and published.
+ * A binding register that differs from the acknowledged one has cleared the
+ * acknowledgement, and an endpoint register that differs from the published one means the
+ * identity was recovered (not healthy). */
+enum cyt_provider_result cyt_provider_read_binding_status(
+    cyt_provider *provider, struct cyt_provider_status *status) {
+    const enum cyt_provider_result result = cyt_provider_read_status(provider, status);
+    if (result != CYT_PROVIDER_OK) {
+        return result;
+    }
+    if (status->binding_generation != mock.acknowledged_binding) {
+        status->generation_acknowledged = false;
+    }
+    if (status->endpoint_generation != mock.identity.endpoint_generation) {
+        status->healthy = false;
+    }
+    status->binding_generation = mock.acknowledged_binding;
+    status->endpoint_generation = mock.identity.endpoint_generation;
     return CYT_PROVIDER_OK;
 }
 

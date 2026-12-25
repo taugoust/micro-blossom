@@ -20,7 +20,7 @@
     # firmware-only commits). Only the R5 service firmware reads it; the shell and
     # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/526d7d8e36e6a223f202379bc30cf10af602bfa7";
+      url = "github:TUM-DSE/coyote/62bad96a8b45a7193449126d22eb15ccd7193065";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -3857,7 +3857,7 @@
                 done
                 cc -std=c11 -Wall -Wextra -Werror $identity_flags \
                   ${decoderFlags} \
-                  -I${coyote}/sw/firmware/coprocessor \
+                  -I${service.source}/coyote/sw/firmware/coprocessor \
                   -I${service.source} \
                   -I${contractRoot} \
                   ${service.source}/service.c ${service.source}/service_test.c \
