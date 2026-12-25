@@ -21,7 +21,7 @@
     # of 15e7ee50. Only the R5 service firmware reads it; the shell and applications keep
     # `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/ce2574f00a26eb11c853dc99e4c601f1ca7f73c2";
+      url = "github:TUM-DSE/coyote/8c7ae28186909d08ba9a188a206867e066578842";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2289,7 +2289,7 @@
           # Provider firmware source for the R5 service firmware (firmware-only input).
           r5ProviderRoot = inputs.coyote-r5-service-provider;
           # Packet words move by LPD DMA between TCM and the provider window.
-          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2 -DCYT_PROVIDER_R5_FILL_CHUNK_WORDS=4096u -DCYT_PROVIDER_R5_RX_DMA=0";
+          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2 -DCYT_PROVIDER_R5_FILL_CHUNK_WORDS=4096u -DCYT_PROVIDER_QUIET_FILL=1";
           mkR5FirmwareEntry =
             name: definition:
             let
