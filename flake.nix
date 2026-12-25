@@ -21,7 +21,7 @@
     # cyt_provider_send_complete merged; the shell's Coyote plus firmware-only commits). Only the R5 service firmware reads it; the shell and
     # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/373ded78bdc89f2aaba2ef97f8130299e709768a";
+      url = "github:TUM-DSE/coyote/109446e5424b1c8c99dcb10b4873505d454f2a36";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2443,8 +2443,9 @@
           # (a host bind), where the provider input has it: the firmware is built with
           # PROVIDER_RESUME_EPOCH_SLVERR=1 (src/cpu/r5-service/Makefile).
           r5ProviderHasResume = builtins.pathExists "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5_resume.S";
-          # Packets move by the provider's PL mover; no transport flags.
-          r5ProviderFlags = "";
+          # Packets move by the provider's PL mover; the provider waits on the mover status
+          # register instead of polling the TCM.
+          r5ProviderFlags = "-DCYT_PROVIDER_MOVER_STATUS_POLL=1";
           mkR5FirmwareEntry =
             name: definition:
             let
