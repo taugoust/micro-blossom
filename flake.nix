@@ -15,12 +15,13 @@
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-combined-readonly-data-region&rev=1fb3d168a22b7e2dab834ee5c0586386942bf89c";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
-    # Firmware only: the R5 provider with posted stores, a completion barrier before loads and
-    # no reads past the packet end, on the direct-window Coyote base 15e7ee50 (branch
-    # feat/r5-direct-provider-tx-defaults, before its stage-defaults commits). Only the R5
-    # service firmware reads it; the shell and applications keep `coyote`.
-    coyote-r5-posted-stores = {
-      url = "github:TUM-DSE/coyote/6be123fc066a6f6ce676d89ea4c16ebec5dae5e6";
+    # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
+    # stores, a completion barrier before loads, no reads past the packet end, and word-wide
+    # packet data loops (branch perf/r5-provider-word-loop, on 6be123fc). Its register set is
+    # that of 15e7ee50. Only the R5 service firmware reads it; the shell and applications
+    # keep `coyote`.
+    coyote-r5-service-provider = {
+      url = "github:TUM-DSE/coyote/148bde4381004dab2337563fd1e8acf6e2e5b5bb";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2286,7 +2287,7 @@
             "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5.c"
           ];
           # Provider firmware source for the R5 service firmware (firmware-only input).
-          r5ProviderRoot = inputs.coyote-r5-posted-stores;
+          r5ProviderRoot = inputs.coyote-r5-service-provider;
           mkR5FirmwareEntry =
             name: definition:
             let
