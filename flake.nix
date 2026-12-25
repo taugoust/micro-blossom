@@ -35,6 +35,17 @@
       url = "github:TUM-DSE/coyote-nix/master";
       inputs.flake-utils.follows = "qshell/flake-utils";
     };
+    # Firmware packaging only: coyote-nix e05fa6b, whose R5 ELF checker accepts the optional
+    # read-only data region that holds the OCM correction table. Its toolchain is not used:
+    # the armr5 tools stay the QShell coyote-nix's, so only the checker differs.
+    coyote-nix-readonly-data = {
+      url = "github:TUM-DSE/coyote-nix/e05fa6b4605ea8270f1c21493665bba2da0af0b2";
+      inputs.coyote.follows = "qshell/coyote";
+      inputs.coyoteDriver.follows = "qshell/coyote";
+      inputs.flake-utils.follows = "qshell/flake-utils";
+      inputs.nixpkgs.follows = "qshell/nixpkgs";
+      inputs.site.follows = "qshell/doctor-cluster-xilinx";
+    };
     doctor-cluster-xilinx.follows = "qshell/doctor-cluster-xilinx";
   };
 
@@ -164,6 +175,8 @@
           # The R5 path uses the coyote-nix that QShell's V80 R5 shell was built
           # with, so the application, firmware and shell share one flow.
           r5CoyoteNix = qshell.inputs."coyote-nix";
+          # Firmware packaging takes its ELF checker from this library (read-only data region).
+          r5FirmwareCoyoteNix = inputs."coyote-nix-readonly-data";
           r5CoyoteTools = r5CoyoteNix.lib.mkTools {
             inherit pkgs xilinxShareRoot;
             coyoteRoot = coyote;
@@ -1717,7 +1730,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "556a5443170256d847fad45849bad35c54727e000e78039e699802988fe0ef47";
+                rustArchiveSha256 = "db726cc292fa255120050895ec19b6b875295dae5f0e1fb0748e107b093fa434";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1726,7 +1739,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "a91b6bcb94dfbf27fb2d7bfd7aa2ef9b273217e9dc96d39d37064b344d1f9435";
+                rustArchiveSha256 = "5cb981a10bcd7583db6b89c09057ec22a084ef3b8a0fb9e4b286bea7308948ad";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -2362,7 +2375,7 @@
                 ''}
               '';
               firmwareAbi = "microblossom-${definition.spec.id}-coprocessor-v1";
-              firmwareBase = r5CoyoteNix.lib.mkCoyoteR5FirmwarePackage {
+              firmwareBase = r5FirmwareCoyoteNix.lib.mkCoyoteR5FirmwarePackage {
                 inherit pkgs;
                 tools = r5CoyoteTools;
                 pname = "${definition.outputPrefix}-r5-service-firmware";
