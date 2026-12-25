@@ -282,6 +282,46 @@ static void copy_bytes(uint8_t *destination, const uint8_t *source, size_t lengt
     }
 }
 
+/* Word-wide clear and copy for the per-request packet buffers (response build and request
+ * staging). The buffers are handled as bytes up to a 4-byte boundary, then as 32-bit words,
+ * then as bytes. Other callers keep the byte helpers above. */
+typedef uint32_t __attribute__((may_alias)) packet_word;
+
+static void clear_packet_bytes(uint8_t *bytes, size_t length) {
+    while (length != 0u && ((uintptr_t)bytes & 3u) != 0u) {
+        *bytes++ = 0u;
+        --length;
+    }
+    while (length >= 4u) {
+        *(packet_word *)bytes = 0u;
+        bytes += 4u;
+        length -= 4u;
+    }
+    while (length-- != 0u) {
+        *bytes++ = 0u;
+    }
+}
+
+static void copy_packet_bytes(uint8_t *destination, const uint8_t *source, size_t length) {
+    if (((uintptr_t)destination & 3u) != ((uintptr_t)source & 3u)) {
+        copy_bytes(destination, source, length);
+        return;
+    }
+    while (length != 0u && ((uintptr_t)destination & 3u) != 0u) {
+        *destination++ = *source++;
+        --length;
+    }
+    while (length >= 4u) {
+        *(packet_word *)destination = *(const packet_word *)source;
+        destination += 4u;
+        source += 4u;
+        length -= 4u;
+    }
+    while (length-- != 0u) {
+        *destination++ = *source++;
+    }
+}
+
 static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
     while (length-- != 0u) {
         if (*left++ != *right++) {
@@ -661,7 +701,7 @@ size_t microblossom_service_make_response(
 
     if (output != (void *)0 &&
         output_capacity >= MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
-        clear_bytes(output, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+        clear_packet_bytes(output, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
     }
     if (input == (const void *)0 || output == (void *)0 ||
         edges == (const void *)0 ||
@@ -929,7 +969,7 @@ enum microblossom_service_step_result microblossom_service_step(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
         marks[2] = service_cycles();
-        copy_bytes(request_packet, response_packet, request_length);
+        copy_packet_bytes(request_packet, response_packet, request_length);
 
         result = cyt_provider_set_idle(runtime->provider, false);
         if (result != CYT_PROVIDER_OK) {
