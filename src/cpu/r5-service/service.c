@@ -942,6 +942,7 @@ enum microblossom_service_step_result microblossom_service_step(
         struct cyt_provider_wait wait = {.polls_left = 0u};
         size_t request_length = 0u;
         size_t response_length;
+        size_t response_wire_bytes;
         uint16_t edge_count = 0u;
         uint16_t operations = 0u;
         uint16_t decode_status;
@@ -1031,8 +1032,12 @@ enum microblossom_service_step_result microblossom_service_step(
 
         marks[5] = service_cycles();
         wait.polls_left = MMIO_POLLS;
+        /* The record's header gives its length; the host trims the whole beats it reads, so the
+         * response goes out in whole beats and the bytes past response_length are zero padding. */
+        response_wire_bytes = packet_beat_count(response_length) * QSHELL_BEAT_BYTES;
+        clear_bytes(response_packet + response_length, response_wire_bytes - response_length);
         result = cyt_provider_send(runtime->provider, response_packet,
-                                   response_length, &response_metadata, &wait);
+                                   response_wire_bytes, &response_metadata, &wait);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 8u,
                           runtime->binding_generation);

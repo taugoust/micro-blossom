@@ -1308,7 +1308,9 @@ static void test_runtime_production_and_error_responses(void) {
     assert(microblossom_service_step(&runtime, &test_firmware) ==
            MICROBLOSSOM_SERVICE_RESPONSE_SENT);
     assert(runtime.connection == MICROBLOSSOM_SERVICE_BOUND);
-    assert(mock.sent_length == TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count);
+    /* The response goes out in whole beats; the header keeps the record's own length. */
+    assert(mock.sent_length == (TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count + QSHELL_BEAT_BYTES - 1u) /
+                                   QSHELL_BEAT_BYTES * QSHELL_BEAT_BYTES);
     assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     {
@@ -1516,7 +1518,8 @@ static void test_runtime_variable_length_round(void) {
     assert(microblossom_service_step(&runtime, &test_firmware) ==
            MICROBLOSSOM_SERVICE_RESPONSE_SENT);
     assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
-    assert(mock.sent_length == TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count);
+    assert(mock.sent_length == (TEST_RESPONSE_MIN_BYTES + 2u * mock.sent_edge_count + QSHELL_BEAT_BYTES - 1u) /
+                                   QSHELL_BEAT_BYTES * QSHELL_BEAT_BYTES);
     assert(mock.sent_length <= 2u * QSHELL_BEAT_BYTES);
 
     /* A record whose beat count disagrees with its length is refused before decode. */
