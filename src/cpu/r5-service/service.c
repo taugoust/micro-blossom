@@ -992,6 +992,10 @@ void microblossom_service_runtime_init(
         runtime->connection = MICROBLOSSOM_SERVICE_CLOSED;
     }
     clear_job_storage();
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+    /* The decoder workspace is initialized here, not by the first request. */
+    (void)microblossom_rust_service_prepare();
+#endif
 }
 
 static void service_unbind(struct microblossom_service_runtime *runtime) {
