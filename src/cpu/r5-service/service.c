@@ -232,21 +232,41 @@ static void service_timing_record(const uint32_t marks[SERVICE_TIMING_PHASES + 1
     r5_service_timing.requests += 1u;
 }
 
-static uint16_t load16(const uint8_t *bytes) {
+/* Little-endian field access. A field at its natural alignment (every header and
+ * defect field of the word-aligned packet buffers) is one load or store; other
+ * addresses go byte by byte. Both orders give the same value on the little-endian R5
+ * and on the hosted models. */
+typedef uint16_t __attribute__((may_alias)) packet_half;
+
+static inline __attribute__((always_inline)) uint16_t load16(const uint8_t *bytes) {
+    if (((uintptr_t)bytes & 1u) == 0u) {
+        return *(const packet_half *)bytes;
+    }
     return (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8u);
 }
 
-static uint32_t load32(const uint8_t *bytes) {
+static inline __attribute__((always_inline)) uint32_t load32(const uint8_t *bytes) {
+    if (((uintptr_t)bytes & 3u) == 0u) {
+        return *(const uint32_t __attribute__((may_alias)) *)bytes;
+    }
     return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u) |
            ((uint32_t)bytes[2] << 16u) | ((uint32_t)bytes[3] << 24u);
 }
 
-static void store16(uint8_t *bytes, uint16_t value) {
+static inline __attribute__((always_inline)) void store16(uint8_t *bytes, uint16_t value) {
+    if (((uintptr_t)bytes & 1u) == 0u) {
+        *(packet_half *)bytes = value;
+        return;
+    }
     bytes[0] = (uint8_t)value;
     bytes[1] = (uint8_t)(value >> 8u);
 }
 
-static void store32(uint8_t *bytes, uint32_t value) {
+static inline __attribute__((always_inline)) void store32(uint8_t *bytes, uint32_t value) {
+    if (((uintptr_t)bytes & 3u) == 0u) {
+        *(uint32_t __attribute__((may_alias)) *)bytes = value;
+        return;
+    }
     bytes[0] = (uint8_t)value;
     bytes[1] = (uint8_t)(value >> 8u);
     bytes[2] = (uint8_t)(value >> 16u);
