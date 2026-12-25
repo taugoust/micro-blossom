@@ -22,6 +22,9 @@ COMMON_FLAGS := $(ARCH_FLAGS) -O3 -g -ffreestanding -fno-builtin -fno-common \
 	-ffunction-sections -fdata-sections -fstack-usage -fno-stack-protector -fno-pic -fno-pie \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -Wa,--noexecstack \
 	-fdebug-prefix-map=$(CURDIR)=. -Wall -Wextra -Werror -I. -I$(PROVIDER_DIR)
+# The service code alone (not the provider, whose receive and send paths stay ARM at the
+# common level) is Thumb-2, which keeps the image within ATCM.
+SERVICE_ONLY_CFLAGS := -mthumb -O3
 CFLAGS := $(COMMON_FLAGS) -std=c11 $(RUST_SERVICE_CFLAGS) $(RPU_DIRECT_CFLAGS) $(EXTRA_CFLAGS)
 ASFLAGS := $(COMMON_FLAGS)
 LDFLAGS := $(ARCH_FLAGS) -nostdlib -nostartfiles -nodefaultlibs -static -no-pie \
@@ -40,7 +43,7 @@ $(BUILD_DIR)/provider.o: $(PROVIDER_DIR)/provider.c | $(BUILD_DIR)
 $(BUILD_DIR)/provider_transport_r5.o: $(PROVIDER_DIR)/provider_transport_r5.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD_DIR)/service.o: service.c service.h microblossom_graph_contract.h qshell_abi_generated.h $(RUST_SERVICE_HEADER) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(SERVICE_ONLY_CFLAGS) -c $< -o $@
 $(BUILD_DIR)/startup.o: startup.S | $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 $(BUILD_DIR)/r5.elf: $(OBJECTS) $(RUST_SERVICE_INPUT) $(LINKER_SCRIPT)
