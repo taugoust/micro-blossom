@@ -107,17 +107,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798098536,
-        "narHash": "sha256-nJUY+HNiHfvuEMgDIzZpywJbzZHpCnBoUoonG6kiczc=",
+        "lastModified": 1798153770,
+        "narHash": "sha256-QD+3WlgtWKMJ/Ah7BZq7Hdc9i4AK8l9F5Ze7asFcghs=",
         "owner": "TUM-DSE",
         "repo": "coyote-nix",
-        "rev": "74f24d95c466d4fb1d05a2f4f11cbef28dc3ba9d",
+        "rev": "e05fa6b4605ea8270f1c21493665bba2da0af0b2",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote-nix",
-        "rev": "74f24d95c466d4fb1d05a2f4f11cbef28dc3ba9d",
+        "rev": "e05fa6b4605ea8270f1c21493665bba2da0af0b2",
         "type": "github"
       }
     },
@@ -226,17 +226,17 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1798107961,
-        "narHash": "sha256-7Asgr+h4K5IT1z1irZXBPAfKOnZ+U48Q0viClI6Sjas=",
+        "lastModified": 1798194439,
+        "narHash": "sha256-tAoP/RPK5JZ5Dn2XhmHdGpTM9X7GVm5NMb71WXhxh5U=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "167fe9832f29bee24c2e044930c53be90a2eaa02",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "167fe9832f29bee24c2e044930c53be90a2eaa02",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
         "type": "github"
       }
     },
@@ -1800,17 +1800,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798108174,
-        "narHash": "sha256-LOprXI87mgZNf3TtG4JHjMUvihnRrDo8bbeC/MQPDEo=",
-        "ref": "perf/r5-lpd-fast-clock",
-        "rev": "3d1841b160ed44d0abdc72aeeded5b5969f53ac8",
-        "revCount": 349,
+        "lastModified": 1798194548,
+        "narHash": "sha256-2f0/Jo66/LJUHd0IJKdfJfhZDcLHm6hCZ24o0DvetF0=",
+        "ref": "feat/r5-provider-pl-mover",
+        "rev": "081b68a1bd87981b0506a9fa12bd6a8996fb4179",
+        "revCount": 354,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "perf/r5-lpd-fast-clock",
-        "rev": "3d1841b160ed44d0abdc72aeeded5b5969f53ac8",
+        "ref": "feat/r5-provider-pl-mover",
+        "rev": "081b68a1bd87981b0506a9fa12bd6a8996fb4179",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
