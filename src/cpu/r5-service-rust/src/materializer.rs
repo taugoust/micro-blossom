@@ -274,13 +274,20 @@ fn validate_matching(
     defects: &[u16],
     matching: &[MatchingEndpoint],
 ) -> Result<(), MaterializationError> {
-    if matching.len() > defects.len() {
-        return Err(MaterializationError::TooManyMatchingEndpoints);
-    }
     for &endpoint in matching {
         endpoint_vertices(defects, endpoint)?;
     }
+    validate_coverage(defects, matching)
+}
 
+/// Every defect is the source or the peer target of exactly one endpoint.
+fn validate_coverage(
+    defects: &[u16],
+    matching: &[MatchingEndpoint],
+) -> Result<(), MaterializationError> {
+    if matching.len() > defects.len() {
+        return Err(MaterializationError::TooManyMatchingEndpoints);
+    }
     let mut node = 0;
     while node < defects.len() {
         let mut occurrences = 0usize;
@@ -308,6 +315,20 @@ pub fn materialize_correction(
 ) -> Result<Materialization, MaterializationError> {
     validate_defects(defects)?;
     validate_matching(defects, matching)?;
+    materialize_validated_correction(workspace, defects, matching, correction_edges)
+}
+
+/// Materializes a correction whose defects the decoder has validated before its first
+/// accelerator operation: below the vertex count, not virtual, strictly increasing. The
+/// matching's endpoints are checked by the path walk, and its coverage here, so every
+/// check of `materialize_correction` runs once.
+pub fn materialize_validated_correction(
+    workspace: &mut MaterializerWorkspace,
+    defects: &[u16],
+    matching: &[MatchingEndpoint],
+    correction_edges: &mut [u16],
+) -> Result<Materialization, MaterializationError> {
+    validate_coverage(defects, matching)?;
     if matching.is_empty() {
         return Ok(Materialization {
             edge_count: 0,

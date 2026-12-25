@@ -1,6 +1,7 @@
 use crate::graph;
 use crate::materializer::{
-    materialize_correction, MatchingEndpoint, MaterializationError, MaterializerWorkspace,
+    materialize_validated_correction, MatchingEndpoint, MaterializationError,
+    MaterializerWorkspace,
 };
 use crate::{
     MicroblossomRustMmio, MAX_MMIO_OPERATIONS, MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE,
@@ -812,7 +813,7 @@ fn decode_with_workspace(
     }
 
     let solved = cycle_count();
-    let materialization = materialize_correction(
+    let materialization = materialize_validated_correction(
         &mut workspace.materializer,
         &workspace.defects[..defect_count],
         &workspace.matching[..matching_count],
