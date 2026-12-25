@@ -1713,7 +1713,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "f8750fca01ea2bfe99eb881e413d0682b279d3aee8b55e6c8230a63055cd7142";
+                rustArchiveSha256 = "a66a8a46198c893116de8df74222e8ecdfe1c6286bee57f3c6c3ddbc6b116498";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1722,7 +1722,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "69d28d337cc790528c62643ec57f9c3ad7127c43d2f81a6a556cd4b2fb52fb21";
+                rustArchiveSha256 = "5cb8fe5e951116fc1e265441713adedc644f5ceb5a42959f61695c7793f472a4";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -1814,6 +1814,7 @@
               MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               RUSTFLAGS = lib.concatStringsSep " " [
                 "-C target-cpu=cortex-r5"
+                "-C llvm-args=-inline-threshold=600"
                 "-C force-unwind-tables=no"
                 "-C relocation-model=static"
                 "-C code-model=small"
