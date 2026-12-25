@@ -21,6 +21,7 @@
 //! lowest member (lowest virtual vertex on equal weight), then its peers in
 //! the graph's adjacency order.
 
+use crate::correction_table;
 use crate::graph;
 use crate::materializer::MatchingEndpoint;
 
@@ -224,6 +225,34 @@ fn arcs(vertex: u16) -> Result<&'static [u16], CompletionError> {
         .ok_or(CompletionError::GraphInvariant)
 }
 
+/// The CSR arc range of a vertex (indices into `graph::CSR_EDGE_INDICES`, in adjacency order).
+fn arc_range(vertex: u16) -> Result<core::ops::Range<usize>, CompletionError> {
+    let vertex = vertex as usize;
+    let start = *graph::CSR_ROW_OFFSETS
+        .get(vertex)
+        .ok_or(CompletionError::GraphInvariant)? as usize;
+    let end = *graph::CSR_ROW_OFFSETS
+        .get(vertex + 1)
+        .ok_or(CompletionError::GraphInvariant)? as usize;
+    if start > end {
+        return Err(CompletionError::GraphInvariant);
+    }
+    Ok(start..end)
+}
+
+/// The vertex a CSR arc leads to, from the peer table in the correction-table blob.
+fn arc_peer(arc_index: usize) -> Result<u16, CompletionError> {
+    correction_table::arc_peer(arc_index).ok_or(CompletionError::GraphInvariant)
+}
+
+/// The weight of an arc of `vertex`, read from its edge (only for arcs that are used).
+fn arc_weight(vertex: u16, arc_index: usize) -> Result<u32, CompletionError> {
+    let edge_index = *graph::CSR_EDGE_INDICES
+        .get(arc_index)
+        .ok_or(CompletionError::GraphInvariant)?;
+    arc(vertex, edge_index).map(|(_, weight)| weight)
+}
+
 /// The other end and weight of an arc of `vertex`.
 fn arc(vertex: u16, edge_index: u16) -> Result<(u16, u32), CompletionError> {
     let edge = graph::WEIGHTED_EDGES
@@ -324,8 +353,8 @@ fn collect_component(
             continue;
         }
         let vertex = defects[member];
-        for &edge_index in arcs(vertex)? {
-            let (peer, _) = arc(vertex, edge_index)?;
+        for arc_index in arc_range(vertex)? {
+            let peer = arc_peer(arc_index)?;
             let Some(peer_defect) = workspace.defect_index(defects, peer) else {
                 continue;
             };
@@ -375,9 +404,12 @@ fn solve_component(
             workspace.best_depth = 2;
             workspace.best_weight = first_weight + second_weight;
         }
-        for &edge_index in arcs(first)? {
-            let (peer, edge_weight) = arc(first, edge_index)?;
-            if peer == second && edge_weight < workspace.best_weight {
+        for arc_index in arc_range(first)? {
+            if arc_peer(arc_index)? != second {
+                continue;
+            }
+            let edge_weight = arc_weight(first, arc_index)?;
+            if edge_weight < workspace.best_weight {
                 workspace.best[0] = (0, 1);
                 workspace.best_depth = 1;
                 workspace.best_weight = edge_weight;
@@ -428,8 +460,8 @@ fn search(
             weight + boundary_weight,
         )?;
     }
-    for &edge_index in arcs(vertex)? {
-        let (peer, edge_weight) = arc(vertex, edge_index)?;
+    for arc_index in arc_range(vertex)? {
+        let peer = arc_peer(arc_index)?;
         let Some(peer_defect) = workspace.defect_index(defects, peer) else {
             continue;
         };
@@ -439,6 +471,7 @@ fn search(
         if rest & (1u32 << position) == 0 {
             continue;
         }
+        let edge_weight = arc_weight(vertex, arc_index)?;
         workspace.path[depth] = (first as u8, position as u8);
         search(
             workspace,

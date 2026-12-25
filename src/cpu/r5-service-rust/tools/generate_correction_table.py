@@ -15,6 +15,11 @@ Output blob (little-endian), for V vertices and R non-virtual vertices:
   rows[R]    each row is ceil(V / 2) bytes; vertex v is nibble (v & 1) of byte v >> 1,
              holding the position of the predecessor arc in v's CSR row (0..14),
              or 0xf when v is the source or unreachable from it
+  peers[A]   u16 per CSR arc a (A arcs, in CSR order): the other endpoint of the arc's edge,
+             that is the vertex the arc leads to from the vertex whose row holds it
+
+The rank and row parts are the same bytes as before the peer table was added; the peer table
+is appended after them.
 
 usage: generate_correction_table.py GRAPH_RS OUT_BIN [--summary OUT_JSON]
 """
@@ -107,6 +112,19 @@ def shortest_path_tree(vertex_count, edges, row, arcs, source):
     return predecessor
 
 
+def peer_table(edges, row, arcs):
+    """u16 per CSR arc: the vertex the arc leads to from the row's vertex."""
+    vertex_count = len(row) - 1
+    peers = bytearray()
+    for vertex in range(vertex_count):
+        for edge_index in arcs[row[vertex] : row[vertex + 1]]:
+            peer = other_endpoint(edges[edge_index], vertex)
+            if peer is None:
+                raise SystemExit(f"arc {edge_index} is not incident to vertex {vertex}")
+            peers += peer.to_bytes(2, "little")
+    return bytes(peers)
+
+
 def generate(vertex_count, edges, row, arcs, virtual):
     real_vertices = [v for v in range(vertex_count) if not virtual[v]]
     rank = [NO_ROW] * vertex_count
@@ -136,6 +154,7 @@ def generate(vertex_count, edges, row, arcs, virtual):
             packed[vertex >> 1] |= slot << (4 * (vertex & 1))
         blob += packed
 
+    blob += peer_table(edges, row, arcs)
     return bytes(blob), len(real_vertices), row_bytes
 
 
@@ -148,7 +167,8 @@ def main(argv):
 
     vertex_count, edges, row, arcs, virtual = parse_graph(args.graph_rs)
     blob, source_count, row_bytes = generate(vertex_count, edges, row, arcs, virtual)
-    expected = 2 * vertex_count + source_count * row_bytes
+    arc_count = len(arcs)
+    expected = 2 * vertex_count + source_count * row_bytes + 2 * len(arcs)
     if len(blob) != expected:
         raise SystemExit("generated blob has the wrong size")
     Path(args.out_bin).write_bytes(blob)
@@ -157,6 +177,8 @@ def main(argv):
         "source_count": source_count,
         "row_bytes": row_bytes,
         "rank_bytes": 2 * vertex_count,
+        "arc_count": arc_count,
+        "peer_bytes": 2 * arc_count,
         "blob_bytes": len(blob),
         "blob_sha256": hashlib.sha256(blob).hexdigest(),
         "graph_sha256": hashlib.sha256(Path(args.graph_rs).read_bytes()).hexdigest(),

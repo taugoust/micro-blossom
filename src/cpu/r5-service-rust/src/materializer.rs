@@ -206,13 +206,10 @@ impl MaterializerWorkspace {
             let edge_index = *graph::CSR_EDGE_INDICES
                 .get(arc)
                 .ok_or(MaterializationError::GraphInvariant)? as usize;
-            let edge = graph::WEIGHTED_EDGES
-                .get(edge_index)
-                .copied()
-                .ok_or(MaterializationError::GraphInvariant)?;
-            let predecessor =
-                edge.neighbor(current as u16)
-                    .ok_or(MaterializationError::InvalidPredecessorChain)? as usize;
+            // The peer table holds, for this arc of `current`, the other endpoint of its edge:
+            // the generator writes it from the same graph, and checks that the edge is incident.
+            let predecessor = correction_table::arc_peer(arc)
+                .ok_or(MaterializationError::GraphInvariant)? as usize;
             self.toggle_correction_edge(edge_index);
             current = predecessor;
             path_edges += 1;
