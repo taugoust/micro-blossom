@@ -273,10 +273,10 @@ impl CallbackDriver {
 }
 
 impl DualStacklessDriver for CallbackDriver {
+    /// Resets the accelerator. The reset also drops a pending readout, and the readout
+    /// after a reset carries nothing the decoder uses, so none is read.
     fn reset(&mut self) {
-        if self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff) {
-            let _ = self.read_obstacle();
-        }
+        let _ = self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff);
     }
 
     fn set_speed(&mut self, _is_blossom: bool, node: CompactNodeIndex, speed: CompactGrowState) {
