@@ -284,6 +284,20 @@ pub fn complete(
             start += 1;
             continue;
         }
+        if !workspace.uncovered_within_reach(defects, start) {
+            // A component of one member: it takes its virtual edge, as the search would.
+            workspace.cover(start);
+            let (_, virtual_vertex) = workspace
+                .boundary(defects[start])?
+                .ok_or(CompletionError::Unmatchable)?;
+            if *count >= matching.len() {
+                return Err(CompletionError::Capacity);
+            }
+            matching[*count] = MatchingEndpoint::virtual_vertex(start as u16, virtual_vertex);
+            *count += 1;
+            start += 1;
+            continue;
+        }
         collect_component(workspace, defects, start)?;
         solve_component(workspace, defects)?;
         emit_component(workspace, defects, matching, count)?;
