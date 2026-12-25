@@ -1087,18 +1087,27 @@ _Static_assert(DEFECTS_FIRST_WORD <= REQUEST_WORDS, "the request holds its paylo
 static struct cyt_provider_receive request_receive;
 
 /* Reads the syndrome: the word pair with the defect count, then the defect words. Starts
- * reading the header and payload prefix (words 0-21, which repeats the count pair), the
- * unused defect entries (with the padding check) and the beat attributes. Without the
- * overlap, the header, prefix and first defects are read together before the decode. */
+ * reading the header and the rest of the payload prefix, the unused defect entries (with
+ * the padding check) and the beat attributes. Without the overlap, the header, prefix and
+ * first defects are read together before the decode. */
 static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
                                                        uint16_t *count) {
     struct cyt_provider_word_range rest[2];
     size_t ranges = 0u;
 #if MICROBLOSSOM_RECEIVE_OVERLAP
+    /* The words the decode reads (the count pair and the defects) are read here and are in
+     * no started range: a started range's words are undefined until finish. With the padding
+     * check the payload prefix is read with the count pair, so that the header, the unused
+     * entries, the attributes and the receive head fit the four DMA channels. */
+#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
+    const uint16_t first_words = DEFECTS_FIRST_WORD - COUNT_WORD_PAIR;
+#else
+    const uint16_t first_words = 2u;
+#endif
     uint16_t end = DEFECTS_FIRST_WORD;
     enum cyt_provider_result result = cyt_provider_receive_words(
         provider, &request_receive, response_packet,
-        (struct cyt_provider_word_range){COUNT_WORD_PAIR, 2u});
+        (struct cyt_provider_word_range){COUNT_WORD_PAIR, first_words});
 #else
     /* Without the overlap every word is read before the decode anyway: the header, the
      * payload prefix and the first four defects as one block (one round trip). */
@@ -1129,7 +1138,11 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
         }
     }
 #if MICROBLOSSOM_RECEIVE_OVERLAP
-    rest[ranges++] = (struct cyt_provider_word_range){0u, DEFECTS_FIRST_WORD};
+    rest[ranges++] = (struct cyt_provider_word_range){0u, COUNT_WORD_PAIR};
+#if !MICROBLOSSOM_RECEIVE_PADDING_CHECK
+    rest[ranges++] = (struct cyt_provider_word_range){
+        COUNT_WORD_PAIR + 2u, (uint16_t)(DEFECTS_FIRST_WORD - COUNT_WORD_PAIR - 2u)};
+#endif
 #endif
 #if MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (end < REQUEST_WORDS) {
