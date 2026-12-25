@@ -36,5 +36,5 @@ debug = false
 strip = "none"
 lto = "fat"
 panic = "abort"
-overflow-checks = true
+overflow-checks = false
 incremental = false
