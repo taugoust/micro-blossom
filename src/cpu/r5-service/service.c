@@ -386,6 +386,7 @@ static const uint8_t *aligned_graph_identity(void) {
     return identity;
 }
 
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
 static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
     while (length-- != 0u) {
         if (*left++ != *right++) {
@@ -395,7 +396,6 @@ static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length
     return true;
 }
 
-#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
 static bool rust_service_contract_fields_match(void) {
     const struct microblossom_rust_service_contract *contract =
         &microblossom_rust_service_contract;
