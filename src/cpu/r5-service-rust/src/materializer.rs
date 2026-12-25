@@ -127,24 +127,29 @@ impl MaterializerWorkspace {
         limit: usize,
         weigh: bool,
     ) -> Result<(usize, u32), MaterializationError> {
-        let mut count = 0usize;
-        let mut touched_index = 0usize;
-        while touched_index < TOUCHED_WORDS {
-            let mut touched = self.touched_words[touched_index];
-            while touched != 0 {
-                let word_index = touched_index * 32 + touched.trailing_zeros() as usize;
-                touched &= touched - 1;
-                count += self.correction_bitmap[word_index].count_ones() as usize;
+        // Only edges below the edge count are toggled (table_path_xor), so the map holds at
+        // most EDGE_COUNT edges: with room for that many, the correction always fits and
+        // is not counted first.
+        if limit < graph::EDGE_COUNT || output.len() < graph::EDGE_COUNT {
+            let mut count = 0usize;
+            let mut touched_index = 0usize;
+            while touched_index < TOUCHED_WORDS {
+                let mut touched = self.touched_words[touched_index];
+                while touched != 0 {
+                    let word_index = touched_index * 32 + touched.trailing_zeros() as usize;
+                    touched &= touched - 1;
+                    count += self.correction_bitmap[word_index].count_ones() as usize;
+                }
+                touched_index += 1;
             }
-            touched_index += 1;
-        }
-        if count > limit || count > output.len() {
-            self.clear_correction();
-            return Err(MaterializationError::OutputCapacity);
+            if count > limit || count > output.len() {
+                self.clear_correction();
+                return Err(MaterializationError::OutputCapacity);
+            }
         }
         let mut written = 0usize;
         let mut total_weight = 0u32;
-        touched_index = 0;
+        let mut touched_index = 0usize;
         while touched_index < TOUCHED_WORDS {
             let mut touched = self.touched_words[touched_index];
             self.touched_words[touched_index] = 0;
@@ -206,6 +211,9 @@ impl MaterializerWorkspace {
             let edge_index = *graph::CSR_EDGE_INDICES
                 .get(arc)
                 .ok_or(MaterializationError::GraphInvariant)? as usize;
+            if edge_index >= graph::EDGE_COUNT {
+                return Err(MaterializationError::GraphInvariant);
+            }
             // The peer table holds, for this arc of `current`, the other endpoint of its edge:
             // the generator writes it from the same graph, and checks that the edge is incident.
             let predecessor = correction_table::arc_peer(arc)
@@ -284,7 +292,82 @@ fn validate_matching(
 }
 
 /// Every defect is the source or the peer target of exactly one endpoint.
+///
+/// One pass over the endpoints marks each defect node they name (sources, and peer targets);
+/// a node named twice, or a defect left unnamed, fails. Nodes at or above the defect count
+/// are not defects and are not counted, as in the per-node count (`validate_coverage_by_node`),
+/// which gives the same result.
 fn validate_coverage(
+    defects: &[u16],
+    matching: &[MatchingEndpoint],
+) -> Result<(), MaterializationError> {
+    if matching.len() > defects.len() {
+        return Err(MaterializationError::TooManyMatchingEndpoints);
+    }
+    let count = defects.len();
+    if count <= 32 {
+        // At most 32 defects (every decode this accelerator finishes): the marks are one word.
+        let mut seen = 0u32;
+        let mut repeated = 0u32;
+        for endpoint in matching {
+            let source = endpoint.source_node as usize;
+            if source < count {
+                let bit = 1u32 << source;
+                repeated |= seen & bit;
+                seen |= bit;
+            }
+            let target = endpoint.target as usize;
+            if endpoint.target_kind == MATCH_TARGET_PEER_NODE && target < count {
+                let bit = 1u32 << target;
+                repeated |= seen & bit;
+                seen |= bit;
+            }
+        }
+        let full = if count == 32 { u32::MAX } else { (1u32 << count) - 1 };
+        if repeated != 0 || seen != full {
+            return Err(MaterializationError::MatchingDoesNotCoverDefects);
+        }
+        return Ok(());
+    }
+    if count > COVERAGE_WORDS * 32 {
+        return validate_coverage_by_node(defects, matching);
+    }
+    let mut seen = [0u32; COVERAGE_WORDS];
+    let mut repeated = 0u32;
+    let mut mark = |node: u16| {
+        let node = node as usize;
+        if node < count {
+            let bit = 1u32 << (node % 32);
+            repeated |= seen[node / 32] & bit;
+            seen[node / 32] |= bit;
+        }
+    };
+    for endpoint in matching {
+        mark(endpoint.source_node);
+        if endpoint.target_kind == MATCH_TARGET_PEER_NODE {
+            mark(endpoint.target);
+        }
+    }
+    let mut unnamed = 0u32;
+    let mut word = 0usize;
+    while word * 32 < count {
+        let remaining = count - word * 32;
+        let full = if remaining >= 32 { u32::MAX } else { (1u32 << remaining) - 1 };
+        unnamed |= seen[word] ^ full;
+        word += 1;
+    }
+    if repeated != 0 || unnamed != 0 {
+        return Err(MaterializationError::MatchingDoesNotCoverDefects);
+    }
+    Ok(())
+}
+
+/// Words of the coverage marks: one bit per defect node.
+const COVERAGE_WORDS: usize = (graph::MAX_DEFECTS + 31) / 32;
+
+/// Every defect is the source or the peer target of exactly one endpoint, counted node by
+/// node.
+fn validate_coverage_by_node(
     defects: &[u16],
     matching: &[MatchingEndpoint],
 ) -> Result<(), MaterializationError> {
@@ -381,6 +464,75 @@ const _: () = assert!(core::mem::align_of::<MaterializerWorkspace>() <= 8);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-pass coverage check accepts exactly the matchings the per-node count accepts.
+    #[test]
+    fn coverage_matches_per_node_count() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        // The check reads only the defect count: counts past MAX_DEFECTS (small graphs)
+        // exercise the multi-word and per-node paths too.
+        let pool = graph::MAX_DEFECTS.max(80);
+        let defects: Vec<u16> = (0..pool as u16).collect();
+        let mut accepted = 0usize;
+        for round in 0..200_000usize {
+            let count = match round % 4 {
+                0 => next(5),
+                1 => next(40),
+                2 => 30 + next(5),
+                _ => next(pool + 1),
+            };
+            let defects = &defects[..count];
+            let mut matching = Vec::new();
+            if round % 3 == 0 && count > 0 {
+                // A valid cover: shuffled nodes paired, an odd one out to a virtual vertex.
+                let mut nodes: Vec<u16> = (0..count as u16).collect();
+                for index in (1..nodes.len()).rev() {
+                    nodes.swap(index, next(index + 1));
+                }
+                let mut index = 0;
+                while index < nodes.len() {
+                    if index + 1 < nodes.len() && next(4) != 0 {
+                        matching.push(MatchingEndpoint::peer(nodes[index], nodes[index + 1]));
+                        index += 2;
+                    } else {
+                        matching.push(MatchingEndpoint::virtual_vertex(nodes[index], 0));
+                        index += 1;
+                    }
+                }
+                // Sometimes damage it.
+                if next(2) == 0 && !matching.is_empty() {
+                    let slot = next(matching.len());
+                    match next(3) {
+                        0 => matching[slot].source_node = next(count + 3) as u16,
+                        1 => matching[slot].target = next(count + 3) as u16,
+                        _ => matching[slot].target_kind = next(3) as u16,
+                    }
+                }
+            } else {
+                let length = next(count + 2);
+                for _ in 0..length {
+                    let source = next(count + 2) as u16;
+                    let target = next(count + 2) as u16;
+                    matching.push(MatchingEndpoint {
+                        source_node: source,
+                        target,
+                        target_kind: next(3) as u16,
+                    });
+                }
+            }
+            let fast = validate_coverage(defects, &matching);
+            let reference = validate_coverage_by_node(defects, &matching);
+            assert_eq!(fast, reference, "count {count} matching {matching:?}");
+            accepted += usize::from(fast.is_ok());
+        }
+        assert!(accepted > 10_000, "only {accepted} accepted cases");
+    }
 
     struct CorpusCase {
         name: &'static str,
