@@ -16,12 +16,12 @@
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
-    # stores, a completion barrier before loads, no reads past the packet end, and word-wide
-    # packet data loops (branch perf/r5-provider-word-loop, on 6be123fc). Its register set is
-    # that of 15e7ee50. Only the R5 service firmware reads it; the shell and applications
-    # keep `coyote`.
+    # stores, word-wide packet data loops and packet block copies (branch
+    # perf/r5-adma-word-loop: feat/r5-tcm-burst-transport with perf/r5-provider-word-loop).
+    # Its register set is that of 15e7ee50. Only the R5 service firmware reads it; the
+    # shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/148bde4381004dab2337563fd1e8acf6e2e5b5bb";
+      url = "github:TUM-DSE/coyote/e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2288,6 +2288,8 @@
           ];
           # Provider firmware source for the R5 service firmware (firmware-only input).
           r5ProviderRoot = inputs.coyote-r5-service-provider;
+          # Packet words move by LPD DMA between TCM and the provider window.
+          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2";
           mkR5FirmwareEntry =
             name: definition:
             let
@@ -2313,6 +2315,7 @@
                     (builtins.toJSON r5PlatformContract)
                   ]
                   ++ lib.optional definition.rpuDirect "microblossom-rpu-direct-v1"
+                  ++ [ "provider-flags ${r5ProviderFlags}" ]
                   ++ lib.optionals definition.linkMapOnly [
                     (builtins.hashFile "sha256" ./src/cpu/r5-service/linker.d15-map-only.ld)
                   ]
@@ -2365,7 +2368,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }"
+                  } ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
