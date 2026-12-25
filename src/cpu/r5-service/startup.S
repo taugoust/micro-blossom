@@ -11,7 +11,14 @@ _start:
     b undefined_handler
     b svc_handler
     b prefetch_abort_handler
+#if defined(CYT_PROVIDER_R5_RESUME_EPOCH_SLVERR)
+    /* The provider's entry resumes an SLVERR provider read failed closed across a
+     * transport-epoch step (a host bind) and passes every other abort on to
+     * cyt_provider_r5_data_abort_fallback. */
+    b cyt_provider_r5_data_abort
+#else
     b data_abort_handler
+#endif
     b reserved_handler
     b irq_handler
     b fiq_handler
@@ -105,7 +112,10 @@ prefetch_abort_handler:
     mrc p15, 0, r2, c5, c0, 1
     b r5_exception_trap
 
+.global cyt_provider_r5_data_abort_fallback
+.type cyt_provider_r5_data_abort_fallback, %function
 .type data_abort_handler, %function
+cyt_provider_r5_data_abort_fallback:
 data_abort_handler:
     mov r0, #4
     mrc p15, 0, r1, c6, c0, 0

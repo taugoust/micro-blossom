@@ -16,11 +16,12 @@
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider firmware with the PL packet mover (branch
-    # perf/r5-provider-status-fault on feat/r5-provider-pl-mover; the shell's Coyote plus
-    # firmware-only commits). Only the R5 service firmware reads it; the shell and
+    # fix/r5-provider-status-fault-epoch-slverr: perf/r5-provider-status-fault on
+    # feat/r5-provider-pl-mover, with fix/r5-provider-epoch-slverr merged; the shell's
+    # Coyote plus firmware-only commits). Only the R5 service firmware reads it; the shell and
     # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/62bad96a8b45a7193449126d22eb15ccd7193065";
+      url = "github:TUM-DSE/coyote/e4d926a0f293ff43e62e227ef3218aff9f7b4634";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2431,9 +2432,17 @@
             "${r5ProviderRoot}/sw/firmware/coprocessor/provider_platform.h"
             "${r5ProviderRoot}/sw/firmware/coprocessor/provider_protocol.h"
             "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5.c"
+          ]
+          ++ lib.optionals r5ProviderHasResume [
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5_resume.S"
+            "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5_resume.h"
           ];
           # Provider firmware source for the R5 service firmware (firmware-only input).
           r5ProviderRoot = inputs.coyote-r5-service-provider;
+          # The provider's recovery of reads failed closed across a transport-epoch step
+          # (a host bind), where the provider input has it: the firmware is built with
+          # PROVIDER_RESUME_EPOCH_SLVERR=1 (src/cpu/r5-service/Makefile).
+          r5ProviderHasResume = builtins.pathExists "${r5ProviderRoot}/sw/firmware/coprocessor/provider_transport_r5_resume.S";
           # Packets move by the provider's PL mover; no transport flags.
           r5ProviderFlags = "";
           mkR5FirmwareEntry =
@@ -2519,7 +2528,8 @@
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
                 ]
-                ++ lib.optional definition.rpuDirect "RPU_DIRECT=1";
+                ++ lib.optional definition.rpuDirect "RPU_DIRECT=1"
+                ++ lib.optional r5ProviderHasResume "PROVIDER_RESUME_EPOCH_SLVERR=1";
                 # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
                 extraAttrs = {
                   FPGA_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
