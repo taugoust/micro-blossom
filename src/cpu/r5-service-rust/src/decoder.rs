@@ -69,42 +69,13 @@ struct CallbackDriver {
 }
 
 /// Accesses to a memory-mapped accelerator register window (device memory, one access per
-/// register operation, in program order).
+/// register operation, in program order). A load reads one 64-bit register (LDRD); the
+/// window does not serve longer load bursts.
 mod window {
     /// One 64-bit load of an 8-byte aligned register.
     #[inline(always)]
     pub(super) unsafe fn read64(address: usize) -> u64 {
         unsafe { core::ptr::read_volatile(address as *const u64) }
-    }
-
-    /// Two adjacent 8-byte aligned registers with one load instruction (LDM of four words
-    /// on Arm): the window sees the four 32-bit words in address order, as two 64-bit loads
-    /// would deliver them.
-    #[inline(always)]
-    pub(super) unsafe fn read64_pair(address: usize) -> (u64, u64) {
-        #[cfg(target_arch = "arm")]
-        {
-            let (w0, w1, w2, w3): (u32, u32, u32, u32);
-            unsafe {
-                core::arch::asm!(
-                    "ldm {base}, {{r0, r1, r2, r3}}",
-                    base = in(reg) address,
-                    out("r0") w0,
-                    out("r1") w1,
-                    out("r2") w2,
-                    out("r3") w3,
-                    options(nostack, preserves_flags)
-                );
-            }
-            (
-                w0 as u64 | (w1 as u64) << 32,
-                w2 as u64 | (w3 as u64) << 32,
-            )
-        }
-        #[cfg(not(target_arch = "arm"))]
-        unsafe {
-            (read64(address), read64(address + 8))
-        }
     }
 
     #[inline(always)]
@@ -254,23 +225,11 @@ impl CallbackDriver {
         valid
     }
 
-    /// The readout pair (low, high): two register operations, which a window serves with
-    /// one load instruction.
-    fn read_readout(&mut self) -> Option<(u64, u64)> {
-        if self.window != 0 {
-            if !self.account_operation() || !self.account_operation() {
-                return None;
-            }
-            const _: () = assert!(MMIO_READOUT_HIGH == MMIO_READOUT_LOW + 8);
-            return Some(unsafe { window::read64_pair(self.window + MMIO_READOUT_LOW as usize) });
-        }
-        let low = self.read64(MMIO_READOUT_LOW)?;
-        let high = self.read64(MMIO_READOUT_HIGH)?;
-        Some((low, high))
-    }
-
     fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
-        let Some((low, high)) = self.read_readout() else {
+        let Some(low) = self.read64(MMIO_READOUT_LOW) else {
+            return (CompactObstacle::None, 0);
+        };
+        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
             return (CompactObstacle::None, 0);
         };
         if !self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {

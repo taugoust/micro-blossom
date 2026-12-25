@@ -176,9 +176,8 @@ pub unsafe extern "C" fn microblossom_rust_service_decode_zeroed(
 
 /// `microblossom_rust_service_decode_zeroed` with the accelerator reached through a
 /// memory-mapped register window at `window_base` instead of callbacks: each register
-/// operation is one device access (a 64-bit load, a 32-bit or 16-bit store), and the
-/// readout pair is read with one load instruction. The operation count is the same as
-/// through callbacks.
+/// operation is one device access (a 64-bit load, a 32-bit or 16-bit store). The operation
+/// count is the same as through callbacks.
 ///
 /// # Safety
 ///
