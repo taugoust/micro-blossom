@@ -408,6 +408,34 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
  * packet end) is zero exactly when its summary bit is clear, so it is not read. Partial
  * beats, and beats the summary does not cover (32 and after), are scanned. Without a
  * summary the whole range is scanned. Both give the same result. */
+/* Zero test of [start, end) with `packet` word-aligned, `start` even, `end` a multiple of 4
+ * and end - start < 64 (the partial beat before the summarized beats): an optional
+ * halfword, then up to 15 words read without a loop, by entry into an unrolled run. */
+static inline __attribute__((always_inline)) bool zero_short_range(const uint8_t *packet,
+                                                                    size_t start, size_t end) {
+    const packet_word *words = (const packet_word *)(packet + end);
+    uint32_t any = (start & 2u) != 0u ? *(const packet_half *)(packet + start) : 0u;
+    switch ((end - ((start + 3u) & ~(size_t)3u)) / 4u) {
+    case 15: any |= words[-15]; /* fall through */
+    case 14: any |= words[-14]; /* fall through */
+    case 13: any |= words[-13]; /* fall through */
+    case 12: any |= words[-12]; /* fall through */
+    case 11: any |= words[-11]; /* fall through */
+    case 10: any |= words[-10]; /* fall through */
+    case 9: any |= words[-9]; /* fall through */
+    case 8: any |= words[-8]; /* fall through */
+    case 7: any |= words[-7]; /* fall through */
+    case 6: any |= words[-6]; /* fall through */
+    case 5: any |= words[-5]; /* fall through */
+    case 4: any |= words[-4]; /* fall through */
+    case 3: any |= words[-3]; /* fall through */
+    case 2: any |= words[-2]; /* fall through */
+    case 1: any |= words[-1]; /* fall through */
+    default: break;
+    }
+    return any == 0u;
+}
+
 static bool zero_request_range(const uint8_t *packet, size_t start, size_t end, size_t length,
                                const uint32_t *nonzero_beats) {
     size_t first_whole;
@@ -421,8 +449,14 @@ static bool zero_request_range(const uint8_t *packet, size_t start, size_t end, 
     first_whole = (start + 63u) / 64u;
     end_whole = end == length ? (end + 63u) / 64u : end / 64u;
     head_end = first_whole * 64u < end ? first_whole * 64u : end;
-    if (start < head_end && !zero_packet_bytes(packet + start, head_end - start)) {
-        return false;
+    if (start < head_end) {
+        const bool head_zero =
+            ((((uintptr_t)packet | start) & 1u) | ((uintptr_t)packet & 2u) | (head_end & 3u)) == 0u
+                ? zero_short_range(packet, start, head_end)
+                : zero_packet_bytes(packet + start, head_end - start);
+        if (!head_zero) {
+            return false;
+        }
     }
     if (first_whole < end_whole) {
         const size_t summarized_end = end_whole < 32u ? end_whole : 32u;
@@ -470,7 +504,7 @@ static bool equal_packet_bytes(const uint8_t *left, const uint8_t *right, size_t
 }
 
 /* The graph identity, copied once into word-aligned storage for the request check. */
-static const uint8_t *aligned_graph_identity(void) {
+static inline __attribute__((always_inline)) const uint8_t *aligned_graph_identity(void) {
     static uint8_t identity[32] __attribute__((aligned(4)));
     static bool copied;
     if (!copied) {
@@ -780,23 +814,8 @@ bool microblossom_service_prepare_response_metadata(
  * In a word-aligned packet each header word is one load; the byte, halfword and
  * reserved fields that share a word are compared together. Other addresses check field
  * by field; both accept exactly the same records. */
-static inline __attribute__((always_inline)) bool request_header_fields_valid(const uint8_t *packet) {
-    if (((uintptr_t)packet & 3u) == 0u) {
-        const packet_word *w = (const packet_word *)packet;
-        return w[QSHELL_OFFSET_MAGIC / 4u] == QSHELL_MAGIC &&
-               w[QSHELL_OFFSET_ABI_VERSION / 4u] ==
-                   ((uint32_t)QSHELL_ABI_VERSION |
-                    ((uint32_t)QSHELL_CLASS_SYNDROME << 8u) |
-                    ((uint32_t)QSHELL_FLAG_END_OF_ROUND << 16u)) &&
-               w[QSHELL_OFFSET_HEADER_BYTES / 4u] == (uint32_t)QSHELL_HEADER_BYTES &&
-               w[QSHELL_OFFSET_PAYLOAD_BYTES / 4u] == MICROBLOSSOM_REQUEST_PAYLOAD_BYTES &&
-               w[QSHELL_OFFSET_SCHEMA_ID / 4u] == MICROBLOSSOM_SCHEMA_DECODE_REQUEST &&
-               w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u] != 0u &&
-               w[QSHELL_OFFSET_ROUTE_VERSION / 4u] != 0u &&
-               w[QSHELL_OFFSET_RECORD_SEQUENCE / 4u] == 0u &&
-               w[QSHELL_HEADER_BYTES / 4u] == REQUEST_MAGIC &&
-               (uint16_t)w[QSHELL_HEADER_BYTES / 4u + 1u] == SERVICE_VERSION;
-    }
+static __attribute__((noinline)) bool request_header_fields_valid_unaligned(
+    const uint8_t *packet) {
     return !(
         load32(packet + QSHELL_OFFSET_MAGIC) != QSHELL_MAGIC ||
         packet[QSHELL_OFFSET_ABI_VERSION] != QSHELL_ABI_VERSION ||
@@ -815,6 +834,26 @@ static inline __attribute__((always_inline)) bool request_header_fields_valid(co
         load16(packet + QSHELL_HEADER_BYTES + 4u) != SERVICE_VERSION);
 }
 
+static inline __attribute__((always_inline)) bool request_header_fields_valid(const uint8_t *packet) {
+    if (__builtin_expect(((uintptr_t)packet & 3u) == 0u, 1)) {
+        const packet_word *w = (const packet_word *)packet;
+        return w[QSHELL_OFFSET_MAGIC / 4u] == QSHELL_MAGIC &&
+               w[QSHELL_OFFSET_ABI_VERSION / 4u] ==
+                   ((uint32_t)QSHELL_ABI_VERSION |
+                    ((uint32_t)QSHELL_CLASS_SYNDROME << 8u) |
+                    ((uint32_t)QSHELL_FLAG_END_OF_ROUND << 16u)) &&
+               w[QSHELL_OFFSET_HEADER_BYTES / 4u] == (uint32_t)QSHELL_HEADER_BYTES &&
+               w[QSHELL_OFFSET_PAYLOAD_BYTES / 4u] == MICROBLOSSOM_REQUEST_PAYLOAD_BYTES &&
+               w[QSHELL_OFFSET_SCHEMA_ID / 4u] == MICROBLOSSOM_SCHEMA_DECODE_REQUEST &&
+               w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u] != 0u &&
+               w[QSHELL_OFFSET_ROUTE_VERSION / 4u] != 0u &&
+               w[QSHELL_OFFSET_RECORD_SEQUENCE / 4u] == 0u &&
+               w[QSHELL_HEADER_BYTES / 4u] == REQUEST_MAGIC &&
+               (uint16_t)w[QSHELL_HEADER_BYTES / 4u + 1u] == SERVICE_VERSION;
+    }
+    return request_header_fields_valid_unaligned(packet);
+}
+
 /* Decodes one request. With `edges_zeroed`, the first MICROBLOSSOM_MAX_CORRECTION_EDGES
  * entries of `edges` are zero on entry: the entry clear and the zero check of the entries
  * after the correction are skipped, because the Rust decoder writes only the first
@@ -828,7 +867,6 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
                                uint16_t *operations, bool edges_zeroed,
                                size_t *nonzero_extent, const uint32_t *nonzero_beats) {
     uint16_t count;
-    uint16_t previous = 0u;
     uint16_t index;
 #if defined(MICROBLOSSOM_TEST_SMOKE_DECODER)
     uint64_t value;
@@ -866,15 +904,25 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
     }
-    for (index = 0u; index < count; ++index) {
-        const uint16_t defect =
-            load16(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * index);
-        if (defect >= MICROBLOSSOM_GRAPH_VERTEX_COUNT || vertex_is_virtual(defect) ||
-            (index != 0u && defect <= previous)) {
+    {
+        /* Every defect is a real vertex, strictly above the one before it; the tests of
+         * all defects are accumulated and branched on once. The virtual-vertex lookup
+         * reads vertex 0 for an out-of-range defect, which the range test rejects. */
+        int32_t before = -1;
+        uint32_t invalid = 0u;
+        for (index = 0u; index < count; ++index) {
+            const uint16_t defect =
+                load16(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * index);
+            const uint32_t in_range = defect < MICROBLOSSOM_GRAPH_VERTEX_COUNT;
+            invalid |= (in_range ^ 1u) |
+                       (uint32_t)vertex_is_virtual(in_range ? defect : 0u) |
+                       (uint32_t)((int32_t)defect <= before);
+            before = (int32_t)defect;
+        }
+        if (invalid != 0u) {
             return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                                   edge_capacity, edge_count);
         }
-        previous = defect;
     }
     if (!zero_request_range(packet, QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
                             QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES +
@@ -942,9 +990,19 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
             return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, edges,
                                   edge_capacity, edge_count);
         }
-        for (index = 0u; index < *edge_count; ++index) {
-            if (edges[index] >= MICROBLOSSOM_GRAPH_EDGE_COUNT ||
-                (index != 0u && edges[index] <= edges[index - 1u])) {
+        {
+            /* Every edge exists and is strictly above the one before it; accumulated
+             * and branched on once. */
+            const uint16_t edges_written = *edge_count;
+            int32_t before = -1;
+            uint32_t invalid = 0u;
+            for (index = 0u; index < edges_written; ++index) {
+                const int32_t edge = (int32_t)edges[index];
+                invalid |= (uint32_t)(edge >= (int32_t)MICROBLOSSOM_GRAPH_EDGE_COUNT) |
+                           (uint32_t)(edge <= before);
+                before = edge;
+            }
+            if (invalid != 0u) {
                 return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE,
                                       edges, edge_capacity, edge_count);
             }
