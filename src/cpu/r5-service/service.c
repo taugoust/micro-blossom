@@ -124,11 +124,11 @@ __attribute__((section(".fixture_status"), aligned(64), used))
 static struct service_status resident_status;
 
 /* Packet-sized and graph-sized storage lives in BTCM, never on the R5 stack. */
-static uint8_t request_packet[MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES] __attribute__((aligned(8)));
-/* The provider-sized response buffer also stages a received record before its
- * declared length is checked against the smaller graph-specific request store.
- * Word alignment lets the provider copy packets as blocks. */
+/* The provider-sized packet buffer receives a record, which is decoded where it lies once
+ * its length is checked against the graph-specific request size; the response is then
+ * built over it. Word alignment lets the provider copy packets as blocks. */
 static uint8_t response_packet[MICROBLOSSOM_PACKET_STORAGE_BYTES] __attribute__((aligned(8)));
+#define REQUEST_STORAGE_BYTES ((size_t)MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES)
 static uint16_t correction_edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
 static struct cyt_provider_packet_metadata request_metadata;
 static struct cyt_provider_packet_metadata response_metadata;
@@ -159,8 +159,7 @@ static void record_status(uint32_t phase, uint32_t result, uint32_t detail,
 
 /* Per-request cycle accounting from the Cortex-R5 PMU cycle counter, published in
  * BTCM for the debugger (symbol r5_service_timing). Phases: 0 gap from the previous
- * response send to this request's receive, 1 receive, 2 request copy and busy
- * marking, 3 decode, 4 response build, idle marking and status check, 5 send.
+ * response send to this request's receive, 1 receive, 2 busy marking, 3 decode, 4 response build, idle marking and status check, 5 send.
  * The accelerator register accesses made by the decode are counted separately. */
 #define SERVICE_TIMING_PHASES 6u
 struct service_timing {
@@ -293,19 +292,24 @@ static void copy_bytes(uint8_t *destination, const uint8_t *source, size_t lengt
  * then as bytes. Other callers keep the byte helpers above. */
 typedef uint32_t __attribute__((may_alias)) packet_word;
 
-static void clear_packet_bytes(uint8_t *bytes, size_t length) {
+static void fill_packet_bytes(uint8_t *bytes, uint8_t value, size_t length) {
+    const uint32_t word = UINT32_C(0x01010101) * value;
     while (length != 0u && ((uintptr_t)bytes & 3u) != 0u) {
-        *bytes++ = 0u;
+        *bytes++ = value;
         --length;
     }
     while (length >= 4u) {
-        *(packet_word *)bytes = 0u;
+        *(packet_word *)bytes = word;
         bytes += 4u;
         length -= 4u;
     }
     while (length-- != 0u) {
-        *bytes++ = 0u;
+        *bytes++ = value;
     }
+}
+
+static void clear_packet_bytes(uint8_t *bytes, size_t length) {
+    fill_packet_bytes(bytes, 0u, length);
 }
 
 static void copy_packet_bytes(uint8_t *destination, const uint8_t *source, size_t length) {
@@ -568,9 +572,7 @@ bool microblossom_service_prepare_response_metadata(
         return false;
     }
     output->beat_count = 0u;
-    for (beat = 0u; beat < CYT_PROVIDER_MAX_PACKET_BEATS; ++beat) {
-        output->beat_id[beat] = 0u;
-    }
+    clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
     if (input == (const void *)0 ||
         input->beat_count != MICROBLOSSOM_REQUEST_BEATS) {
         return false;
@@ -585,20 +587,22 @@ bool microblossom_service_prepare_response_metadata(
         }
     }
     output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
-    for (beat = 0u; beat < output->beat_count; ++beat) {
-        output->beat_id[beat] = packet_id;
-    }
+    fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
     return true;
 }
 
 /* Decodes one request. With `edges_zeroed`, the first MICROBLOSSOM_MAX_CORRECTION_EDGES
  * entries of `edges` are zero on entry: the entry clear and the zero check of the entries
  * after the correction are skipped, because the Rust decoder writes only the first
- * *edge_count entries. A failed decode leaves `edges` zero either way. */
+ * *edge_count entries. A failed decode leaves `edges` zero either way. When
+ * `nonzero_extent` is given, it receives the length of the request prefix that can hold
+ * nonzero bytes: the end of the defect list once the padding after it has been checked
+ * to be zero, the whole request otherwise. */
 static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
                                size_t length, uint16_t *edges,
                                size_t edge_capacity, uint16_t *edge_count,
-                               uint16_t *operations, bool edges_zeroed) {
+                               uint16_t *operations, bool edges_zeroed,
+                               size_t *nonzero_extent) {
     uint16_t count;
     uint16_t previous = 0u;
     uint16_t index;
@@ -610,6 +614,9 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
     bool smoke_fixture;
 #endif
 
+    if (nonzero_extent != (void *)0) {
+        *nonzero_extent = length;
+    }
     if (edges_zeroed) {
         if (edge_count != (void *)0) {
             *edge_count = 0u;
@@ -664,6 +671,9 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
                            2u * (MICROBLOSSOM_MAX_DEFECTS - count))) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
+    }
+    if (nonzero_extent != (void *)0) {
+        *nonzero_extent = QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * (size_t)count;
     }
 
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
@@ -819,7 +829,39 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
                                      size_t edge_capacity, uint16_t *edge_count,
                                      uint16_t *operations) {
     return decode_request(provider, packet, length, edges, edge_capacity, edge_count,
-                          operations, false);
+                          operations, false, (void *)0);
+}
+
+/* Writes the response record over a copy of the request header in `output`: the header
+ * fields that differ from the request, then the result payload. Context, round, route
+ * capability, route version and record sequence stay those of the request. */
+static void write_response_record(uint8_t *output, uint32_t request_source,
+                                  uint32_t request_destination, uint16_t status,
+                                  const uint16_t *edges, uint16_t edge_count,
+                                  uint16_t operations) {
+    size_t index;
+    store32(output + QSHELL_OFFSET_MAGIC, QSHELL_MAGIC);
+    output[QSHELL_OFFSET_ABI_VERSION] = QSHELL_ABI_VERSION;
+    output[QSHELL_OFFSET_RECORD_CLASS] = QSHELL_CLASS_CORRECTION;
+    store16(output + QSHELL_OFFSET_FLAGS, QSHELL_FLAG_END_OF_ROUND);
+    store16(output + QSHELL_OFFSET_HEADER_BYTES, QSHELL_HEADER_BYTES);
+    store16(output + QSHELL_OFFSET_RESERVED, 0u);
+    store32(output + QSHELL_OFFSET_PAYLOAD_BYTES,
+            MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES);
+    store32(output + QSHELL_OFFSET_SCHEMA_ID,
+            MICROBLOSSOM_SCHEMA_DECODE_RESULT);
+    store32(output + QSHELL_OFFSET_SOURCE_ENDPOINT_ID, request_destination);
+    store32(output + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID, request_source);
+    store32(output + QSHELL_HEADER_BYTES, RESULT_MAGIC);
+    store16(output + QSHELL_HEADER_BYTES + 4u, SERVICE_VERSION);
+    store16(output + QSHELL_HEADER_BYTES + 6u, status);
+    copy_packet_bytes(output + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity(), 32u);
+    store16(output + QSHELL_HEADER_BYTES + 40u, edge_count);
+    store16(output + QSHELL_HEADER_BYTES + 42u, operations);
+    for (index = 0u; index < edge_count; ++index) {
+        store16(output + QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * index,
+                edges[index]);
+    }
 }
 
 /* Builds the response. Only the first `dirty_bytes` bytes of `output` are cleared: the
@@ -858,30 +900,52 @@ static size_t build_response(
     }
 
     copy_bytes(output, input, QSHELL_HEADER_BYTES);
-    store32(output + QSHELL_OFFSET_MAGIC, QSHELL_MAGIC);
-    output[QSHELL_OFFSET_ABI_VERSION] = QSHELL_ABI_VERSION;
-    output[QSHELL_OFFSET_RECORD_CLASS] = QSHELL_CLASS_CORRECTION;
-    store16(output + QSHELL_OFFSET_FLAGS, QSHELL_FLAG_END_OF_ROUND);
-    store16(output + QSHELL_OFFSET_HEADER_BYTES, QSHELL_HEADER_BYTES);
-    store16(output + QSHELL_OFFSET_RESERVED, 0u);
-    store32(output + QSHELL_OFFSET_PAYLOAD_BYTES,
-            MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES);
-    store32(output + QSHELL_OFFSET_SCHEMA_ID,
-            MICROBLOSSOM_SCHEMA_DECODE_RESULT);
-    store32(output + QSHELL_OFFSET_SOURCE_ENDPOINT_ID,
-            load32(input + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID));
-    store32(output + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID,
-            load32(input + QSHELL_OFFSET_SOURCE_ENDPOINT_ID));
-    store32(output + QSHELL_HEADER_BYTES, RESULT_MAGIC);
-    store16(output + QSHELL_HEADER_BYTES + 4u, SERVICE_VERSION);
-    store16(output + QSHELL_HEADER_BYTES + 6u, status);
-    copy_bytes(output + QSHELL_HEADER_BYTES + 8u,
-               microblossom_graph_identity, 32u);
-    store16(output + QSHELL_HEADER_BYTES + 40u, edge_count);
-    store16(output + QSHELL_HEADER_BYTES + 42u, operations);
+    write_response_record(output, load32(input + QSHELL_OFFSET_SOURCE_ENDPOINT_ID),
+                          load32(input + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID), status,
+                          edges, edge_count, operations);
+    return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
+}
+
+/* Builds the response over the received request in `record`, which holds the
+ * `request_length`-byte request and is zero after its first `nonzero_extent` bytes up to
+ * the response extent. The request header is kept where the response repeats it, and
+ * the request bytes after the response payload are cleared. Rejects the same inputs as
+ * build_response. */
+static size_t build_response_in_place(uint8_t *record, size_t record_capacity,
+                                      size_t request_length, size_t nonzero_extent,
+                                      uint16_t status, const uint16_t *edges,
+                                      uint16_t edge_count, uint16_t operations) {
+    size_t index;
+    size_t written;
+    uint16_t request_defect_count;
+
+    if (record == (void *)0 || edges == (const void *)0 ||
+        request_length != MICROBLOSSOM_REQUEST_PACKET_BYTES ||
+        record_capacity < MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
+        return 0u;
+    }
+    request_defect_count = load16(record + QSHELL_HEADER_BYTES + 6u);
+    if (status != MICROBLOSSOM_DECODE_OK) {
+        edge_count = 0u;
+    } else if (edge_count > MICROBLOSSOM_MAX_CORRECTION_EDGES ||
+               (request_defect_count == 0u) != (edge_count == 0u)) {
+        return 0u;
+    }
     for (index = 0u; index < edge_count; ++index) {
-        store16(output + QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * index,
-                edges[index]);
+        if (edges[index] >= MICROBLOSSOM_GRAPH_EDGE_COUNT ||
+            (index != 0u && edges[index] <= edges[index - 1u])) {
+            return 0u;
+        }
+    }
+    write_response_record(record, load32(record + QSHELL_OFFSET_SOURCE_ENDPOINT_ID),
+                          load32(record + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID), status,
+                          edges, edge_count, operations);
+    written = QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * (size_t)edge_count;
+    if (nonzero_extent > request_length) {
+        nonzero_extent = request_length;
+    }
+    if (written < nonzero_extent) {
+        clear_packet_bytes(record + written, nonzero_extent - written);
     }
     return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
 }
@@ -896,11 +960,8 @@ size_t microblossom_service_make_response(
 
 static void clear_packet_metadata(
     struct cyt_provider_packet_metadata *metadata) {
-    size_t beat;
     metadata->beat_count = 0u;
-    for (beat = 0u; beat < CYT_PROVIDER_MAX_PACKET_BEATS; ++beat) {
-        metadata->beat_id[beat] = 0u;
-    }
+    clear_packet_bytes(metadata->beat_id, sizeof(metadata->beat_id));
 }
 
 static void clear_job_storage(void) {
@@ -1098,6 +1159,7 @@ enum microblossom_service_step_result microblossom_service_step(
     {
         struct cyt_provider_wait wait = {.polls_left = 0u};
         size_t request_length = 0u;
+        size_t request_extent = 0u;
         size_t response_length;
         uint16_t edge_count = 0u;
         uint16_t operations = 0u;
@@ -1118,7 +1180,7 @@ enum microblossom_service_step_result microblossom_service_step(
             service_provider_failure(runtime, result);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
-        if (request_length > sizeof(request_packet)) {
+        if (request_length > REQUEST_STORAGE_BYTES) {
             record_status(3u, CYT_PROVIDER_PROTOCOL_ERROR,
                           (uint32_t)request_length,
                           runtime->binding_generation);
@@ -1134,7 +1196,6 @@ enum microblossom_service_step_result microblossom_service_step(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
         marks[2] = service_cycles();
-        copy_packet_bytes(request_packet, response_packet, request_length);
 
         result = cyt_provider_set_idle(runtime->provider, false);
         if (result != CYT_PROVIDER_OK) {
@@ -1149,13 +1210,13 @@ enum microblossom_service_step_result microblossom_service_step(
         /* correction_edges is all zero here, and response_packet is zero after the
          * received record (job storage invariant, clear_sent_job_storage). */
         decode_status = decode_request(
-            runtime->provider, request_packet, request_length, correction_edges,
-            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true);
+            runtime->provider, response_packet, request_length, correction_edges,
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true,
+            &request_extent);
         marks[4] = service_cycles();
-        response_length = build_response(
-            request_packet, request_length, response_packet,
-            sizeof(response_packet), decode_status, correction_edges,
-            edge_count, operations, request_length);
+        response_length = build_response_in_place(
+            response_packet, sizeof(response_packet), request_length, request_extent,
+            decode_status, correction_edges, edge_count, operations);
 
         result = cyt_provider_set_idle(runtime->provider, true);
         if (result != CYT_PROVIDER_OK) {
