@@ -651,7 +651,8 @@ static bool request_padding_zero(const uint8_t *packet, uint16_t count) {
 
 #define REQUEST_CHECK_HEADER 1u
 #define REQUEST_CHECK_PADDING 2u
-#define REQUEST_CHECK_ALL (REQUEST_CHECK_HEADER | REQUEST_CHECK_PADDING)
+#define REQUEST_CHECK_SYNDROME 4u
+#define REQUEST_CHECK_ALL (REQUEST_CHECK_HEADER | REQUEST_CHECK_PADDING | REQUEST_CHECK_SYNDROME)
 
 /* Decodes one request. With `edges_zeroed`, the first MICROBLOSSOM_MAX_CORRECTION_EDGES
  * entries of `edges` are zero on entry: the entry clear and the zero check of the entries
@@ -698,7 +699,7 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
     }
 
     count = load16(packet + QSHELL_HEADER_BYTES + 6u);
-    if (!request_syndrome_valid(packet, count) ||
+    if (((checks & REQUEST_CHECK_SYNDROME) != 0u && !request_syndrome_valid(packet, count)) ||
         ((checks & REQUEST_CHECK_PADDING) != 0u && !request_padding_zero(packet, count))) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
@@ -1266,6 +1267,7 @@ static enum microblossom_service_step_result serve_request(
         service_timing_mmio_cycles = 0u;
         marks[3] = service_cycles();
         /* The syndrome is complete; the header and padding are checked once they arrive.
+         * The decode below runs without the syndrome check: it has just been made here.
          * correction_edges is all zero here, and response_packet is zero outside the
          * received words (job storage invariant, clear_sent_job_storage). */
         syndrome_valid = request_syndrome_valid(response_packet, count);
