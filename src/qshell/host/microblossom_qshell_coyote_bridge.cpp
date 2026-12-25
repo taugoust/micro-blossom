@@ -182,7 +182,9 @@ packet_shape receive_response(std::uint8_t *staging,
   submit(staging, beat_bytes);
   await_completion();
   const auto actual = accepted_response_shape(staging, capacity);
-  submit(staging + beat_bytes, actual.bytes - beat_bytes);
+  // The FPGA sends whole beats: the remainder is read to the beat boundary, and the bytes
+  // past actual.bytes are padding that the caller trims using the header length.
+  submit(staging + beat_bytes, actual.beats * beat_bytes - beat_bytes);
   await_completion();
   return actual;
 }
@@ -981,7 +983,7 @@ int self_test() {
       [&](const std::array<std::uint8_t, beat_bytes> &first,
           bool fail_second_completion, std::vector<descriptor> &descriptors,
           std::array<std::uint8_t, packet_storage_bytes> &staged) {
-        const auto total = shape_from_header(first.data(), beat_bytes).bytes;
+        const auto total = shape_from_header(first.data(), beat_bytes).beats * beat_bytes;
         std::vector<std::uint8_t> device(total, 0);
         std::memcpy(device.data(), first.data(), beat_bytes);
         descriptors.clear();
@@ -1016,14 +1018,14 @@ int self_test() {
   if (d3_shape.bytes != d3_response.bytes || descriptors.size() != 2 ||
       descriptors[0].offset != 0 || descriptors[0].bytes != beat_bytes ||
       descriptors[1].offset != beat_bytes ||
-      descriptors[1].bytes != d3_response.bytes - beat_bytes ||
+      descriptors[1].bytes != d3_shape.beats * beat_bytes - beat_bytes ||
       std::memcmp(staged.data(), d3_first.data(), beat_bytes) != 0) {
     return 1;
   }
 
   const auto empty_shape = device_read(empty_first, false, descriptors, staged);
   if (empty_shape.bytes != 92 || descriptors.size() != 2 ||
-      descriptors[1].bytes != 92 - beat_bytes) {
+      descriptors[1].bytes != 2 * beat_bytes - beat_bytes) {
     return 1;
   }
 
