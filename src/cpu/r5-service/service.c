@@ -402,6 +402,35 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
     return any == 0u;
 }
 
+/* Zero test of request bytes [start, end) of a received packet of `length` bytes, with the
+ * provider's nonzero-beat summary of that packet (cyt_provider_rx_nonzero_beats) when
+ * there is one: a 64-byte beat wholly inside the range (or, in the final beat, up to the
+ * packet end) is zero exactly when its summary bit is clear, so it is not read. Partial
+ * beats, and beats the summary does not cover (32 and after), are scanned. Without a
+ * summary the whole range is scanned. Both give the same result. */
+static bool zero_request_range(const uint8_t *packet, size_t start, size_t end, size_t length,
+                               const uint32_t *nonzero_beats) {
+    size_t position = start;
+    if (nonzero_beats == (const void *)0) {
+        return zero_packet_bytes(packet + start, end - start);
+    }
+    while (position < end) {
+        const size_t beat = position / 64u;
+        const size_t beat_end = (beat + 1u) * 64u < end ? (beat + 1u) * 64u : end;
+        const bool whole_beat = position == beat * 64u &&
+                                (beat_end == (beat + 1u) * 64u || beat_end == length);
+        if (whole_beat && beat < 32u) {
+            if ((*nonzero_beats & (UINT32_C(1) << beat)) != 0u) {
+                return false;
+            }
+        } else if (!zero_packet_bytes(packet + position, beat_end - position)) {
+            return false;
+        }
+        position = beat_end;
+    }
+    return true;
+}
+
 /* Equality of two request regions: as 32-bit words when both are 4-byte aligned. */
 static bool equal_packet_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
     uint32_t differ = 0u;
@@ -776,7 +805,7 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
                                size_t length, uint16_t *edges,
                                size_t edge_capacity, uint16_t *edge_count,
                                uint16_t *operations, bool edges_zeroed,
-                               size_t *nonzero_extent) {
+                               size_t *nonzero_extent, const uint32_t *nonzero_beats) {
     uint16_t count;
     uint16_t previous = 0u;
     uint16_t index;
@@ -826,8 +855,10 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         }
         previous = defect;
     }
-    if (!zero_packet_bytes(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
-                           2u * (MICROBLOSSOM_MAX_DEFECTS - count))) {
+    if (!zero_request_range(packet, QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
+                            QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES +
+                                2u * (size_t)MICROBLOSSOM_MAX_DEFECTS,
+                            length, nonzero_beats)) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
     }
@@ -1007,7 +1038,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
                                      size_t edge_capacity, uint16_t *edge_count,
                                      uint16_t *operations) {
     return decode_request(provider, packet, length, edges, edge_capacity, edge_count,
-                          operations, false, (void *)0);
+                          operations, false, (void *)0, (const uint32_t *)0);
 }
 
 /* Writes the response record over a copy of the request header in `output`: the header
@@ -1372,6 +1403,8 @@ enum microblossom_service_step_result microblossom_service_step(
         uint16_t operations = 0u;
         uint16_t decode_status;
         uint32_t marks[SERVICE_TIMING_PHASES + 1u];
+        uint32_t request_summary = 0u;
+        bool have_summary;
 
         marks[0] = 0u;
         marks[1] = service_cycles();
@@ -1416,10 +1449,13 @@ enum microblossom_service_step_result microblossom_service_step(
         marks[3] = service_cycles();
         /* correction_edges is all zero here, and response_packet is zero after the
          * received record (job storage invariant, clear_sent_job_storage). */
+        /* The provider's nonzero-beat summary of the packet just received into
+         * response_packet, if it gives one, stands in for reading its zero beats. */
+        have_summary = cyt_provider_rx_nonzero_beats(runtime->provider, &request_summary);
         decode_status = decode_request(
             runtime->provider, response_packet, request_length, correction_edges,
             MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true,
-            &request_extent);
+            &request_extent, have_summary ? &request_summary : (const uint32_t *)0);
         marks[4] = service_cycles();
         response_length = build_response_in_place(
             response_packet, sizeof(response_packet), request_length, request_extent,

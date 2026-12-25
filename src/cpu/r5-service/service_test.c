@@ -303,6 +303,12 @@ struct provider_mock {
     size_t receive_length;
     size_t receive_capacity;
     unsigned change_status_read;
+    /* receive summary: 0 none, 1 the summary of the received bytes (as the mover),
+     * 2 the summary with every bit set */
+    unsigned summary_mode;
+    bool summary_valid;
+    uint32_t summary;
+    unsigned summary_calls;
     /* the binding generation the firmware last acknowledged (cyt_provider_refresh_binding) */
     uint32_t acknowledged_binding;
     unsigned open_calls;
@@ -436,7 +442,29 @@ enum cyt_provider_result cyt_provider_receive(
     memcpy(buffer, packet, mock.receive_length);
     *length = mock.receive_length;
     *metadata = mock.receive_metadata;
+    mock.summary_valid = mock.summary_mode != 0u;
+    mock.summary = 0u;
+    if (mock.summary_mode == 1u) {
+        size_t offset;
+        for (offset = 0u; offset < mock.receive_length && offset < 32u * 64u; ++offset) {
+            if (packet[offset] != 0u) {
+                mock.summary |= UINT32_C(1) << (offset / 64u);
+            }
+        }
+    } else if (mock.summary_mode == 2u) {
+        mock.summary = UINT32_MAX;
+    }
     return CYT_PROVIDER_OK;
+}
+
+bool cyt_provider_rx_nonzero_beats(const cyt_provider *provider, uint32_t *nonzero_beats) {
+    assert(provider == (const cyt_provider *)(uintptr_t)1u);
+    ++mock.summary_calls;
+    if (!mock.summary_valid) {
+        return false;
+    }
+    *nonzero_beats = mock.summary;
+    return true;
 }
 
 enum cyt_provider_result cyt_provider_send(
@@ -1438,6 +1466,63 @@ static void test_runtime_production_and_error_responses(void) {
 #endif
 }
 
+/* The provider's receive summary stands in for the padding scan: the same responses for
+ * valid requests, and every nonzero padding bit still rejected (each byte of the unused
+ * defect entries, for even and odd defect counts). A summary marking every beat nonzero
+ * leaves only the scan of what it does not cover, so zero padding is still accepted only
+ * where the summary allows: it is rejected. */
+static void test_runtime_receive_summary(void) {
+    struct microblossom_service_runtime runtime;
+    static const uint16_t counts[] = {0u, 1u, 2u, 7u};
+    size_t which;
+
+    initialize_bound_runtime(&runtime);
+    mock.summary_mode = 1u;
+    reset_mmio();
+    build_request(1u);
+    mock.receive_result = CYT_PROVIDER_OK;
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.summary_calls == 1u);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
+    reset_mmio();
+    build_request(0u);
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
+
+    for (which = 0u; which < sizeof(counts) / sizeof(counts[0]); ++which) {
+        const uint16_t padded = counts[which];
+        size_t offset;
+        if (padded >= MICROBLOSSOM_MAX_DEFECTS) {
+            continue;
+        }
+        for (offset = QSHELL_HEADER_BYTES + 40u + 2u * (size_t)padded;
+             offset < MICROBLOSSOM_REQUEST_PACKET_BYTES; ++offset) {
+            reset_mmio();
+            build_request(padded);
+            packet[offset] = (uint8_t)(UINT8_C(1) << (offset % 8u));
+            assert(microblossom_service_step(&runtime, &test_firmware) ==
+                   MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+            assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+            assert(mmio_calls == 0u);
+        }
+    }
+
+    /* A summary claiming every beat nonzero: zero padding in whole beats is rejected,
+     * which shows the summary, not a scan, decides those beats. */
+    mock.summary_mode = 2u;
+    reset_mmio();
+    build_request(1u);
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status ==
+           (MICROBLOSSOM_REQUEST_PACKET_BYTES - (QSHELL_HEADER_BYTES + 40u + 2u) >= 64u ?
+                MICROBLOSSOM_DECODE_INVALID_SYNDROME : MICROBLOSSOM_DECODE_OK));
+    mock.summary_mode = 0u;
+    printf("MICROBLOSSOM_R5_SERVICE_SUMMARY_PASS\n");
+}
+
 int main(void) {
     assert(MICROBLOSSOM_REQUEST_PACKET_BYTES <=
            MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES);
@@ -1461,6 +1546,7 @@ int main(void) {
     test_runtime_publication_failures();
     test_runtime_generation_recheck();
     test_runtime_production_and_error_responses();
+    test_runtime_receive_summary();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     microblossom_rust_software_accelerator_destroy(software_accelerator);
     software_accelerator = (void *)0;
