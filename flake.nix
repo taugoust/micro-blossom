@@ -16,10 +16,11 @@
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider firmware with the PL packet mover (branch
-    # feat/r5-provider-pl-mover; the shell's Coyote plus firmware-only commits). Only the
-    # R5 service firmware reads it; the shell and applications keep `coyote`.
+    # perf/r5-provider-status-fault on feat/r5-provider-pl-mover; the shell's Coyote plus
+    # firmware-only commits). Only the R5 service firmware reads it; the shell and
+    # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/d6d007e062e2fd4dde184027d26b78edb5b6a781";
+      url = "github:TUM-DSE/coyote/526d7d8e36e6a223f202379bc30cf10af602bfa7";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
