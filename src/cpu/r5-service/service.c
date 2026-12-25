@@ -333,14 +333,36 @@ static void copy_packet_bytes(uint8_t *destination, const uint8_t *source, size_
     }
 }
 
-/* Zero test of a request region, as bytes up to a 4-byte boundary, then as 32-bit
- * words, then as bytes. */
+/* Zero test of a request region: the OR of all its bytes, as bytes up to a 4-byte boundary,
+ * then as 32-bit words (on the R5 eight at a time by one load-multiple from TCM), then as
+ * bytes. No early exit: the time does not depend on the contents. */
 static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
     uint32_t any = 0u;
     while (length != 0u && ((uintptr_t)bytes & 3u) != 0u) {
         any |= *bytes++;
         --length;
     }
+#if defined(__arm__)
+    if (length >= 32u) {
+        size_t blocks = length / 32u;
+        length -= blocks * 32u;
+        __asm__("1:\n\t"
+                "ldm %[p]!, {r4-r10, r12}\n\t"
+                "orr r4, r4, r5\n\t"
+                "orr r6, r6, r7\n\t"
+                "orr r8, r8, r9\n\t"
+                "orr r10, r10, r12\n\t"
+                "orr r4, r4, r6\n\t"
+                "orr r8, r8, r10\n\t"
+                "orr %[any], %[any], r4\n\t"
+                "subs %[n], %[n], #1\n\t"
+                "orr %[any], %[any], r8\n\t"
+                "bne 1b"
+                : [any] "+r"(any), [p] "+r"(bytes), [n] "+r"(blocks)
+                :
+                : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
+    }
+#else
     while (length >= 32u) {
         const packet_word *words = (const packet_word *)bytes;
         any |= (words[0] | words[1] | words[2] | words[3]) |
@@ -348,6 +370,7 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
         bytes += 32u;
         length -= 32u;
     }
+#endif
     while (length >= 4u) {
         any |= *(const packet_word *)bytes;
         bytes += 4u;
