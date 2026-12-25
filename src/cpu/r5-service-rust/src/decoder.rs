@@ -66,6 +66,9 @@ struct CallbackDriver {
     window: usize,
     operations: u32,
     fault: Option<DriverFault>,
+    /// The maximum growth this decode last wrote, while the accelerator still holds it:
+    /// a find with the same limit does not write it again. Cleared by a reset or a fault.
+    maximum_growth: Option<u16>,
 }
 
 /// Accesses to a memory-mapped accelerator register window (device memory, one access per
@@ -96,12 +99,14 @@ impl CallbackDriver {
             window: 0,
             operations: 0,
             fault: None,
+            maximum_growth: None,
         }
     }
 
     fn begin(&mut self, aperture: Aperture) {
         self.operations = 0;
         self.fault = None;
+        self.maximum_growth = None;
         match aperture {
             Aperture::Callbacks(mmio) => {
                 self.mmio = mmio;
@@ -124,6 +129,7 @@ impl CallbackDriver {
     }
 
     fn fail(&mut self, fault: DriverFault) {
+        self.maximum_growth = None;
         if self.fault.is_none() {
             self.fault = Some(fault);
         }
@@ -329,10 +335,11 @@ impl CallbackDriver {
 }
 
 impl DualStacklessDriver for CallbackDriver {
+    /// Resets the accelerator. The reset also drops a pending readout, and the readout
+    /// after a reset carries nothing the decoder uses, so none is read.
     fn reset(&mut self) {
-        if self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff) {
-            let _ = self.read_obstacle();
-        }
+        self.maximum_growth = None;
+        let _ = self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff);
     }
 
     fn set_speed(&mut self, _is_blossom: bool, node: CompactNodeIndex, speed: CompactGrowState) {
@@ -370,8 +377,12 @@ impl DualTrackedDriver for CallbackDriver {
             self.fail(DriverFault::Accelerator);
             return (CompactObstacle::None, 0);
         }
-        if !self.write64(MMIO_MAXIMUM_GROWTH, maximum_growth as u16 as u64, 0x03) {
-            return (CompactObstacle::None, 0);
+        let limit = maximum_growth as u16;
+        if self.maximum_growth != Some(limit) {
+            if !self.write64(MMIO_MAXIMUM_GROWTH, limit as u64, 0x03) {
+                return (CompactObstacle::None, 0);
+            }
+            self.maximum_growth = Some(limit);
         }
         self.read_obstacle()
     }
@@ -635,6 +646,12 @@ fn decode_with_workspace(
         workspace.defects[index] = defect;
         previous = Some(defect);
         index += 1;
+    }
+
+    // An empty syndrome has the empty matching and the empty correction. The accelerator
+    // is not used: it was left reset by the previous decode.
+    if defect_count == 0 {
+        return outcome(MICROBLOSSOM_DECODE_OK, 0, 0);
     }
 
     let expected_weight_bits = workspace.expected_weight_bits;
