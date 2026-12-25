@@ -1062,28 +1062,28 @@ static void service_status_change(
 
 #if PARTIAL_RECEIVE
 #define REQUEST_WORDS ((uint16_t)(MICROBLOSSOM_REQUEST_PACKET_BYTES / 4u))
-/* Words 12-13 hold the request magic, version and defect count, the defects follow from
- * word 22; the initial read covers four defects. */
-#define SYNDROME_FIRST_WORD ((uint16_t)(QSHELL_HEADER_BYTES / 4u))
-#define SYNDROME_INITIAL_WORDS                                                      \
-    ((uint16_t)(REQUEST_WORDS - SYNDROME_FIRST_WORD < 12u ? REQUEST_WORDS - SYNDROME_FIRST_WORD \
-                                                         : 12u))
-_Static_assert(QSHELL_HEADER_BYTES % 8u == 0u, "the syndrome read starts at an even word");
-_Static_assert(SYNDROME_INITIAL_WORDS >= 2u, "the initial read covers the defect count");
+/* Word 13 holds the defect count (with the service version; word 12 is the request
+ * magic), the defects follow from word 22. */
+#define COUNT_WORD_PAIR ((uint16_t)(QSHELL_HEADER_BYTES / 4u))
+#define DEFECTS_FIRST_WORD ((uint16_t)((QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES) / 4u))
+_Static_assert(QSHELL_HEADER_BYTES % 8u == 0u, "the defect count lies in an aligned word pair");
+_Static_assert((QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES) % 8u == 0u,
+               "the defects start at an even word");
+_Static_assert(DEFECTS_FIRST_WORD <= REQUEST_WORDS, "the request holds its payload prefix");
 
 static struct cyt_provider_receive request_receive;
 
-/* Reads the syndrome: the initial words, then the rest of the defect list. Starts reading
- * the header, the unused defect entries (with the padding check) and the beat
- * attributes. */
+/* Reads the syndrome: the word pair with the defect count, then the defect words. Starts
+ * reading the header and payload prefix (words 0-21, which repeats the count pair), the
+ * unused defect entries (with the padding check) and the beat attributes. */
 static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
                                                        uint16_t *count) {
     struct cyt_provider_word_range rest[2];
     size_t ranges = 0u;
-    uint16_t end = SYNDROME_FIRST_WORD + SYNDROME_INITIAL_WORDS;
+    uint16_t end = DEFECTS_FIRST_WORD;
     enum cyt_provider_result result = cyt_provider_receive_words(
         provider, &request_receive, response_packet,
-        (struct cyt_provider_word_range){SYNDROME_FIRST_WORD, SYNDROME_INITIAL_WORDS});
+        (struct cyt_provider_word_range){COUNT_WORD_PAIR, 2u});
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
@@ -1104,7 +1104,7 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
             end = (uint16_t)needed;
         }
     }
-    rest[ranges++] = (struct cyt_provider_word_range){0u, SYNDROME_FIRST_WORD};
+    rest[ranges++] = (struct cyt_provider_word_range){0u, DEFECTS_FIRST_WORD};
 #if MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (end < REQUEST_WORDS) {
         rest[ranges++] = (struct cyt_provider_word_range){end, (uint16_t)(REQUEST_WORDS - end)};
