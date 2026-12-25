@@ -428,6 +428,13 @@ static uint32_t rpu_load32(uintptr_t address) {
     return *(volatile uint32_t *)address;
 }
 
+/* One 64-bit load (LDRD) of an 8-byte aligned accelerator register: the core issues one
+ * read instead of two dependent 32-bit loads, and the 32-bit window side receives it as
+ * the low word and then the high word. */
+static uint64_t rpu_load64(uintptr_t address) {
+    return *(volatile uint64_t *)address;
+}
+
 static void rpu_store32(uintptr_t address, uint32_t value) {
     *(volatile uint32_t *)address = value;
 }
@@ -444,8 +451,7 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
 #if defined(MICROBLOSSOM_RPU_DIRECT)
     const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
     (void)provider;
-    *value = (uint64_t)rpu_load32(address) |
-             ((uint64_t)rpu_load32(address + 4u) << 32);
+    *value = rpu_load64(address);
 #else
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     result = cyt_provider_app_read64(provider, offset, value, &wait);
