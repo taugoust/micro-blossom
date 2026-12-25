@@ -1088,15 +1088,26 @@ static struct cyt_provider_receive request_receive;
 
 /* Reads the syndrome: the word pair with the defect count, then the defect words. Starts
  * reading the header and payload prefix (words 0-21, which repeats the count pair), the
- * unused defect entries (with the padding check) and the beat attributes. */
+ * unused defect entries (with the padding check) and the beat attributes. Without the
+ * overlap, the header, prefix and first defects are read together before the decode. */
 static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
                                                        uint16_t *count) {
     struct cyt_provider_word_range rest[2];
     size_t ranges = 0u;
+#if MICROBLOSSOM_RECEIVE_OVERLAP
     uint16_t end = DEFECTS_FIRST_WORD;
     enum cyt_provider_result result = cyt_provider_receive_words(
         provider, &request_receive, response_packet,
         (struct cyt_provider_word_range){COUNT_WORD_PAIR, 2u});
+#else
+    /* Without the overlap every word is read before the decode anyway: the header, the
+     * payload prefix and the first four defects as one block (one round trip). */
+    uint16_t end = DEFECTS_FIRST_WORD + 2u < REQUEST_WORDS ? DEFECTS_FIRST_WORD + 2u
+                                                           : REQUEST_WORDS;
+    enum cyt_provider_result result = cyt_provider_receive_words(
+        provider, &request_receive, response_packet,
+        (struct cyt_provider_word_range){0u, end});
+#endif
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
@@ -1117,7 +1128,9 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
             end = (uint16_t)needed;
         }
     }
+#if MICROBLOSSOM_RECEIVE_OVERLAP
     rest[ranges++] = (struct cyt_provider_word_range){0u, DEFECTS_FIRST_WORD};
+#endif
 #if MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (end < REQUEST_WORDS) {
         rest[ranges++] = (struct cyt_provider_word_range){end, (uint16_t)(REQUEST_WORDS - end)};
@@ -1168,6 +1181,7 @@ static enum microblossom_service_step_result serve_request(
 #if PARTIAL_RECEIVE
     uint16_t count = 0u;
     bool syndrome_valid = false;
+    bool busy = false;
 #endif
 
     marks[0] = 0u;
@@ -1201,7 +1215,9 @@ static enum microblossom_service_step_result serve_request(
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
         marks[2] = service_cycles();
-
+    }
+    /* Without the overlap the size is known here; a packet of another size is not decoded. */
+    if (request_receive.expected_size) {
         result = cyt_provider_set_idle(runtime->provider, false);
         if (result != CYT_PROVIDER_OK) {
 #if MICROBLOSSOM_RECEIVE_OVERLAP
@@ -1212,19 +1228,14 @@ static enum microblossom_service_step_result serve_request(
             service_close(runtime);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
+        busy = true;
         service_timing_mmio_operations = 0u;
         service_timing_mmio_cycles = 0u;
         marks[3] = service_cycles();
         /* The syndrome is complete; the header and padding are checked once they arrive.
          * correction_edges is all zero here, and response_packet is zero outside the
          * received words (job storage invariant, clear_sent_job_storage). */
-#if !MICROBLOSSOM_RECEIVE_OVERLAP
-        if (request_receive.expected_size) {
-            syndrome_valid = request_syndrome_valid(response_packet, count);
-        }
-#else
         syndrome_valid = request_syndrome_valid(response_packet, count);
-#endif
         decode_status = MICROBLOSSOM_DECODE_INVALID_SYNDROME;
         if (syndrome_valid) {
             decode_status = decode_request(runtime->provider, response_packet,
@@ -1233,6 +1244,8 @@ static enum microblossom_service_step_result serve_request(
                                            &operations, true, (void *)0, 0u);
         }
         marks[4] = service_cycles();
+    }
+    {
 #if MICROBLOSSOM_RECEIVE_OVERLAP
         result = cyt_provider_receive_finish(runtime->provider, &request_receive,
                                              &request_metadata);
@@ -1255,14 +1268,14 @@ static enum microblossom_service_step_result serve_request(
         edge_count = 0u;
         operations = 0u;
         partial = false;
-#if MICROBLOSSOM_RECEIVE_OVERLAP
-        result = cyt_provider_set_idle(runtime->provider, true);
-        if (result != CYT_PROVIDER_OK) {
-            record_status(3u, (uint32_t)result, 5u, runtime->binding_generation);
-            service_close(runtime);
-            return MICROBLOSSOM_SERVICE_JOB_FAILED;
+        if (busy) {
+            result = cyt_provider_set_idle(runtime->provider, true);
+            if (result != CYT_PROVIDER_OK) {
+                record_status(3u, (uint32_t)result, 5u, runtime->binding_generation);
+                service_close(runtime);
+                return MICROBLOSSOM_SERVICE_JOB_FAILED;
+            }
         }
-#endif
     }
     if (partial) {
         result = cyt_provider_receive_pop(runtime->provider, &request_receive);
