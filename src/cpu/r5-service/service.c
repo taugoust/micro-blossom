@@ -1107,27 +1107,27 @@ _Static_assert(DEFECTS_FIRST_WORD <= REQUEST_WORDS, "the request holds its paylo
 static struct cyt_provider_receive request_receive;
 
 /* Reads the syndrome: the word pair with the defect count, then the defect words. Starts
- * reading the header and the rest of the payload prefix, the unused defect entries (with
- * the padding check) and the beat attributes. Without the overlap, the header, prefix and
- * first defects are read together before the decode. */
+ * reading the record (with the padding check: all of it), the beat attributes and the
+ * receive head. Without the overlap, the header, prefix and first defects are read
+ * together before the decode. */
+#if MICROBLOSSOM_RECEIVE_OVERLAP
+/* The overlapped receive reads the count pair and the defect words into this request-shaped
+ * buffer (at their request offsets; its other words are stale) and decodes from it, while
+ * the DMA copies the record into response_packet as one range. */
+static uint8_t syndrome_packet[MICROBLOSSOM_REQUEST_PACKET_BYTES] __attribute__((aligned(8)));
+#define SYNDROME_BUFFER syndrome_packet
+#else
+#define SYNDROME_BUFFER response_packet
+#endif
+
 static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
                                                        uint16_t *count) {
-    struct cyt_provider_word_range rest[2];
-    size_t ranges = 0u;
+    struct cyt_provider_word_range rest;
 #if MICROBLOSSOM_RECEIVE_OVERLAP
-    /* The words the decode reads (the count pair and the defects) are read here and are in
-     * no started range: a started range's words are undefined until finish. With the padding
-     * check the payload prefix is read with the count pair, so that the header, the unused
-     * entries, the attributes and the receive head fit the four DMA channels. */
-#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
-    const uint16_t first_words = DEFECTS_FIRST_WORD - COUNT_WORD_PAIR;
-#else
-    const uint16_t first_words = 2u;
-#endif
     uint16_t end = DEFECTS_FIRST_WORD;
     enum cyt_provider_result result = cyt_provider_receive_words(
-        provider, &request_receive, response_packet,
-        (struct cyt_provider_word_range){COUNT_WORD_PAIR, first_words});
+        provider, &request_receive, syndrome_packet,
+        (struct cyt_provider_word_range){COUNT_WORD_PAIR, 2u});
 #else
     /* Without the overlap every word is read before the decode anyway: the header, the
      * payload prefix and the first four defects as one block (one round trip). */
@@ -1140,7 +1140,7 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
-    *count = load16(response_packet + QSHELL_HEADER_BYTES + 6u);
+    *count = load16(SYNDROME_BUFFER + QSHELL_HEADER_BYTES + 6u);
     if (*count <= MICROBLOSSOM_MAX_DEFECTS) {
         uint32_t needed =
             ((QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * (uint32_t)*count + 7u) / 8u) * 2u;
@@ -1149,7 +1149,7 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
         }
         if (needed > end) {
             result = cyt_provider_receive_words(
-                provider, &request_receive, response_packet,
+                provider, &request_receive, SYNDROME_BUFFER,
                 (struct cyt_provider_word_range){end, (uint16_t)(needed - end)});
             if (result != CYT_PROVIDER_OK) {
                 return result;
@@ -1158,19 +1158,25 @@ static enum cyt_provider_result receive_syndrome_first(cyt_provider *provider,
         }
     }
 #if MICROBLOSSOM_RECEIVE_OVERLAP
-    rest[ranges++] = (struct cyt_provider_word_range){0u, COUNT_WORD_PAIR};
-#if !MICROBLOSSOM_RECEIVE_PADDING_CHECK
-    rest[ranges++] = (struct cyt_provider_word_range){
-        COUNT_WORD_PAIR + 2u, (uint16_t)(DEFECTS_FIRST_WORD - COUNT_WORD_PAIR - 2u)};
+    /* The whole record, or up to the end of the defects without the padding check, as one
+     * range: the decode reads syndrome_packet, not these words. */
+#if MICROBLOSSOM_RECEIVE_PADDING_CHECK
+    end = REQUEST_WORDS;
 #endif
-#endif
+    rest = (struct cyt_provider_word_range){0u, end};
+    return cyt_provider_receive_start(provider, &request_receive, response_packet, &rest, 1u);
+#else
 #if MICROBLOSSOM_RECEIVE_PADDING_CHECK
     if (end < REQUEST_WORDS) {
-        rest[ranges++] = (struct cyt_provider_word_range){end, (uint16_t)(REQUEST_WORDS - end)};
+        rest = (struct cyt_provider_word_range){end, (uint16_t)(REQUEST_WORDS - end)};
+        return cyt_provider_receive_start(provider, &request_receive, response_packet, &rest,
+                                          1u);
     }
 #endif
-    return cyt_provider_receive_start(provider, &request_receive, response_packet, rest,
-                                      ranges);
+    (void)rest;
+    return cyt_provider_receive_start(provider, &request_receive, response_packet,
+                                      (void *)0, 0u);
+#endif
 }
 
 /* The status decode_request gives the complete record whose syndrome was decoded with
@@ -1268,10 +1274,10 @@ static enum microblossom_service_step_result serve_request(
         /* The syndrome is complete; the header and padding are checked once they arrive.
          * correction_edges is all zero here, and response_packet is zero outside the
          * received words (job storage invariant, clear_sent_job_storage). */
-        syndrome_valid = request_syndrome_valid(response_packet, count);
+        syndrome_valid = request_syndrome_valid(SYNDROME_BUFFER, count);
         decode_status = MICROBLOSSOM_DECODE_INVALID_SYNDROME;
         if (syndrome_valid) {
-            decode_status = decode_request(runtime->provider, response_packet,
+            decode_status = decode_request(runtime->provider, SYNDROME_BUFFER,
                                            MICROBLOSSOM_REQUEST_PACKET_BYTES, correction_edges,
                                            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
                                            &operations, true, (void *)0, 0u);

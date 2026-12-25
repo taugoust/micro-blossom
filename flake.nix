@@ -21,7 +21,7 @@
     # with perf/r5-provider-word-loop). Its register set is that of 15e7ee50. Only the R5
     # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/005aae9a572f34bf2b4e89925b1fd15032152ce9";
+      url = "github:TUM-DSE/coyote/2c8e8f255ecef6f4cde2e5e6d5d0c0d0db4f4cf8";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -3346,6 +3346,10 @@
           # that the receive does not depend on the optimization level.
           microblossom-circuit-level-d9-r5-receive-needed-words-overlap-O2-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -O2";
+          # As needed-words-notiming with the receive's head and attribute blocks read by the
+          # core (load-multiples) instead of DMA.
+          microblossom-circuit-level-d9-r5-receive-needed-words-sync-service-firmware =
+            r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DMICROBLOSSOM_MMIO_TIMING=0 -DCYT_PROVIDER_R5_RECEIVE_DMA=0";
           # As needed-words, with every provider register and syndrome word read by a single load.
           microblossom-circuit-level-d9-r5-receive-needed-words-singles-service-firmware =
             r5ReceiveVariantFirmware "-DMICROBLOSSOM_RECEIVE_PADDING_CHECK=0 -DMICROBLOSSOM_RECEIVE_OVERLAP=0 -DCYT_PROVIDER_R5_REGISTER_BURSTS=0";
