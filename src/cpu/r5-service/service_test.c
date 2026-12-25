@@ -783,6 +783,35 @@ static void test_decode_boundaries(void) {
     assert_failure_cleared(edge_count);
     assert(reads == 0u && writes == 0u);
 
+    /* Any one nonzero bit anywhere in the unused defect entries is rejected, for an even
+     * and an odd defect count (word-aligned and halfword-aligned padding start). */
+    {
+        static const uint16_t counts[] = {0u, 1u, 2u, 7u};
+        size_t which;
+        for (which = 0u; which < sizeof(counts) / sizeof(counts[0]); ++which) {
+            const uint16_t padded = counts[which];
+            size_t offset;
+            if (padded >= MICROBLOSSOM_MAX_DEFECTS) {
+                continue;
+            }
+            for (offset = QSHELL_HEADER_BYTES + 40u + 2u * (size_t)padded;
+                 offset < MICROBLOSSOM_REQUEST_PACKET_BYTES; ++offset) {
+                const uint8_t bit = (uint8_t)(UINT8_C(1) << (offset % 8u));
+                build_request(padded);
+                packet[offset] = bit;
+                reset_mmio();
+                fill_edges(UINT16_MAX);
+                edge_count = UINT16_MAX;
+                assert(microblossom_service_decode(
+                           (cyt_provider *)1, packet, MICROBLOSSOM_REQUEST_PACKET_BYTES,
+                           edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count,
+                           &operations) == 2u);
+                assert_failure_cleared(edge_count);
+                assert(reads == 0u && writes == 0u);
+            }
+        }
+    }
+
     build_request(1u);
     put16(packet + QSHELL_HEADER_BYTES + 40u,
           MICROBLOSSOM_FIRST_VIRTUAL_VERTEX);
