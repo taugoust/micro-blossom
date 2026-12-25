@@ -433,7 +433,7 @@ static const uint8_t *aligned_graph_identity(void) {
 /* The 32-byte graph identity field of a packet against, or from, the aligned copy: eight
  * word accesses without a loop when the field is word-aligned (always, in the packet
  * buffers), the general helpers otherwise. */
-static bool identity_field_equal(const uint8_t *field, const uint8_t *identity) {
+static inline __attribute__((always_inline)) bool identity_field_equal(const uint8_t *field, const uint8_t *identity) {
     if (((uintptr_t)field & 3u) == 0u) {
         const packet_word *a = (const packet_word *)field;
         const packet_word *b = (const packet_word *)identity;
@@ -707,7 +707,7 @@ bool microblossom_service_prepare_response_metadata(
  * In a word-aligned packet each header word is one load; the byte, halfword and
  * reserved fields that share a word are compared together. Other addresses check field
  * by field; both accept exactly the same records. */
-static bool request_header_fields_valid(const uint8_t *packet) {
+static inline __attribute__((always_inline)) bool request_header_fields_valid(const uint8_t *packet) {
     if (((uintptr_t)packet & 3u) == 0u) {
         const packet_word *w = (const packet_word *)packet;
         return w[QSHELL_OFFSET_MAGIC / 4u] == QSHELL_MAGIC &&
@@ -824,6 +824,15 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
         if (!rust_service_contract_matches()) {
             return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, edges,
                                   edge_capacity, edge_count);
+        }
+        if (count == 0u) {
+            /* The empty syndrome, validated above: the decoder returns the empty
+             * correction without an accelerator operation, so it is not entered. The
+             * correction output and the operation count are already zero. */
+#if defined(MICROBLOSSOM_RPU_DIRECT)
+            service_timing_mmio_operations = 0u;
+#endif
+            return MICROBLOSSOM_DECODE_OK;
         }
 #if defined(MICROBLOSSOM_RPU_DIRECT)
         /* The service step's decode reaches the accelerator through the direct window
