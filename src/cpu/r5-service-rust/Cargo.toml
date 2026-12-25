@@ -30,7 +30,7 @@ fusion-blossom = "=0.2.12"
 micro-blossom = { path = "../blossom", version = "0.0.0" }
 
 [profile.release]
-opt-level = 2
+opt-level = 3
 codegen-units = 1
 debug = false
 strip = "none"
