@@ -638,14 +638,22 @@ bool microblossom_service_generation_current(
  * status change sees the provider's own values. */
 static enum cyt_provider_result service_read_bound_status(
     cyt_provider *provider, uint32_t binding_generation, uint32_t endpoint_generation,
-    struct cyt_provider_status *status) {
-    const enum cyt_provider_result result = cyt_provider_read_binding_status(provider, status);
-    if (result != CYT_PROVIDER_OK ||
-        microblossom_service_generation_current(status, binding_generation,
-                                                endpoint_generation)) {
+    struct cyt_provider_status *status, bool *current) {
+    enum cyt_provider_result result = cyt_provider_read_binding_status(provider, status);
+    if (result != CYT_PROVIDER_OK) {
         return result;
     }
-    return cyt_provider_read_status(provider, status);
+    *current = microblossom_service_generation_current(status, binding_generation,
+                                                       endpoint_generation);
+    if (*current) {
+        return CYT_PROVIDER_OK;
+    }
+    result = cyt_provider_read_status(provider, status);
+    if (result == CYT_PROVIDER_OK) {
+        *current = microblossom_service_generation_current(status, binding_generation,
+                                                           endpoint_generation);
+    }
+    return result;
 }
 
 bool microblossom_service_prepare_response_metadata(
@@ -1177,6 +1185,7 @@ enum microblossom_service_step_result microblossom_service_step(
     const struct cyt_provider_firmware_identity *firmware) {
     enum cyt_provider_result result;
     struct cyt_provider_status status;
+    bool binding_current = false;
 
     if (runtime == (void *)0 || firmware == (const void *)0) {
         clear_job_storage();
@@ -1276,16 +1285,15 @@ enum microblossom_service_step_result microblossom_service_step(
     }
 
     result = service_read_bound_status(runtime->provider, runtime->binding_generation,
-                                       runtime->identity.endpoint_generation, &status);
+                                       runtime->identity.endpoint_generation, &status,
+                                       &binding_current);
     if (result != CYT_PROVIDER_OK) {
         record_status(3u, (uint32_t)result, 0u,
                       runtime->binding_generation);
         service_provider_failure(runtime, result);
         return MICROBLOSSOM_SERVICE_JOB_FAILED;
     }
-    if (!microblossom_service_generation_current(
-            &status, runtime->binding_generation,
-            runtime->identity.endpoint_generation)) {
+    if (!binding_current) {
         service_status_change(runtime, &status);
         return MICROBLOSSOM_SERVICE_CONNECTION_CHANGED;
     }
@@ -1381,16 +1389,15 @@ enum microblossom_service_step_result microblossom_service_step(
         }
 
         result = service_read_bound_status(runtime->provider, runtime->binding_generation,
-                                           runtime->identity.endpoint_generation, &status);
+                                           runtime->identity.endpoint_generation, &status,
+                                           &binding_current);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 7u,
                           runtime->binding_generation);
             service_provider_failure(runtime, result);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
-        if (!microblossom_service_generation_current(
-                &status, runtime->binding_generation,
-                runtime->identity.endpoint_generation)) {
+        if (!binding_current) {
             service_status_change(runtime, &status);
             return MICROBLOSSOM_SERVICE_JOB_FAILED;
         }
