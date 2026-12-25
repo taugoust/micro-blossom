@@ -190,14 +190,14 @@ impl MaterializerWorkspace {
             if slot == correction_table::NO_SLOT {
                 return Err(MaterializationError::TargetUnreachable);
             }
-            let start = *graph::CSR_ROW_OFFSETS
+            // The generator writes each slot below the degree of its vertex, so the arc lies in
+            // the CSR row of `current`; the all-pairs table test checks that. Only the arc range
+            // is checked here, and the lookups below keep their bounds checks.
+            let arc = *graph::CSR_ROW_OFFSETS
                 .get(current)
-                .ok_or(MaterializationError::GraphInvariant)? as usize;
-            let end = *graph::CSR_ROW_OFFSETS
-                .get(current + 1)
-                .ok_or(MaterializationError::GraphInvariant)? as usize;
-            let arc = start + slot as usize;
-            if start > end || end > graph::ARC_COUNT || arc >= end {
+                .ok_or(MaterializationError::GraphInvariant)? as usize
+                + slot as usize;
+            if arc >= graph::ARC_COUNT {
                 return Err(MaterializationError::GraphInvariant);
             }
             let edge_index = *graph::CSR_EDGE_INDICES
