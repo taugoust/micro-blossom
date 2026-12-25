@@ -327,6 +327,7 @@ struct provider_mock {
     const uint8_t *send_buffer;
     bool send_pending;
     unsigned send_complete_calls;
+    unsigned send_prefix_calls;
 };
 
 static struct provider_mock mock;
@@ -504,6 +505,20 @@ enum cyt_provider_result cyt_provider_send_complete(
         mock.send_pending = false;
     }
     return CYT_PROVIDER_OK;
+}
+
+/* The service may send a prefix only when the rest of the packet is zero. */
+enum cyt_provider_result cyt_provider_send_prefix(
+    cyt_provider *provider, const void *buffer, size_t length, size_t data_length,
+    const struct cyt_provider_packet_metadata *metadata,
+    struct cyt_provider_wait *wait) {
+    size_t index;
+    assert(data_length <= length);
+    for (index = data_length; index < length; ++index) {
+        assert(((const uint8_t *)buffer)[index] == 0u);
+    }
+    ++mock.send_prefix_calls;
+    return cyt_provider_send(provider, buffer, length, metadata, wait);
 }
 
 enum cyt_provider_result cyt_provider_set_idle(cyt_provider *provider, bool idle) {

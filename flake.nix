@@ -22,7 +22,7 @@
     # cyt_provider_send_complete; the shell's Coyote plus firmware-only commits). Only the R5 service firmware reads it; the shell and
     # applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/26b559f97bf36425de676599683bce671e2977ba";
+      url = "github:TUM-DSE/coyote/b2cb35111098196f7e06117db8bc6dd116a505c8";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application

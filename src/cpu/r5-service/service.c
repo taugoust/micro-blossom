@@ -1592,8 +1592,13 @@ enum microblossom_service_step_result microblossom_service_step(
 
         marks[5] = service_cycles();
         wait.polls_left = MMIO_POLLS;
-        result = cyt_provider_send(runtime->provider, response_packet,
-                                   response_length, &response_metadata, &wait);
+        /* The response record ends at its last correction edge; the rest of the packet is
+         * zero (job storage invariant), so the mover's short pull may read only the record. */
+        result = cyt_provider_send_prefix(
+            runtime->provider, response_packet, response_length,
+            QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES +
+                2u * (size_t)(decode_status == MICROBLOSSOM_DECODE_OK ? edge_count : 0u),
+            &response_metadata, &wait);
         if (result != CYT_PROVIDER_OK) {
             record_status(3u, (uint32_t)result, 8u,
                           runtime->binding_generation);
