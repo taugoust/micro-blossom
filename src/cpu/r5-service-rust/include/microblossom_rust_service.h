@@ -52,6 +52,16 @@ uint16_t microblossom_rust_service_decode(
     uint16_t correction_capacity, uint16_t *correction_count,
     uint16_t *operations);
 
+/* As microblossom_rust_service_decode, for a correction buffer whose first
+ * correction_capacity entries are zero on entry: the entry clear is skipped. Only
+ * the first *correction_count entries are written; a failed decode leaves the
+ * buffer zero. */
+uint16_t microblossom_rust_service_decode_zeroed(
+    const struct microblossom_rust_mmio *mmio, const uint8_t *defects_le,
+    uint16_t defect_count, uint16_t *correction_edges,
+    uint16_t correction_capacity, uint16_t *correction_count,
+    uint16_t *operations);
+
 #ifdef __cplusplus
 }
 #endif

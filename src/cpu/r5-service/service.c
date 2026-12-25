@@ -327,6 +327,31 @@ static void copy_packet_bytes(uint8_t *destination, const uint8_t *source, size_
     }
 }
 
+/* Zero test of a request region, as bytes up to a 4-byte boundary, then as 32-bit
+ * words, then as bytes. */
+static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
+    uint32_t any = 0u;
+    while (length != 0u && ((uintptr_t)bytes & 3u) != 0u) {
+        any |= *bytes++;
+        --length;
+    }
+    while (length >= 16u) {
+        const packet_word *words = (const packet_word *)bytes;
+        any |= words[0] | words[1] | words[2] | words[3];
+        bytes += 16u;
+        length -= 16u;
+    }
+    while (length >= 4u) {
+        any |= *(const packet_word *)bytes;
+        bytes += 4u;
+        length -= 4u;
+    }
+    while (length-- != 0u) {
+        any |= *bytes++;
+    }
+    return any == 0u;
+}
+
 static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length) {
     while (length-- != 0u) {
         if (*left++ != *right++) {
@@ -336,17 +361,8 @@ static bool equal_bytes(const uint8_t *left, const uint8_t *right, size_t length
     return true;
 }
 
-static bool zero_bytes(const uint8_t *bytes, size_t length) {
-    while (length-- != 0u) {
-        if (*bytes++ != 0u) {
-            return false;
-        }
-    }
-    return true;
-}
-
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
-static bool rust_service_contract_matches(void) {
+static bool rust_service_contract_fields_match(void) {
     const struct microblossom_rust_service_contract *contract =
         &microblossom_rust_service_contract;
     return contract->abi_version == MICROBLOSSOM_RUST_SERVICE_ABI_VERSION &&
@@ -378,6 +394,17 @@ static bool rust_service_contract_matches(void) {
                    contract->materializer_workspace_bytes +
                    contract->defect_workspace_bytes +
                    contract->matching_workspace_bytes;
+}
+
+/* The contract is a constant of the linked image: it is compared once, and a match is
+ * remembered. */
+static bool rust_service_contract_matched;
+
+static bool rust_service_contract_matches(void) {
+    if (!rust_service_contract_matched) {
+        rust_service_contract_matched = rust_service_contract_fields_match();
+    }
+    return rust_service_contract_matched;
 }
 #endif
 
@@ -528,10 +555,14 @@ bool microblossom_service_prepare_response_metadata(
     return true;
 }
 
-uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *packet,
-                                     size_t length, uint16_t *edges,
-                                     size_t edge_capacity, uint16_t *edge_count,
-                                     uint16_t *operations) {
+/* Decodes one request. With `edges_zeroed`, the first MICROBLOSSOM_MAX_CORRECTION_EDGES
+ * entries of `edges` are zero on entry: the entry clear and the zero check of the entries
+ * after the correction are skipped, because the Rust decoder writes only the first
+ * *edge_count entries. A failed decode leaves `edges` zero either way. */
+static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
+                               size_t length, uint16_t *edges,
+                               size_t edge_capacity, uint16_t *edge_count,
+                               uint16_t *operations, bool edges_zeroed) {
     uint16_t count;
     uint16_t previous = 0u;
     uint16_t index;
@@ -543,7 +574,13 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
     bool smoke_fixture;
 #endif
 
-    clear_correction_output(edges, edge_capacity, edge_count);
+    if (edges_zeroed) {
+        if (edge_count != (void *)0) {
+            *edge_count = 0u;
+        }
+    } else {
+        clear_correction_output(edges, edge_capacity, edge_count);
+    }
     if (operations != (void *)0) {
         *operations = 0u;
     }
@@ -587,8 +624,8 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
         }
         previous = defect;
     }
-    if (!zero_bytes(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
-                    2u * (MICROBLOSSOM_MAX_DEFECTS - count))) {
+    if (!zero_packet_bytes(packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES + 2u * count,
+                           2u * (MICROBLOSSOM_MAX_DEFECTS - count))) {
         return decode_failure(MICROBLOSSOM_DECODE_INVALID_SYNDROME, edges,
                               edge_capacity, edge_count);
     }
@@ -606,9 +643,15 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
             return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, edges,
                                   edge_capacity, edge_count);
         }
-        rust_status = microblossom_rust_service_decode(
-            &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES, count,
-            edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count, operations);
+        rust_status = edges_zeroed
+                          ? microblossom_rust_service_decode_zeroed(
+                                &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
+                                operations)
+                          : microblossom_rust_service_decode(
+                                &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
+                                operations);
         if (rust_status != MICROBLOSSOM_DECODE_OK) {
             if (rust_status != MICROBLOSSOM_DECODE_INVALID_SYNDROME &&
                 rust_status != MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE &&
@@ -630,7 +673,7 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
                                       edges, edge_capacity, edge_count);
             }
         }
-        for (; index < MICROBLOSSOM_MAX_CORRECTION_EDGES; ++index) {
+        for (; !edges_zeroed && index < MICROBLOSSOM_MAX_CORRECTION_EDGES; ++index) {
             if (edges[index] != 0u) {
                 return decode_failure(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE,
                                       edges, edge_capacity, edge_count);
@@ -735,16 +778,28 @@ uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *pack
 #endif
 }
 
-size_t microblossom_service_make_response(
+uint16_t microblossom_service_decode(cyt_provider *provider, const uint8_t *packet,
+                                     size_t length, uint16_t *edges,
+                                     size_t edge_capacity, uint16_t *edge_count,
+                                     uint16_t *operations) {
+    return decode_request(provider, packet, length, edges, edge_capacity, edge_count,
+                          operations, false);
+}
+
+/* Builds the response. Only the first `dirty_bytes` bytes of `output` are cleared: the
+ * rest of the response extent must already be zero. */
+static size_t build_response(
     const uint8_t *input, size_t input_length, uint8_t *output,
     size_t output_capacity, uint16_t status, const uint16_t *edges,
-    uint16_t edge_count, uint16_t operations) {
+    uint16_t edge_count, uint16_t operations, size_t dirty_bytes) {
     size_t index;
     uint16_t request_defect_count;
 
     if (output != (void *)0 &&
         output_capacity >= MICROBLOSSOM_RESPONSE_PACKET_BYTES) {
-        clear_packet_bytes(output, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+        clear_packet_bytes(output, dirty_bytes < MICROBLOSSOM_RESPONSE_PACKET_BYTES
+                                       ? dirty_bytes
+                                       : MICROBLOSSOM_RESPONSE_PACKET_BYTES);
     }
     if (input == (const void *)0 || output == (void *)0 ||
         edges == (const void *)0 ||
@@ -795,6 +850,14 @@ size_t microblossom_service_make_response(
     return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
 }
 
+size_t microblossom_service_make_response(
+    const uint8_t *input, size_t input_length, uint8_t *output,
+    size_t output_capacity, uint16_t status, const uint16_t *edges,
+    uint16_t edge_count, uint16_t operations) {
+    return build_response(input, input_length, output, output_capacity, status, edges,
+                          edge_count, operations, MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+}
+
 static void clear_packet_metadata(
     struct cyt_provider_packet_metadata *metadata) {
     size_t beat;
@@ -805,9 +868,22 @@ static void clear_packet_metadata(
 }
 
 static void clear_job_storage(void) {
-    clear_bytes(response_packet, sizeof(response_packet));
+    clear_packet_bytes(response_packet, sizeof(response_packet));
     clear_correction_output(correction_edges,
                             MICROBLOSSOM_MAX_CORRECTION_EDGES, (void *)0);
+    clear_packet_metadata(&request_metadata);
+    clear_packet_metadata(&response_metadata);
+}
+
+/* Job storage is all zero between requests. After a sent response only the bytes and
+ * correction entries this request wrote are nonzero, so only those are cleared. Every
+ * other exit from a request clears the whole storage (clear_job_storage). */
+static void clear_sent_job_storage(size_t response_bytes, uint16_t correction_entries) {
+    size_t index;
+    clear_packet_bytes(response_packet, response_bytes);
+    for (index = 0u; index < correction_entries; ++index) {
+        correction_edges[index] = 0u;
+    }
     clear_packet_metadata(&request_metadata);
     clear_packet_metadata(&response_metadata);
 }
@@ -1034,14 +1110,16 @@ enum microblossom_service_step_result microblossom_service_step(
         service_timing_mmio_operations = 0u;
         service_timing_mmio_cycles = 0u;
         marks[3] = service_cycles();
-        decode_status = microblossom_service_decode(
+        /* correction_edges is all zero here, and response_packet is zero after the
+         * received record (job storage invariant, clear_sent_job_storage). */
+        decode_status = decode_request(
             runtime->provider, request_packet, request_length, correction_edges,
-            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations);
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true);
         marks[4] = service_cycles();
-        response_length = microblossom_service_make_response(
+        response_length = build_response(
             request_packet, request_length, response_packet,
             sizeof(response_packet), decode_status, correction_edges,
-            edge_count, operations);
+            edge_count, operations, request_length);
 
         result = cyt_provider_set_idle(runtime->provider, true);
         if (result != CYT_PROVIDER_OK) {
@@ -1087,7 +1165,11 @@ enum microblossom_service_step_result microblossom_service_step(
         service_timing_record(marks);
         record_status(3u, decode_status, operations,
                       runtime->binding_generation);
-        clear_job_storage();
+        {
+            const uint16_t sent_edges = decode_status == MICROBLOSSOM_DECODE_OK ? edge_count : 0u;
+            clear_sent_job_storage(QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * (size_t)sent_edges,
+                                   sent_edges);
+        }
         return MICROBLOSSOM_SERVICE_RESPONSE_SENT;
     }
 }
