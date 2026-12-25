@@ -224,18 +224,6 @@ pub extern "C" fn microblossom_rust_service_prepare() -> u16 {
     }
 }
 
-/// Forgets the verified accelerator, so the next decode verifies and resets it again
-/// (outside its operation count). Returns `MICROBLOSSOM_DECODE_OK`, or
-/// `MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE` while a decode is in progress.
-#[no_mangle]
-pub extern "C" fn microblossom_rust_service_unprepare() -> u16 {
-    if decoder::unprepare() {
-        MICROBLOSSOM_DECODE_OK
-    } else {
-        MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn service_decode(

@@ -418,10 +418,6 @@ struct ServiceWorkspace {
     matching: [MatchingEndpoint; graph::MAX_DEFECTS],
     /// The accelerator's weight width for this graph, fixed for the image: computed once at init.
     expected_weight_bits: u8,
-    /// The accelerator (aperture key) that was verified and left reset, if any. A decode
-    /// prepares (verifies and resets) an accelerator only when it is not this one; those
-    /// operations are not counted in the decode's operations.
-    prepared: Option<usize>,
 }
 
 pub(crate) const SERVICE_WORKSPACE_BYTES: usize = mem::size_of::<ServiceWorkspace>();
@@ -465,7 +461,6 @@ impl ServiceWorkspace {
                 index += 1;
             }
             ptr::addr_of_mut!((*destination).expected_weight_bits).write(expected_weight_bits());
-            ptr::addr_of_mut!((*destination).prepared).write(None);
         }
     }
 }
@@ -588,27 +583,6 @@ pub enum Aperture {
     Window(usize),
 }
 
-impl Aperture {
-    /// Identifies the accelerator behind the aperture: the window base, or the callback
-    /// context.
-    fn key(self) -> usize {
-        match self {
-            Aperture::Callbacks(mmio) => mmio.context as usize,
-            Aperture::Window(base) => base,
-        }
-    }
-}
-
-/// Forgets which accelerator was verified and reset, so the next decode prepares it again.
-/// Returns false while a decode holds the workspace.
-pub fn unprepare() -> bool {
-    let Some(_guard) = WorkspaceGuard::acquire() else {
-        return false;
-    };
-    unsafe { initialized_workspace() }.prepared = None;
-    true
-}
-
 pub fn decode(
     aperture: Aperture,
     defects_le: &[u8],
@@ -622,10 +596,6 @@ pub fn decode(
         return outcome(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE, 0, 0);
     };
     let workspace = unsafe { initialized_workspace() };
-    if matches!(aperture, Aperture::Callbacks(_)) {
-        // Callbacks name no fixed accelerator: each decode through them prepares it.
-        workspace.prepared = None;
-    }
     decode_with_workspace(workspace, aperture, defects_le, defect_count, correction_edges)
 }
 
@@ -685,32 +655,23 @@ fn decode_with_workspace(
     }
 
     let expected_weight_bits = workspace.expected_weight_bits;
-    let key = aperture.key();
     let driver = &mut workspace.dual.driver.driver;
     driver.begin(aperture);
+    if !driver.verify_hardware(expected_weight_bits) {
+        return outcome(
+            driver
+                .status()
+                .unwrap_or(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE),
+            0,
+            driver.operations as u16,
+        );
+    }
+
     workspace.primal.reset();
     workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
-    if workspace.prepared != Some(key) {
-        // Verify the accelerator and reset it, once per accelerator: every decode ends
-        // with a reset, so a prepared accelerator is reset when the next decode starts.
-        workspace.prepared = None;
-        if !driver.verify_hardware(expected_weight_bits) {
-            return outcome(
-                driver
-                    .status()
-                    .unwrap_or(MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE),
-                0,
-                driver.operations as u16,
-            );
-        }
-        workspace.dual.reset();
-        if let Some(status) = workspace.dual.driver.driver.status() {
-            return failed_cleanup(workspace, status, correction_edges);
-        }
-        workspace.prepared = Some(key);
-        workspace.dual.driver.driver.operations = 0;
-    } else {
-        workspace.dual.driver.blossom_tracker.clear();
+    workspace.dual.reset();
+    if let Some(status) = workspace.dual.driver.driver.status() {
+        return failed_cleanup(workspace, status, correction_edges);
     }
 
     index = 0;
@@ -829,7 +790,6 @@ fn decode_with_workspace(
     workspace.primal.reset();
     workspace.dual.reset();
     if let Some(status) = workspace.dual.driver.driver.status() {
-        workspace.prepared = None;
         clear_edges(correction_edges);
         return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
     }
@@ -846,7 +806,6 @@ fn failed_cleanup(
     status: u16,
     correction_edges: &mut [u16],
 ) -> DecodeOutcome {
-    workspace.prepared = None;
     clear_edges(correction_edges);
     workspace.primal.reset();
     workspace.dual.reset();
