@@ -18,7 +18,7 @@ RPU_DIRECT_CFLAGS := -DMICROBLOSSOM_RPU_DIRECT=1
 endif
 
 ARCH_FLAGS := -mcpu=cortex-r5 -marm -mabi=aapcs -mfloat-abi=soft -mlittle-endian -mno-unaligned-access
-COMMON_FLAGS := $(ARCH_FLAGS) -Os -g -ffreestanding -fno-builtin -fno-common \
+COMMON_FLAGS := $(ARCH_FLAGS) -O3 -g -ffreestanding -fno-builtin -fno-common \
 	-ffunction-sections -fdata-sections -fstack-usage -fno-stack-protector -fno-pic -fno-pie \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -Wa,--noexecstack \
 	-fdebug-prefix-map=$(CURDIR)=. -Wall -Wextra -Werror -I. -I$(PROVIDER_DIR)
