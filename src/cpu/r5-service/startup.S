@@ -63,27 +63,6 @@ reset_handler:
     dsb sy
     isb sy
 
-    /* The accelerator's direct window is Shareable Device memory, so its writes may complete
-     * early (bufferable) while accesses to it keep program order. Region 11 maps the 64 KiB
-     * window: DRSR enable with size 2^16, DRACR execute-never, privileged read-write
-     * (AP 001), S=1 and B=1 (TEX 000, C 0: Shareable Device). SCTLR.M enables the MPU with
-     * SCTLR.BR, so privileged accesses outside the region keep the default memory map. */
-    mov r0, #11
-    mcr p15, 0, r0, c6, c2, 0
-    ldr r0, =0x80020000
-    mcr p15, 0, r0, c6, c1, 0
-    mov r0, #0x1f
-    mcr p15, 0, r0, c6, c1, 2
-    ldr r0, =0x1105
-    mcr p15, 0, r0, c6, c1, 4
-    dsb sy
-    mrc p15, 0, r0, c1, c0, 0
-    orr r0, r0, #0x00000001
-    orr r0, r0, #0x00020000
-    mcr p15, 0, r0, c1, c0, 0
-    dsb sy
-    isb sy
-
     /* No stack frames are live yet. Clear BTCM before entering C; native
      * loader initialization already made exception-stack accesses ECC-safe. */
     ldr r0, =0x00020000
