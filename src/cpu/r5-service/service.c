@@ -1034,8 +1034,10 @@ void microblossom_service_runtime_init(
     }
     clear_job_storage();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
-    /* The decoder workspace is initialized here, not by the first request. */
+    /* The decoder workspace is initialized here, not by the first request, and the
+     * accelerator is verified again by the next decode. */
     (void)microblossom_rust_service_prepare();
+    (void)microblossom_rust_service_unprepare();
 #endif
 }
 
@@ -1043,6 +1045,10 @@ static void service_unbind(struct microblossom_service_runtime *runtime) {
     runtime->connection = MICROBLOSSOM_SERVICE_OPEN_UNBOUND;
     runtime->binding_generation = 0u;
     clear_job_storage();
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+    /* The next binding's first decode verifies and resets the accelerator again. */
+    (void)microblossom_rust_service_unprepare();
+#endif
 }
 
 static void service_close(struct microblossom_service_runtime *runtime) {

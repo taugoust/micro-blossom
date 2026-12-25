@@ -575,5 +575,6 @@ fn malformed_inputs_and_nonconvergence_are_bounded() {
     assert_eq!(status, MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE);
     assert!(corrections.is_empty());
     assert_eq!(operations as u32, MAX_MMIO_OPERATIONS);
-    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS);
+    // Three more calls verify and reset the accelerator before the decode (not counted).
+    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 3);
 }
