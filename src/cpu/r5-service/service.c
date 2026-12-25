@@ -479,7 +479,6 @@ static void rpu_store16(uintptr_t address, uint16_t value) {
 
 static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
                                        uint64_t *value) {
-    const uint32_t start = service_cycles();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
     const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
@@ -489,14 +488,12 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     result = cyt_provider_app_read64(provider, offset, value, &wait);
 #endif
-    service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
     return result;
 }
 
 static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
                                         uint64_t value, uint8_t strobe) {
-    const uint32_t start = service_cycles();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
     const uintptr_t address = RPU_ACCELERATOR_BASE + offset;
@@ -515,7 +512,6 @@ static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
     struct cyt_provider_wait wait = {.polls_left = MMIO_POLLS};
     result = cyt_provider_app_write64(provider, offset, value, strobe, &wait);
 #endif
-    service_timing_mmio_cycles += service_cycles() - start;
     service_timing_mmio_operations += 1u;
     return result;
 }
