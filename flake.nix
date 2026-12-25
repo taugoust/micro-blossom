@@ -29,10 +29,12 @@
       flake = false;
     };
     # Firmware only: the R5 provider with the cached MMIO token and status-word results, on
-    # the direct-window Coyote base (branch perf/r5-provider-fewer-reads). Only the R5 service
+    # the direct-window Coyote base, with the recovery of provider reads failed closed
+    # across a transport-epoch step (branch fix/r5-provider-fewer-reads-epoch-slverr:
+    # perf/r5-provider-fewer-reads + fix/r5-provider-epoch-slverr). Only the R5 service
     # firmware outputs read it; the shell and applications keep `coyote`.
     coyote-r5-fewer-reads = {
-      url = "github:TUM-DSE/coyote/23f0c240d923ee5b8d2b58c33c84afc6c802ac90";
+      url = "github:TUM-DSE/coyote/c32fd672499e32ab3576d658684edda658df9196";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2312,10 +2314,20 @@
             "provider_protocol.h"
             "provider_transport_r5.c"
           ];
+          # The provider's epoch-step SLVERR recovery, where the provider input has it.
+          r5ProviderResumeFileNames = [
+            "provider_transport_r5_resume.S"
+            "provider_transport_r5_resume.h"
+          ];
+          r5ProviderHasResume =
+            providerRoot:
+            builtins.pathExists "${providerRoot}/sw/firmware/coprocessor/provider_transport_r5_resume.S";
           r5ServiceIdentityFilesFor =
             providerRoot:
             r5ServiceOwnIdentityFiles
-            ++ map (fileName: "${providerRoot}/sw/firmware/coprocessor/${fileName}") r5ProviderFileNames;
+            ++ map (fileName: "${providerRoot}/sw/firmware/coprocessor/${fileName}") (
+              r5ProviderFileNames ++ lib.optionals (r5ProviderHasResume providerRoot) r5ProviderResumeFileNames
+            );
           mkR5FirmwareEntryFor =
             providerRoot: name: definition:
             let
@@ -2398,7 +2410,8 @@
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
                 ]
-                ++ lib.optional definition.rpuDirect "RPU_DIRECT=1";
+                ++ lib.optional definition.rpuDirect "RPU_DIRECT=1"
+                ++ lib.optional (r5ProviderHasResume providerRoot) "PROVIDER_RESUME_EPOCH_SLVERR=1";
                 # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
                 extraAttrs = {
                   FPGA_NIX_XILINX_SHELL = "${doctor.xilinxShell}/bin/xilinx-shell";
