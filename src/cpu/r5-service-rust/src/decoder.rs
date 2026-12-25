@@ -137,7 +137,7 @@ impl CallbackDriver {
         }
     }
 
-    fn verify_hardware(&mut self) -> bool {
+    fn verify_hardware(&mut self, expected_weight_bits: u8) -> bool {
         let Some(word_0) = self.read64(MMIO_HARDWARE_INFO_0) else {
             return false;
         };
@@ -157,7 +157,7 @@ impl CallbackDriver {
             && context_depth == HARDWARE_CONTEXT_DEPTH
             && conflict_channels == HARDWARE_CONFLICT_CHANNELS
             && vertex_bits as usize == graph::VERTEX_BITS
-            && weight_bits == expected_weight_bits()
+            && weight_bits == expected_weight_bits
             && instruction_buffer_depth == HARDWARE_INSTRUCTION_BUFFER_DEPTH
             && flags == HARDWARE_FLAGS
             && flags & (1 << 1) == 0
@@ -349,6 +349,8 @@ struct ServiceWorkspace {
     materializer: MaterializerWorkspace,
     defects: [u16; graph::MAX_DEFECTS],
     matching: [MatchingEndpoint; graph::MAX_DEFECTS],
+    /// The accelerator's weight width for this graph, fixed for the image: computed once at init.
+    expected_weight_bits: u8,
 }
 
 pub(crate) const SERVICE_WORKSPACE_BYTES: usize = mem::size_of::<ServiceWorkspace>();
@@ -391,6 +393,7 @@ impl ServiceWorkspace {
                 matching.add(index).write(MatchingEndpoint::peer(0, 0));
                 index += 1;
             }
+            ptr::addr_of_mut!((*destination).expected_weight_bits).write(expected_weight_bits());
         }
     }
 }
@@ -552,9 +555,10 @@ fn decode_with_workspace(
         index += 1;
     }
 
+    let expected_weight_bits = workspace.expected_weight_bits;
     let driver = &mut workspace.dual.driver.driver;
     driver.begin(mmio);
-    if !driver.verify_hardware() {
+    if !driver.verify_hardware(expected_weight_bits) {
         return outcome(
             driver
                 .status()
