@@ -12,16 +12,14 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=perf/r5-combined-readonly-data-region&rev=1fb3d168a22b7e2dab834ee5c0586386942bf89c";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-pl-mover&rev=081b68a1bd87981b0506a9fa12bd6a8996fb4179";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
-    # Firmware only: the R5 provider on the direct-window Coyote base 15e7ee50 with posted
-    # stores, word-wide packet data loops and packet block copies (branch
-    # perf/r5-adma-word-loop: feat/r5-tcm-burst-transport with perf/r5-provider-word-loop).
-    # Its register set is that of 15e7ee50. Only the R5 service firmware reads it; the
-    # shell and applications keep `coyote`.
+    # Firmware only: the R5 provider firmware with the PL packet mover (branch
+    # feat/r5-provider-pl-mover), the same Coyote revision as the shell's. Only the R5
+    # service firmware reads it; the shell and applications keep `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45";
+      url = "github:TUM-DSE/coyote/0f0826732a97f6eed7d96b53d6323655bff9fe97";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
@@ -2288,8 +2286,8 @@
           ];
           # Provider firmware source for the R5 service firmware (firmware-only input).
           r5ProviderRoot = inputs.coyote-r5-service-provider;
-          # Packet words move by LPD DMA between TCM and the provider window.
-          r5ProviderFlags = "-DCYT_PROVIDER_R5_BLOCKS=2";
+          # Packets move by the provider's PL mover; no transport flags.
+          r5ProviderFlags = "";
           mkR5FirmwareEntry =
             name: definition:
             let

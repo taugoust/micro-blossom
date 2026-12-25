@@ -124,17 +124,17 @@
     "coyote-r5-service-provider": {
       "flake": false,
       "locked": {
-        "lastModified": 1798187327,
-        "narHash": "sha256-oUZCVaF+RV9wbnNZ+qAL1OAVMgsJmJhCdoBi3NQQodM=",
+        "lastModified": 1798194439,
+        "narHash": "sha256-tAoP/RPK5JZ5Dn2XhmHdGpTM9X7GVm5NMb71WXhxh5U=",
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
         "type": "github"
       },
       "original": {
         "owner": "TUM-DSE",
         "repo": "coyote",
-        "rev": "e81276b2a1e2cf73cd63b85cfbc3396ae2fb1b45",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
         "type": "github"
       }
     },
@@ -243,19 +243,18 @@
     "coyote_3": {
       "flake": false,
       "locked": {
-        "lastModified": 1798130219,
-        "narHash": "sha256-Fr4p1tDcwaywsRtUdDR5ZzttKozmpN75/Roa8hGd7GI=",
-        "ref": "feat/v80-r5-combined",
-        "rev": "c57100cfe78413a34ab59ccf37266fa668b8184c",
-        "revCount": 1069,
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/coyote.git"
+        "lastModified": 1798194439,
+        "narHash": "sha256-tAoP/RPK5JZ5Dn2XhmHdGpTM9X7GVm5NMb71WXhxh5U=",
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
+        "type": "github"
       },
       "original": {
-        "ref": "feat/v80-r5-combined",
-        "rev": "c57100cfe78413a34ab59ccf37266fa668b8184c",
-        "type": "git",
-        "url": "ssh://git@github.com/TUM-DSE/coyote.git"
+        "owner": "TUM-DSE",
+        "repo": "coyote",
+        "rev": "0f0826732a97f6eed7d96b53d6323655bff9fe97",
+        "type": "github"
       }
     },
     "coyote_4": {
@@ -1818,17 +1817,17 @@
         "xdb": "xdb"
       },
       "locked": {
-        "lastModified": 1798153968,
-        "narHash": "sha256-5H4TuVIPChITDEYQfvZA+cYJ5saLxsMFI8pr+jApqow=",
-        "ref": "perf/r5-combined-readonly-data-region",
-        "rev": "1fb3d168a22b7e2dab834ee5c0586386942bf89c",
+        "lastModified": 1798194548,
+        "narHash": "sha256-2f0/Jo66/LJUHd0IJKdfJfhZDcLHm6hCZ24o0DvetF0=",
+        "ref": "feat/r5-provider-pl-mover",
+        "rev": "081b68a1bd87981b0506a9fa12bd6a8996fb4179",
         "revCount": 354,
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       },
       "original": {
-        "ref": "perf/r5-combined-readonly-data-region",
-        "rev": "1fb3d168a22b7e2dab834ee5c0586386942bf89c",
+        "ref": "feat/r5-provider-pl-mover",
+        "rev": "081b68a1bd87981b0506a9fa12bd6a8996fb4179",
         "type": "git",
         "url": "ssh://git@github.com/TUM-DSE/QShell.git"
       }
