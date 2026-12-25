@@ -1,6 +1,7 @@
 use crate::graph;
 use crate::materializer::{
-    materialize_correction, MatchingEndpoint, MaterializationError, MaterializerWorkspace,
+    materialize_validated_correction, MatchingEndpoint, MaterializationError,
+    MaterializerWorkspace,
 };
 #[cfg(feature = "offloading")]
 use crate::prematch::{self, CompletionWorkspace};
@@ -850,7 +851,7 @@ fn decode_with_workspace(
     }
 
     let solved = cycle_count();
-    let materialization = materialize_correction(
+    let materialization = materialize_validated_correction(
         &mut workspace.materializer,
         &workspace.defects[..defect_count],
         &workspace.matching[..matching_count],
