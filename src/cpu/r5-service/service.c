@@ -410,23 +410,44 @@ static bool zero_packet_bytes(const uint8_t *bytes, size_t length) {
  * summary the whole range is scanned. Both give the same result. */
 static bool zero_request_range(const uint8_t *packet, size_t start, size_t end, size_t length,
                                const uint32_t *nonzero_beats) {
-    size_t position = start;
-    if (nonzero_beats == (const void *)0) {
+    size_t first_whole;
+    size_t end_whole;
+    size_t head_end;
+    if (nonzero_beats == (const void *)0 || start >= end) {
         return zero_packet_bytes(packet + start, end - start);
     }
-    while (position < end) {
-        const size_t beat = position / 64u;
-        const size_t beat_end = (beat + 1u) * 64u < end ? (beat + 1u) * 64u : end;
-        const bool whole_beat = position == beat * 64u &&
-                                (beat_end == (beat + 1u) * 64u || beat_end == length);
-        if (whole_beat && beat < 32u) {
-            if ((*nonzero_beats & (UINT32_C(1) << beat)) != 0u) {
+    /* Whole beats: from the first beat starting at or after `start` to the last beat
+     * ending at or before `end` (or, at the packet end, the final partial beat). */
+    first_whole = (start + 63u) / 64u;
+    end_whole = end == length ? (end + 63u) / 64u : end / 64u;
+    head_end = first_whole * 64u < end ? first_whole * 64u : end;
+    if (start < head_end && !zero_packet_bytes(packet + start, head_end - start)) {
+        return false;
+    }
+    if (first_whole < end_whole) {
+        const size_t summarized_end = end_whole < 32u ? end_whole : 32u;
+        if (first_whole < summarized_end) {
+            const uint32_t below_end = summarized_end == 32u ? UINT32_MAX
+                                                             : (UINT32_C(1) << summarized_end) - 1u;
+            const uint32_t below_first = (UINT32_C(1) << first_whole) - 1u;
+            if ((*nonzero_beats & below_end & ~below_first) != 0u) {
                 return false;
             }
-        } else if (!zero_packet_bytes(packet + position, beat_end - position)) {
+        }
+        if (end_whole > 32u) {
+            const size_t from = (first_whole > 32u ? first_whole : 32u) * 64u;
+            const size_t to = end_whole * 64u < end ? end_whole * 64u : end;
+            if (from < to && !zero_packet_bytes(packet + from, to - from)) {
+                return false;
+            }
+        }
+    }
+    /* A partial beat at the end of the range that is not the packet's final beat. */
+    if (end != length && end % 64u != 0u && end_whole * 64u >= head_end &&
+        end_whole >= first_whole) {
+        if (!zero_packet_bytes(packet + end_whole * 64u, end - end_whole * 64u)) {
             return false;
         }
-        position = beat_end;
     }
     return true;
 }
