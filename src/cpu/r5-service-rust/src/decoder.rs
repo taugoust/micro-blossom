@@ -63,6 +63,9 @@ struct CallbackDriver {
     mmio: MicroblossomRustMmio,
     operations: u32,
     fault: Option<DriverFault>,
+    /// The maximum growth this decode last wrote, while the accelerator still holds it:
+    /// a find with the same limit does not write it again. Cleared by a reset or a fault.
+    maximum_growth: Option<u16>,
 }
 
 impl CallbackDriver {
@@ -71,6 +74,7 @@ impl CallbackDriver {
             mmio: MicroblossomRustMmio::empty(),
             operations: 0,
             fault: None,
+            maximum_growth: None,
         }
     }
 
@@ -78,6 +82,7 @@ impl CallbackDriver {
         self.mmio = mmio;
         self.operations = 0;
         self.fault = None;
+        self.maximum_growth = None;
         if self.mmio.context.is_null() || self.mmio.read64.is_none() || self.mmio.write64.is_none()
         {
             self.fail(DriverFault::Accelerator);
@@ -85,6 +90,7 @@ impl CallbackDriver {
     }
 
     fn fail(&mut self, fault: DriverFault) {
+        self.maximum_growth = None;
         if self.fault.is_none() {
             self.fault = Some(fault);
         }
@@ -276,6 +282,7 @@ impl DualStacklessDriver for CallbackDriver {
     /// Resets the accelerator. The reset also drops a pending readout, and the readout
     /// after a reset carries nothing the decoder uses, so none is read.
     fn reset(&mut self) {
+        self.maximum_growth = None;
         let _ = self.write64(MMIO_INSTRUCTION, Instruction32::reset().0 as u64, 0xff);
     }
 
@@ -314,8 +321,12 @@ impl DualTrackedDriver for CallbackDriver {
             self.fail(DriverFault::Accelerator);
             return (CompactObstacle::None, 0);
         }
-        if !self.write64(MMIO_MAXIMUM_GROWTH, maximum_growth as u16 as u64, 0x03) {
-            return (CompactObstacle::None, 0);
+        let limit = maximum_growth as u16;
+        if self.maximum_growth != Some(limit) {
+            if !self.write64(MMIO_MAXIMUM_GROWTH, limit as u64, 0x03) {
+                return (CompactObstacle::None, 0);
+            }
+            self.maximum_growth = Some(limit);
         }
         self.read_obstacle()
     }

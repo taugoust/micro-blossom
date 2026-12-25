@@ -694,28 +694,28 @@ static void test_decode_boundaries(void) {
         static const uint16_t direct_pair[] = {0u, 3u};
         decode_semantic_case("empty", (const void *)0, 0u, 0u, 0u);
         decode_semantic_case("singleton-smoke", singleton_smoke, 1u, 12u,
-                             14u);
-        production_singleton_operations = 14u;
-        decode_semantic_case("direct-pair", direct_pair, 2u, 14u, 16u);
+                             13u);
+        production_singleton_operations = 13u;
+        decode_semantic_case("direct-pair", direct_pair, 2u, 14u, 15u);
         if (MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u) {
             static const uint16_t singleton_other[] = {18u};
             static const uint16_t four_defects[] = {0u, 7u, 14u, 18u};
             static const uint16_t blossom_case[] = {0u, 3u, 4u, 13u};
             static const uint16_t tied_pair[] = {3u, 6u};
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 14u);
-            decode_semantic_case("four-defect", four_defects, 4u, 36u, 39u);
-            decode_semantic_case("blossom", blossom_case, 4u, 28u, 35u);
-            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 26u, 21u);
+                                 13u);
+            decode_semantic_case("four-defect", four_defects, 4u, 36u, 35u);
+            decode_semantic_case("blossom", blossom_case, 4u, 28u, 32u);
+            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 26u, 19u);
         } else {
             static const uint16_t singleton_other[] = {432u};
             static const uint16_t four_defects[] = {0u, 147u, 294u, 432u};
             static const uint16_t tied_pair[] = {0u, 6u};
             assert(MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u);
             decode_semantic_case("singleton-other", singleton_other, 1u, 12u,
-                                 14u);
-            decode_semantic_case("four-defect", four_defects, 4u, 48u, 32u);
-            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u, 21u);
+                                 13u);
+            decode_semantic_case("four-defect", four_defects, 4u, 48u, 28u);
+            decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u, 19u);
         }
     }
 #else
@@ -869,8 +869,8 @@ static void test_decode_failure_scrubs_every_mmio_exit(void) {
             MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? d3_fault_defects
                                                    : d9_fault_defects;
         const unsigned successful_operations =
-            MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? 39u : 32u;
-        assert(production_singleton_operations == 14u);
+            MICROBLOSSOM_GRAPH_VERTEX_COUNT == 19u ? 35u : 28u;
+        assert(production_singleton_operations == 13u);
         for (failure_call = 1u; failure_call <= successful_operations;
              ++failure_call) {
             reset_mmio();
