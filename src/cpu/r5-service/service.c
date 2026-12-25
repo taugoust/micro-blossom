@@ -665,22 +665,41 @@ bool microblossom_service_prepare_response_metadata(
         return false;
     }
     output->beat_count = 0u;
-    clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
     if (input == (const void *)0 ||
-        input->beat_count != MICROBLOSSOM_REQUEST_BEATS) {
+        input->beat_count != MICROBLOSSOM_REQUEST_BEATS ||
+        (packet_id = input->beat_id[0]) >= 64u) {
+        clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
         return false;
     }
-    packet_id = input->beat_id[0];
-    if (packet_id >= 64u) {
-        return false;
-    }
-    for (beat = 1u; beat < input->beat_count; ++beat) {
-        if (input->beat_id[beat] != packet_id) {
+    if (((uintptr_t)input->beat_id & 3u) == 0u) {
+        /* The request's identities a word at a time (four per word), then the tail. */
+        const packet_word pattern = UINT32_C(0x01010101) * packet_id;
+        const packet_word *ids = (const packet_word *)input->beat_id;
+        packet_word differ = 0u;
+        for (beat = 0u; beat + 4u <= MICROBLOSSOM_REQUEST_BEATS; beat += 4u) {
+            differ |= ids[beat / 4u] ^ pattern;
+        }
+        for (; beat < MICROBLOSSOM_REQUEST_BEATS; ++beat) {
+            differ |= (packet_word)(input->beat_id[beat] ^ packet_id);
+        }
+        if (differ != 0u) {
+            clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
             return false;
+        }
+    } else {
+        for (beat = 1u; beat < MICROBLOSSOM_REQUEST_BEATS; ++beat) {
+            if (input->beat_id[beat] != packet_id) {
+                clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
+                return false;
+            }
         }
     }
     output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
+    /* The response beats carry the request's identity, the entries after them are zero:
+     * one pass over the identity array. */
     fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
+    clear_packet_bytes(output->beat_id + MICROBLOSSOM_RESPONSE_BEATS,
+                       sizeof(output->beat_id) - MICROBLOSSOM_RESPONSE_BEATS);
     return true;
 }
 
