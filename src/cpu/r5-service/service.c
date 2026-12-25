@@ -490,8 +490,10 @@ static void rpu_store16(uintptr_t address, uint16_t value) {
 #define MMIO_TIMING_END() ((void)0)
 #endif
 
-static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
-                                       uint64_t *value) {
+/* Inline: the direct image reaches the accelerator through the Rust window, so these are
+ * only used by the provider-backed and hardware-verification paths. */
+static inline enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
+                                              uint64_t *value) {
     MMIO_TIMING_START();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
@@ -507,8 +509,8 @@ static enum cyt_provider_result read64(cyt_provider *provider, uint16_t offset,
     return result;
 }
 
-static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
-                                        uint64_t value, uint8_t strobe) {
+static inline enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
+                                               uint64_t value, uint8_t strobe) {
     MMIO_TIMING_START();
     enum cyt_provider_result result = CYT_PROVIDER_OK;
 #if defined(MICROBLOSSOM_RPU_DIRECT)
@@ -534,7 +536,7 @@ static enum cyt_provider_result write64(cyt_provider *provider, uint16_t offset,
 }
 #endif
 
-#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED) && !defined(MICROBLOSSOM_RPU_DIRECT)
 static uint16_t rust_read64(void *context, uint16_t offset, uint64_t *value) {
     if (context == (void *)0 || value == (void *)0) {
         return UINT16_C(1);
@@ -709,11 +711,6 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
 
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
     {
-        const struct microblossom_rust_mmio mmio = {
-            .context = provider,
-            .read64 = rust_read64,
-            .write64 = rust_write64,
-        };
         uint16_t rust_status;
 
         if (!rust_service_contract_matches()) {
@@ -721,24 +718,31 @@ static uint16_t decode_request(cyt_provider *provider, const uint8_t *packet,
                                   edge_capacity, edge_count);
         }
 #if defined(MICROBLOSSOM_RPU_DIRECT)
-        /* The service step's decode reaches the accelerator through the direct window
-         * itself: one device access per register operation, no callbacks. */
-        if (edges_zeroed) {
-            rust_status = microblossom_rust_service_decode_window(
-                RPU_ACCELERATOR_BASE, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
-                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count, operations);
-            service_timing_mmio_operations = *operations;
-        } else
+        /* The accelerator is reached through the direct window: one device access per register
+         * operation and no callbacks, so the direct image links no callback entry. The
+         * correction output is zero here: the caller zeroed it, or it was cleared above. */
+        rust_status = microblossom_rust_service_decode_window(
+            RPU_ACCELERATOR_BASE, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+            count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count, operations);
+        service_timing_mmio_operations = *operations;
+#else
+        {
+            const struct microblossom_rust_mmio mmio = {
+                .context = provider,
+                .read64 = rust_read64,
+                .write64 = rust_write64,
+            };
+            rust_status = edges_zeroed
+                              ? microblossom_rust_service_decode_zeroed(
+                                    &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                                    count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
+                                    operations)
+                              : microblossom_rust_service_decode(
+                                    &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                                    count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
+                                    operations);
+        }
 #endif
-        rust_status = edges_zeroed
-                          ? microblossom_rust_service_decode_zeroed(
-                                &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
-                                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
-                                operations)
-                          : microblossom_rust_service_decode(
-                                &mmio, packet + QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
-                                count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES, edge_count,
-                                operations);
         if (rust_status != MICROBLOSSOM_DECODE_OK) {
             if (rust_status != MICROBLOSSOM_DECODE_INVALID_SYNDROME &&
                 rust_status != MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE &&

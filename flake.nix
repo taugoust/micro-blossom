@@ -2385,7 +2385,12 @@
                   postCheck = ''
                     python3 check_r5_binary.py \
                       --kind elf --input build/r5.elf \
-                      --require-function microblossom_rust_service_decode \
+                      --require-function ${
+                        if definition.rpuDirect then
+                          "microblossom_rust_service_decode_window"
+                        else
+                          "microblossom_rust_service_decode"
+                      } \
                       --require-object microblossom_rust_service_contract \
                       --output r5-binary-policy.json
                     grep -F 'rust-service/libmicroblossom_r5_service.a' build/r5.map >/dev/null
