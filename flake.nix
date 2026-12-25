@@ -21,7 +21,7 @@
     # of 15e7ee50. Only the R5 service firmware reads it; the shell and applications keep
     # `coyote`.
     coyote-r5-service-provider = {
-      url = "github:TUM-DSE/coyote/120e04dfb5c155b44fd3ddc171348fb2be44cd95";
+      url = "github:TUM-DSE/coyote/df7e316beeace60b747d80527a845756650c2f48";
       flake = false;
     };
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
