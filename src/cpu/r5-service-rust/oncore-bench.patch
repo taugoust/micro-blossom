@@ -376,3 +376,14 @@
      outcome(
          MICROBLOSSOM_DECODE_OK,
          edge_count,
+@@ -958,6 +1203,10 @@
+ #[cfg(all(feature = "offloading", not(any(test, feature = "service-model"))))]
+ fn record_prematched(_defects: &[u16], _pairs: &[MatchingEndpoint]) {}
+ 
++// Bench (plain): a decode's failure path, out of line and cold, so the decode loop keeps its registers for the common
++// path (replay model: -140 cycles at p5e-3, -45 at p1e-3; in the offloading build it costs +25 at p5e-3).
++#[cfg_attr(not(feature = "offloading"), cold)]
++#[cfg_attr(not(feature = "offloading"), inline(never))]
+ fn failed_cleanup(
+     workspace: &mut ServiceWorkspace,
+     status: u16,
