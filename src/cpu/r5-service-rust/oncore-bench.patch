@@ -1,43 +1,36 @@
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -307,12 +307,31 @@
+@@ -307,12 +307,26 @@
      }
  
      fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
 -        let Some(low) = self.read64(MMIO_READOUT_LOW) else {
 -            return (CompactObstacle::None, 0);
--        };
--        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
--            return (CompactObstacle::None, 0);
-+        // One read site serves both orders: lever 0 reads the low word then the high word (the production order);
-+        // lever 1 reads the high word, and the low word only when the conflict branch below uses it (conflict_valid
-+        // set and no growth limit). A word that is not read stays 0 and is not used.
++        // Lever 0 reads the low word then the high word (the production order). Lever 1 reads the high word, and
++        // the low word only when the conflict branch below uses it (conflict_valid set and no growth limit).
 +        let lever = bench_lever();
-+        let order = if lever == 0 {
-+            [MMIO_READOUT_LOW, MMIO_READOUT_HIGH]
++        let (first_offset, second_offset) = if lever == 0 {
++            (MMIO_READOUT_LOW, MMIO_READOUT_HIGH)
 +        } else {
-+            [MMIO_READOUT_HIGH, MMIO_READOUT_LOW]
++            (MMIO_READOUT_HIGH, MMIO_READOUT_LOW)
          };
-+        let mut words = [0u64; 2];
-+        let mut index = 0;
-+        while index < 2 {
-+            if index == 1 && lever != 0 {
-+                let high = words[0];
-+                if (high >> 32) as u8 == 0 || (high >> 40) as u8 != 0 {
-+                    break;
-+                }
-+            }
-+            let Some(word) = self.read64(order[index]) else {
+-        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
++        let Some(first) = self.read64(first_offset) else {
+             return (CompactObstacle::None, 0);
+         };
++        let second = if lever != 0 && ((first >> 32) as u8 == 0 || (first >> 40) as u8 != 0) {
++            0
++        } else {
++            let Some(second) = self.read64(second_offset) else {
 +                return (CompactObstacle::None, 0);
 +            };
-+            words[index] = word;
-+            index += 1;
-+        }
-+        let (low, high) = if lever == 0 { (words[0], words[1]) } else { (words[1], words[0]) };
++            second
++        };
++        let (low, high) = if lever == 0 { (first, second) } else { (second, first) };
          let grown = if KEEP_ACCUMULATED_GROWTH {
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
-@@ -676,6 +695,49 @@
+@@ -676,6 +690,49 @@
      }
  }
  
@@ -87,7 +80,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -742,6 +804,7 @@
+@@ -742,6 +799,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -95,7 +88,7 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -797,6 +860,7 @@
+@@ -797,6 +855,7 @@
          obstacle_count += 1;
      }
  
@@ -103,7 +96,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +903,7 @@
+@@ -839,6 +898,7 @@
              correction_edges,
          );
      }
@@ -111,7 +104,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +927,7 @@
+@@ -862,6 +922,7 @@
          );
      }
  
@@ -119,7 +112,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,6 +941,7 @@
+@@ -875,6 +936,7 @@
          }
      };
  
@@ -127,7 +120,7 @@
      workspace.primal.reset();
      if KEEP_ACCUMULATED_GROWTH
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
-@@ -888,6 +955,7 @@
+@@ -888,6 +950,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
