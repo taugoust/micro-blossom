@@ -1455,8 +1455,12 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 /* Lever ids, written by the host. Each id is a set of feature bits (oncore_lever_features): 1 skip the unused low
  * readout word (the high word first), 2 keep the accumulated growth (no clear store per readout), 4 defer the speed
  * writes of a match past its link writes, 8 skip the final readout when no node grows. Ids 1..4 are the single
- * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8). */
-#define ONCORE_LEVER_MAX 8u
+ * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8); 8 is 16, skip only the final readout's reads
+ * and keep its clear (with feature 2 there is no clear to keep); 9 is 1 + 2 (the output-identical access reduction,
+ * see oncore-lever-gate.nix); 10 is 1 + 2 + 16 (the plain bench default); 11 is 10 + 32 (the primal skips
+ * check_node_index after the one-pass defect setup). */
+#define ONCORE_LEVER_MAX 11u
+#define ONCORE_LEVER_RESERVED UINT32_C(0xffffffff)
 /* Lever 3 (feature 4, defer the match's speed writes) is compiled out of an image that does not fit ATCM with it. */
 #ifdef MICROBLOSSOM_ONCORE_NO_DEFER
 #define ONCORE_DEFER_BUILT 0u
@@ -1469,7 +1473,8 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #else
 #define ONCORE_SKIP_FINAL_BUILT 1u
 #endif
-static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 16u};
+static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {
+    0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 16u, 3u, 19u, 51u};
 #ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
 #define MICROBLOSSOM_ONCORE_DEFAULT_LEVER ONCORE_LEVER_PRODUCTION
 #endif
@@ -1506,6 +1511,7 @@ static void oncore_run(void) {
     if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
         oncore_bench.lever > ONCORE_LEVER_MAX ||
+        oncore_lever_features[oncore_bench.lever] == ONCORE_LEVER_RESERVED ||
         (ONCORE_DEFER_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 4u) != 0u) ||
         (ONCORE_SKIP_FINAL_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & (8u | 16u)) != 0u) ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
@@ -2180,6 +2186,62 @@ enum microblossom_service_step_result microblossom_service_step(
     }
 }
 
+#if defined(MICROBLOSSOM_OCM_TABLE_CACHED)
+/* The correction table (read-only, OCM) is read uncached at reset: the reset path leaves the MPU and the caches
+ * off. This maps the table cacheable, and nothing else: [0xFFFC0000, 0xFFFD5000) is the table and the 4 KiB pad
+ * up to the on-core bench base (correction end rounded up to 4 KiB, linker.ld), covered by three MPU regions
+ * (64 KiB, 16 KiB, 4 KiB). Every other address keeps its default-map attributes through the background region
+ * (SCTLR.BR), which gives privileged accesses the map the core uses with the MPU off. The regions are read-only
+ * (AP 110) and execute-never: the R5 writes the table nowhere. */
+extern char __correction_table_start[];
+extern char __correction_table_end[];
+
+static void r5_dcache_invalidate_all(void) {
+    /* Cortex-R5 level 1 data cache: 32 KiB, four ways, 32-byte lines, so set and way are
+     * (i >> 2) and (i & 3) for i in 0..1023, and the DCISW operand is way << 30 | set << 5. */
+    uint32_t index;
+    for (index = 0u; index < 1024u; ++index) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 2" ::"r"(((index & 3u) << 30) | ((index >> 2) << 5)));
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void correction_table_cache_enable(void) {
+    uint32_t sctlr;
+    uint32_t base = UINT32_C(0xfffc0000);
+    uint32_t index;
+
+    /* Three regions tile [0xfffc0000, 0xfffd5000): 64 KiB, 16 KiB and 4 KiB. Region i has DRSR size field
+     * 15 - 2i (2^(field + 1) bytes) and starts where region i - 1 ends. DRACR 0x160b: XN, AP 110 (read-only),
+     * TEX 001, C, B (Normal write-back). */
+    if ((uint32_t)(uintptr_t)__correction_table_start != UINT32_C(0xfffc0000) ||
+        (uint32_t)(uintptr_t)__correction_table_end > UINT32_C(0xfffd5000)) {
+        return;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (index = 0u; index < 3u; ++index) {
+        const uint32_t size_field = 15u - 2u * index;
+        __asm__ volatile("mcr p15, 0, %0, c6, c2, 0" ::"r"(index));                                  /* RGNR */
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 0" ::"r"(base));                                   /* DRBAR */
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 2" ::"r"((size_field << 1) | 1u));                 /* DRSR */
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" ::"r"(UINT32_C(0x160b)));                       /* DRACR */
+        base += UINT32_C(1) << (size_field + 1u);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    __asm__ volatile("isb sy" ::: "memory");
+    /* The D-cache is invalidated before it is enabled (no line is valid, whatever the image before left). */
+    r5_dcache_invalidate_all();
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+    sctlr |= UINT32_C(0x00020001); /* BR (background region) and M (MPU) */
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
+    __asm__ volatile("isb sy" ::: "memory");
+    sctlr |= UINT32_C(0x00000004); /* C (D-cache) */
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(sctlr));
+    __asm__ volatile("isb sy" ::: "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
+
 void r5_main(void) {
     static const struct cyt_provider_firmware_identity firmware = {
         .runtime_abi = 1u,
@@ -2196,6 +2258,9 @@ void r5_main(void) {
     struct microblossom_service_runtime runtime;
 
     record_status(1u, 0u, 0u, 0u);
+#if defined(MICROBLOSSOM_OCM_TABLE_CACHED)
+    correction_table_cache_enable();
+#endif
     service_timing_start();
     cyt_provider_install_r5_transport();
     microblossom_service_runtime_init(&runtime);

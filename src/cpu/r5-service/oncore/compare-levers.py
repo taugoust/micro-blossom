@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compare the per-syndrome decode records of the co-sim lever runs with lever 0's.
 
-  compare-levers.py ROOT LEVER_DIR...   (ROOT holds cosim-out/ for lever 0; each LEVER_DIR is a directory name under ROOT)
+  compare-levers.py ROOT [--base DIR] LEVER_DIR...   (lever 0's records: ROOT/cosim-out, or ROOT/DIR with --base;
+  each LEVER_DIR is a directory name under ROOT). The base must decode the same syndromes as the levers: with a Stim
+  shot set, the production base run (cosim-out) has none of the shots, so the lever-0 run with the shots is the base.
 
 A record is (defects, status, corrections). Every lever must have the same records as lever 0 for every syndrome; the
 operation counts are reported (they are expected to differ for the levers that drop accesses). Exit 1 on any difference.
@@ -19,9 +21,13 @@ def rows(directory):
 
 def main():
     root = sys.argv[1]
-    base = rows(os.path.join(root, "cosim-out"))
+    names = sys.argv[2:]
+    base_dir = "cosim-out"
+    if names[:1] == ["--base"]:
+        base_dir, names = names[1], names[2:]
+    base = rows(os.path.join(root, base_dir))
     ok = True
-    for name in sys.argv[2:]:
+    for name in names:
         other = rows(os.path.join(root, name))
         if len(other) != len(base):
             print("%s: %d decodes, lever 0 has %d" % (name, len(other), len(base)))

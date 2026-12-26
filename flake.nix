@@ -1862,7 +1862,7 @@
                 runnerBinary = "microblossom_circuit_d3_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "005e030f160acd87ae4b7fdf6f3ba31d3954b6e4b43f7ee43fed818062bc97b5";
+                rustArchiveSha256 = "06254f2936cc7a85383aac41f278a7220b54712415d156507099f9074cb6b5db";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9";
@@ -1871,7 +1871,7 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 rpuDirect = true;
-                rustArchiveSha256 = "ef8c9b639671787ff66d1b45b22dd2ee6161b1e86e0f89a1d4281b2dd773eee7";
+                rustArchiveSha256 = "9f67afd326a7656ffd1b9dd455a8800f7018b60caae9b8541ff9b15daf769f43";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d3-offloading";
@@ -1881,7 +1881,7 @@
                 outputPrefix = "microblossom-circuit-level-d3-offloading";
                 runnerBinary = "microblossom_circuit_d3_offloading_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "d4f5cceaceebe4a18f789ae9ec85b597fa1188aa363334fc7b67aeeec7a714eb";
+                rustArchiveSha256 = "f269a589838baf4adbd7532954e39cfb0c4939d56f33960662424bd58c17e062";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-offloading";
@@ -1891,7 +1891,7 @@
                 outputPrefix = "microblossom-circuit-level-d9-offloading";
                 runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
                 rustService = true;
-                rustArchiveSha256 = "e256ae51971f3c37ccb8dbecbb82cbdf2e08d7e93645638b134b083c9ee7fc07";
+                rustArchiveSha256 = "81bd82ea468d27454041449c34d29fe9e552967c5becbdfa26cce8a86d5c4c50";
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-offloading-oncore";
@@ -1917,8 +1917,10 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 oncoreBench = true;
-                # Lever 1 (the high readout word first) is the default of the plain bench; ONCORE_LEVERS=0 opts out.
-                oncoreDefaultLever = 1;
+                # Lever 10 (levers 8 and 9: skip the final readout's reads, the high readout word first and the low
+                # word only where a conflict uses it, and no clear store per readout) is the default of the plain
+                # bench; ONCORE_LEVERS=0 opts out.
+                oncoreDefaultLever = 10;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -2598,7 +2600,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) " -DMICROBLOSSOM_ONCORE_NO_DEFER=1"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoSkipFinal) " -DMICROBLOSSOM_ONCORE_NO_SKIP_FINAL=1"} ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) " -DMICROBLOSSOM_ONCORE_NO_DEFER=1"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoSkipFinal) " -DMICROBLOSSOM_ONCORE_NO_SKIP_FINAL=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_OCM_TABLE_CACHED=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
@@ -3941,10 +3943,10 @@
                   + lib.optionalString service.offloading " -DMICROBLOSSOM_OFFLOADING=1"
                 else
                   "-DMICROBLOSSOM_TEST_SMOKE_DECODER=1";
-              # The trace counts include the preparation's accesses; with offloading these
-              # include the clear of the accumulated growth before the preparing reset.
+              # The trace counts include the preparation's accesses, among them the clear of
+              # the accumulated growth before the preparing reset.
               singletonTrace =
-                if service.offloading then "operations=5 reads=4 writes=5" else "operations=10 reads=6 writes=7";
+                if service.offloading then "operations=5 reads=4 writes=5" else "operations=10 reads=6 writes=8";
               decoderLibrary =
                 if service.rustService then
                   "${rustModelLibrary}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm"

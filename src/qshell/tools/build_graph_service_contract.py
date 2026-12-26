@@ -143,29 +143,24 @@ def write_rust_module(
         "\n"
         "#[repr(transparent)]\n"
         "#[derive(Clone, Copy)]\n"
-        "pub struct WeightedEdge([u8; 5]);\n"
+        "pub struct WeightedEdge(u32);\n"
         "\n"
         "impl WeightedEdge {\n"
+        "    /// Packed as one word: left in bits 0..10, right in bits 10..20, weight in bits 20..28.\n"
         "    pub const fn new(left: u16, right: u16, weight: u8) -> Self {\n"
-        "        Self([\n"
-        "            left as u8,\n"
-        "            (left >> 8) as u8,\n"
-        "            right as u8,\n"
-        "            (right >> 8) as u8,\n"
-        "            weight,\n"
-        "        ])\n"
+        "        Self(left as u32 | ((right as u32) << 10) | ((weight as u32) << 20))\n"
         "    }\n"
         "\n"
         "    pub const fn left(self) -> u16 {\n"
-        "        u16::from_le_bytes([self.0[0], self.0[1]])\n"
+        "        (self.0 & 0x3ff) as u16\n"
         "    }\n"
         "\n"
         "    pub const fn right(self) -> u16 {\n"
-        "        u16::from_le_bytes([self.0[2], self.0[3]])\n"
+        "        ((self.0 >> 10) & 0x3ff) as u16\n"
         "    }\n"
         "\n"
         "    pub const fn weight(self) -> u8 {\n"
-        "        self.0[4]\n"
+        "        (self.0 >> 20) as u8\n"
         "    }\n"
         "\n"
         "    pub const fn neighbor(self, vertex: u16) -> Option<u16> {\n"
@@ -243,8 +238,8 @@ def write_rust_module(
         "        && (VIRTUAL_VERTEX_BITMAP[vertex / 8] & (1u8 << (vertex % 8))) != 0\n"
         "}\n"
         "\n"
-        "const _: [(); 5] = [(); core::mem::size_of::<WeightedEdge>()];\n"
-        "const _: [(); 1] = [(); core::mem::align_of::<WeightedEdge>()];\n"
+        "const _: [(); 4] = [(); core::mem::size_of::<WeightedEdge>()];\n"
+        "const _: [(); 4] = [(); core::mem::align_of::<WeightedEdge>()];\n"
         "const _: () = assert!(NODE_CAPACITY == (1usize << VERTEX_BITS));\n"
         "const _: () = assert!(DEFECT_NODE_CAPACITY == NODE_CAPACITY / 2);\n"
         "const _: () = assert!(VERTEX_COUNT <= DEFECT_NODE_CAPACITY);\n"
@@ -456,6 +451,8 @@ def main() -> None:
     if max_defects > defect_node_capacity:
         raise ValueError("defect capacity exceeds the compact primal node partition")
     maximum_edge_weight = max(edge["w"] for edge in weighted_edges)
+    if vertex_count > 1 << 10 or maximum_edge_weight > 0xff:
+        raise ValueError("edge endpoints or weights do not fit the packed WeightedEdge word")
     simple_path_distance_upper_bound = (vertex_count - 1) * maximum_edge_weight
     if simple_path_distance_upper_bound >= UINT16_MAX:
         raise ValueError("simple-path distance does not fit u16")
@@ -466,7 +463,7 @@ def main() -> None:
     aligned_array_bytes = (fixed_array_bytes + 7) // 8 * 8
     projected_workspace_bytes = aligned_array_bytes + 32
     graph_rodata_bytes = (
-        5 * edge_count
+        4 * edge_count
         + 2 * len(row_offsets)
         + 2 * len(arc_edge_indices)
         + bitmap_bytes

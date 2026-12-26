@@ -1,6 +1,6 @@
 --- a/src/primal_nodes.rs
 +++ b/src/primal_nodes.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  use core::ops::Range;
  use core::ptr;
  
@@ -9,14 +9,40 @@
 +/// writes are the same and in the same order; only the decoder's local state writes move around them.
 +pub static mut BENCH_DEFER_SPEED: bool = false;
 +
++
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -333,6 +338,15 @@
+@@ -108,6 +114,13 @@
+     /// may not eventually holding all the defects because of the offloading, i.e., pre-decoding.
+     /// This function is supposed to be called multiple times, whenever a node index is reported to the primal.
+     pub fn check_node_index(&mut self, node_index: CompactNodeIndex) {
++        // Bench: the R5 decoder sets every defect node up before its first obstacle (its one-pass setup,
++        // `count_defects` = the defect count) and resolves only obstacles whose defect nodes are below that count and
++        // whose blossoms are below `count_blossoms` (its obstacle_is_safe). Then this changes nothing (a defect node
++        // below `count_defects` is already set up; a blossom is only asserted in debug builds), so it returns at once.
++        if cfg!(oncore_bench) {
++            return;
++        }
+         if self.is_blossom(node_index) {
+             debug_assert!(
+                 (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
+@@ -323,6 +336,9 @@
+         usu!(self.get_node(node_index).grow_state)
+     }
+ 
++    // Inlined (bench): the call, its register saves and returns cost more than the few instructions of a
++    // speed write.
++    #[inline(always)]
+     pub fn set_speed(
+         &mut self,
+         node_index: CompactNodeIndex,
+@@ -333,6 +349,18 @@
          dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
      }
  
-+    /// The stay writes of a match, out of line: one copy of the accelerator write path for the match variants.
++    /// The deferred stay writes of a match (lever 3), out of line: one copy of the accelerator write path for the
++    /// match variants. Without the lever the writes stay where they were.
 +    #[inline(never)]
 +    fn bench_stay(&mut self, dual_module: &mut impl DualInterface, node_1: CompactNodeIndex, node_2: Option<CompactNodeIndex>) {
 +        self.set_speed(node_1, CompactGrowState::Stay, dual_module);
@@ -25,10 +51,12 @@
 +        }
 +    }
 +
++    // Inlined (bench), like set_speed.
++    #[inline(always)]
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +359,10 @@
+@@ -345,8 +373,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -36,12 +64,13 @@
 -        self.set_speed(node_2, CompactGrowState::Stay, dual_module);
 +        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
-+            self.bench_stay(dual_module, node_1, Some(node_2));
++            self.set_speed(node_1, CompactGrowState::Stay, dual_module);
++            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
 +        }
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +377,9 @@
+@@ -361,6 +392,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -51,19 +80,19 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +409,10 @@
+@@ -390,7 +424,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node, CompactGrowState::Stay, dual_module);
 +        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
-+            self.bench_stay(dual_module, node, None);
++            self.set_speed(node, CompactGrowState::Stay, dual_module);
 +        }
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +420,9 @@
+@@ -398,6 +435,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();

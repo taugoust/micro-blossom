@@ -539,6 +539,37 @@ fn assert_semantic_correction(
     );
 }
 
+/// An accelerator whose accumulated growth is stale when a decode prepares it (with
+/// offloading what earlier decodes left; without it the growth of a find an aborted decode
+/// never read out) decodes like a clean one: a reset keeps the accumulator, so the
+/// preparation clears it. Without that clear, a plain decode would take the stale growth as
+/// its first find's, and fail closed once it passes CompactWeight::MAX.
+#[test]
+fn stale_accumulated_growth_does_not_change_a_prepared_decode() {
+    let cases: Vec<_> = corpus().iter().filter(|case| !case.defects.is_empty()).collect();
+    let mut checked = 0usize;
+    for case in &cases {
+        // One lock over each preparation and its decode: tests share the decoder workspace.
+        let _guard = test_decode_guard();
+        let mut clean = SoftwareAccelerator::new();
+        assert!(crate::decoder::unprepare());
+        let expected = decode_locked(&mut clean, case.defects);
+        assert_eq!(expected.0, MICROBLOSSOM_DECODE_OK, "{}", case.name);
+        for stale in [1u16, 12, 6000, 32767, 40000, 65500] {
+            let mut accelerator = SoftwareAccelerator::new();
+            accelerator.accumulated_growth = stale;
+            assert!(crate::decoder::unprepare());
+            let result = decode_locked(&mut accelerator, case.defects);
+            assert_eq!(result, expected, "{} stale {stale}", case.name);
+            checked += 1;
+        }
+    }
+    println!(
+        "MICROBLOSSOM_R5_STALE_GROWTH_PASS graph={} decodes={checked}",
+        graph::GRAPH_ID
+    );
+}
+
 /// One accelerator decodes the corpus over and over. A reset keeps the accumulated growth
 /// (as the RTL does), so without its clears the decoder's growth total would pass
 /// CompactWeight::MAX after enough decodes and the decode would fail closed; every round must
@@ -582,8 +613,8 @@ fn callback_accelerator_matches_solver_serial_corpus() {
         assert_semantic_correction(&initializer, case, &corrections);
         reference_blossom_cases += usize::from(case.expect_blossom);
         if !case.defects.is_empty() {
-            // The offloading readout keeps the accumulated growth; its only clear (0x018)
-            // comes before the reset that prepares the accelerator. Either way 0x018 is used.
+            // The clear (0x018) comes before the reset that prepares the accelerator, and
+            // without offloading after every readout too.
             let expected_aperture = BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030]);
             assert_eq!(
                 accelerator.aperture,
@@ -700,10 +731,9 @@ fn malformed_inputs_and_nonconvergence_are_bounded() {
     assert_eq!(status, MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE);
     assert!(corrections.is_empty());
     assert_eq!(operations as u32, MAX_MMIO_OPERATIONS);
-    // Three more calls verify and reset the accelerator before the decode (not counted), and
-    // with offloading a fourth clears its accumulated growth before that reset.
-    let preparation = if cfg!(feature = "offloading") { 4 } else { 3 };
-    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + preparation);
+    // Four more calls verify the accelerator, clear its accumulated growth and reset it
+    // before the decode (not counted).
+    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 4);
 }
 
 /// Pairs of pre-matched edges: (defect, peer defect or virtual vertex, peer is a defect).
