@@ -14,7 +14,21 @@
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -323,16 +330,37 @@
+@@ -108,6 +115,13 @@
+     /// may not eventually holding all the defects because of the offloading, i.e., pre-decoding.
+     /// This function is supposed to be called multiple times, whenever a node index is reported to the primal.
+     pub fn check_node_index(&mut self, node_index: CompactNodeIndex) {
++        // Bench: the R5 decoder sets every defect node up before its first obstacle (its one-pass setup,
++        // `count_defects` = the defect count) and resolves only obstacles whose defect nodes are below that count and
++        // whose blossoms are below `count_blossoms` (its obstacle_is_safe). Then this changes nothing (a defect node
++        // below `count_defects` is already set up; a blossom is only asserted in debug builds), so it returns at once.
++        if cfg!(oncore_bench) {
++            return;
++        }
+         if self.is_blossom(node_index) {
+             debug_assert!(
+                 (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
+@@ -323,16 +337,37 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -52,7 +66,7 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +373,11 @@
+@@ -345,8 +380,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -66,7 +80,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +392,9 @@
+@@ -361,6 +399,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -76,7 +90,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +424,10 @@
+@@ -390,7 +431,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -88,7 +102,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +435,9 @@
+@@ -398,6 +442,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();

@@ -26,6 +26,7 @@
     8
     16
     19
+    51
   ],
   # verify runs (the skipped readouts are performed and must report no obstacle): feature bits with a skip
   verifyLevers ? [
@@ -73,9 +74,11 @@ base.overrideAttrs (old: {
 
       # The lever runs. The base run above is lever 0 with the production decode; its environment is kept.
       export MICROBLOSSOM_R5_COSIM_SHOTS=${shotsFile} MICROBLOSSOM_R5_COSIM_SHOT_LIMIT=${stimLimit}
+      # Lever 0 on the same syndromes (with the Stim shots): the base of the comparison.
+      ${leverRun 0}
       ${pkgs.lib.concatMapStringsSep "\n" leverRun levers}
       ${pkgs.lib.concatMapStringsSep "\n" verifyRun verifyLevers}
-      python3 ${./compare-levers.py} "$TMPDIR" ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}") levers} ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}-verify") verifyLevers} | tee compare.txt
+      python3 ${./compare-levers.py} "$TMPDIR" --base cosim-lever0 ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}") levers} ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}-verify") verifyLevers} | tee compare.txt
     '';
   installPhaseCommand = (old.installPhaseCommand or "") + ''
     for d in "$TMPDIR"/cosim-lever*; do cp -R "$d" "$out/"; done

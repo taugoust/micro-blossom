@@ -5,7 +5,7 @@
 # The d9 service model library is rebuilt with the on-core bench patches (the decoder and the primal lever 3, cfg
 # oncore_bench) and the gate-only model patch (oncore-lever-model.patch: the software accelerator serves the high readout
 # word first, as the RTL does; the production model is unchanged). The service model test is built once for lever 0
-# (the production order) and once per lever id 1..10 (feature bits: service.c oncore_lever_features), and run on the six
+# (the production order) and once per lever id 1..11 (feature bits: service.c oncore_lever_features), and run on the six
 # goldens with the semantic correction checks. The gate fails unless every lever passes, every golden's correction edges
 # are identical to lever 0's, the readout trace shape is the same (only operation counts differ), and lever 4's skips report
 # no obstacle when the skipped readout is performed (the verify run).
@@ -60,7 +60,7 @@ let
     16
     3
     19
-    4294967295
+    51
     64
     83
   ];
@@ -160,6 +160,12 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever10.txt > $out/shape10.txt
   cmp $out/shape0.txt $out/shape10.txt
   cp ${gate 10}/service-test.log $out/service-test-lever10.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 11}/service-test.log > $out/edges-lever11.txt
+  cmp $out/edges-lever0.txt $out/edges-lever11.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 11}/service-test.log > $out/trace-lever11.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever11.txt > $out/shape11.txt
+  cmp $out/shape0.txt $out/shape11.txt
+  cp ${gate 11}/service-test.log $out/service-test-lever11.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 12}/service-test.log > $out/edges-lever12.txt
   cmp $out/edges-lever0.txt $out/edges-lever12.txt
   grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 12}/service-test.log > $out/trace-lever12.txt
@@ -183,6 +189,6 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   grep -q 'violations=0$' $out/skip-verify-lever10.txt
   grep -q 'checks=[1-9]' $out/skip-verify-lever10.txt
   cp ${verify10}/service-test.log $out/service-test-verify-lever10.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-10 and 12-13; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11 and 12-13; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''
