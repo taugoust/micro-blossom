@@ -1,0 +1,65 @@
+# Offline gate of the on-core bench readout lever: the six d9 goldens through the software accelerator model.
+#
+#   nix build --impure --file ./oncore-lever-gate.nix --argstr repo <worktree> --out-link <root>
+#
+# The d9 service model library is rebuilt with the on-core bench patch (the lever code, cfg oncore_bench) and
+# the gate-only model patch (oncore-lever-model.patch: the software accelerator serves the high readout word
+# first, as the RTL does; the production model is unchanged). The service model test is built once for lever 0
+# (the production readout order) and once for lever 1 (the lever), and run on the six goldens with the semantic
+# correction checks. The gate fails unless both pass, every golden's correction edges are identical between the
+# two levers (edges_sum, a position-weighted checksum of the output), and the lever changes only the operation
+# counts. The output directory holds both logs and the per-golden operation counts.
+{ repo, system ? builtins.currentSystem }:
+let
+  flake = builtins.getFlake "git+file://${repo}";
+  packages = flake.packages.${system};
+  pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
+  prefix = "microblossom-circuit-level-d9";
+  source = packages."${prefix}-r5-service-source";
+  contractRoot = "${packages."${prefix}-r5-service-contract"}/share/microblossom/r5-service/circuit-level-d9-v1";
+  rustArchive = packages."${prefix}-r5-rust-service";
+  bench = (packages."${prefix}-r5-rust-service-model-library").overrideAttrs (old: {
+    pname = "${prefix}-oncore-lever-model-library";
+    postPatch = (old.postPatch or "") + ''
+      patch -p1 < ${../../r5-service-rust/oncore-bench.patch}
+      patch -p1 < ${./oncore-lever-model.patch}
+    '';
+    RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
+  });
+  gate =
+    lever:
+    pkgs.runCommand "oncore-lever-gate-lever${toString lever}" { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
+      identity_flags=""
+      for index in $(seq 0 7); do
+        identity_flags="$identity_flags -DCYT_PROVIDER_IDENTITY_WORD_$index=0"
+      done
+      cc -std=c11 -Wall -Wextra -Werror $identity_flags \
+        -DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
+        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} \
+        -I${rustArchive}/include \
+        -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
+        ${source}/service.c ${source}/service_test.c \
+        ${bench}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm -o service-test
+      ./service-test > service-test.log
+      grep -F 'MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=${toString lever}' service-test.log >/dev/null
+      test "$(grep -c '^MICROBLOSSOM_BENCH_HOST_EDGES' service-test.log)" = 6
+      test "$(grep -c '^MICROBLOSSOM_R5_PRODUCTION_TRACE' service-test.log)" = 6
+      mkdir -p $out
+      cp service-test.log $out/
+    '';
+in
+pkgs.runCommand "oncore-lever-gate" { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
+  mkdir -p $out
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 0}/service-test.log > $out/edges-lever0.txt
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 1}/service-test.log > $out/edges-lever1.txt
+  cmp $out/edges-lever0.txt $out/edges-lever1.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 0}/service-test.log > $out/trace-lever0.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 1}/service-test.log > $out/trace-lever1.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever0.txt > $out/shape0.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever1.txt > $out/shape1.txt
+  cmp $out/shape0.txt $out/shape1.txt
+  cp ${gate 0}/service-test.log $out/service-test-lever0.log
+  cp ${gate 1}/service-test.log $out/service-test-lever1.log
+  echo "GATE PASS: six goldens pass at lever 0 and lever 1; correction edges identical; only operation counts differ" > $out/RESULT.txt
+  cat $out/RESULT.txt
+''

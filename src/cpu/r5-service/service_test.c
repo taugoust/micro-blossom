@@ -11,6 +11,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
+/* The on-core bench lever gate (src/cpu/r5-service/oncore/oncore-lever-gate.nix): only the six golden decodes,
+ * with the bench readout lever set to MICROBLOSSOM_BENCH_HOST_LEVER. The semantic correction checks stay; the
+ * production trace shape and operation counts are not checked, because the lever changes them on purpose. */
+extern uint32_t MICROBLOSSOM_BENCH_LEVER;
+#endif
+
 static unsigned reads;
 static unsigned writes;
 static unsigned mmio_calls;
@@ -682,15 +689,45 @@ static void decode_semantic_case(const char *name, const uint16_t *defects,
         assert(operations == expected_operations && operations == 0u);
         assert(mmio_calls == 0u);
     } else {
+#if !defined(MICROBLOSSOM_BENCH_HOST_LEVER)
         assert_success_trace(operations, expected_operations);
+#endif
     }
     assert_semantic_correction(defects, defect_count, edge_count,
                                minimum_weight);
     printf("MICROBLOSSOM_R5_PRODUCTION_TRACE graph=%s case=%s operations=%u reads=%u writes=%u correction_edges=%u weight=%u\n",
            MICROBLOSSOM_GRAPH_ID, name, (unsigned)operations, reads, writes,
            (unsigned)edge_count, (unsigned)minimum_weight);
+#if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
+    {
+        uint32_t checksum = 0u;
+        uint16_t index;
+        for (index = 0u; index < edge_count; ++index) {
+            checksum += (uint32_t)(index + 1u) * edges[index];
+        }
+        printf("MICROBLOSSOM_BENCH_HOST_EDGES case=%s correction_edges=%u edges_sum=%u\n", name,
+               (unsigned)edge_count, (unsigned)checksum);
+    }
+#endif
     fflush(stdout);
 }
+
+#if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
+static void bench_host_goldens(void) {
+    static const uint16_t singleton_smoke[] = {0u};
+    static const uint16_t direct_pair[] = {0u, 3u};
+    static const uint16_t singleton_other[] = {432u};
+    static const uint16_t four_defects[] = {0u, 147u, 294u, 432u};
+    static const uint16_t tied_pair[] = {0u, 6u};
+    assert(MICROBLOSSOM_GRAPH_VERTEX_COUNT == 433u);
+    decode_semantic_case("empty", (const void *)0, 0u, 0u, 0u);
+    decode_semantic_case("singleton-smoke", singleton_smoke, 1u, 12u, 0u);
+    decode_semantic_case("direct-pair", direct_pair, 2u, 14u, 0u);
+    decode_semantic_case("singleton-other", singleton_other, 1u, 12u, 0u);
+    decode_semantic_case("four-defect", four_defects, 4u, 48u, 0u);
+    decode_semantic_case("equal-weight-tie", tied_pair, 2u, 52u, 0u);
+}
+#endif
 
 static void assert_sent_semantic_correction(const uint16_t *defects,
                                             uint16_t defect_count,
@@ -1560,6 +1597,12 @@ int main(void) {
            (MICROBLOSSOM_GRAPH_VERTEX_COUNT + 7u) / 8u);
     assert(MICROBLOSSOM_SMOKE_DEFECT_VERTEX == nonvirtual_vertex(0u));
     test_provider_generation_and_metadata_bounds();
+#if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
+    MICROBLOSSOM_BENCH_LEVER = MICROBLOSSOM_BENCH_HOST_LEVER;
+    bench_host_goldens();
+    printf("MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=%u\n", (unsigned)MICROBLOSSOM_BENCH_LEVER);
+    return 0;
+#endif
     test_decode_boundaries();
     test_decode_failure_scrubs_every_mmio_exit();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)

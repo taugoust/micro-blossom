@@ -1,0 +1,20 @@
+--- a/src/software_accelerator.rs
++++ b/src/software_accelerator.rs
+@@ -179,7 +179,16 @@
+                 self.pending_readout = Some(readout);
+                 Ok(readout.0)
+             }
+-            0x030 => self.pending_readout.map(|readout| readout.1).ok_or(()),
++            0x030 => {
++                // The RTL serves either readout word from the head obstacle (an unlatched read), so the
++                // high word may be read first: it computes the readout as the low word does.
++                if let Some(readout) = self.pending_readout {
++                    return Ok(readout.1);
++                }
++                let readout = self.encode_readout()?;
++                self.pending_readout = Some(readout);
++                Ok(readout.1)
++            }
+             _ => Err(()),
+         }
+     }
