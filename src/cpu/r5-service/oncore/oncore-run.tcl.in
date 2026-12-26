@@ -1,3 +1,4 @@
+# LOG lines (mismatch log, see service.c oncore_log) follow each BATCH line that has mismatches.
 # Streams the shot batches of an on-core decode run through the Cortex-R5 #0 debug target, without
 # halting the core. Each batch: wait for the core to be idle or done, download the batch file into the
 # OCM bench buffer (dow -data), write the control words, set go = 1, poll state until 2 (done) or 3
@@ -46,6 +47,7 @@ if {[catch {
   mwr -force [expr {$bench + 20}] $expected_offset
   set probe [expr {0x5a000000 + $index}]
   mwr -force [expr {$bench + 36}] $probe
+  mwr -force [expr {$bench + 52}] 1
   mwr -force [expr {$bench + 4}] 1
   set st 0
   for {set k 0} {$k < 200000} {incr k} {
@@ -55,6 +57,13 @@ if {[catch {
   }
   set ctl [mrd -force -value $bench 16]
   set words [mrd -force -value $results [expr {$shots * $words_per_shot}]]
+  # mismatch log (word 14 = log_count): entries of 21 words (shot, crc, edge_count, status, operations,
+  # then 32 edges as u16 pairs). One LOG line per batch with mismatches.
+  set log_count [lindex $ctl 14]
+  if {$log_count > 0} {
+    set log_words [mrd -force -value [expr {$bench + 0x8100}] [expr {$log_count * 21}]]
+    puts "LOG $index count=$log_count words=[join $log_words ,]"
+  }
   puts -nonewline "BATCH $index state=$st shots=$shots"
   puts " mismatches=[lindex $ctl 6] status_failures=[lindex $ctl 7] first_bad=[lindex $ctl 8] probe=$probe probe_back=[lindex $ctl 10] pmu_start=[lindex $ctl 11] pmu_end=[lindex $ctl 12] words=[join $words ,]"
   incr index

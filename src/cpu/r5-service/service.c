@@ -1406,7 +1406,9 @@ struct oncore_block {
     uint32_t probe_back;       /* core: copy of probe, written by the core (OCM write check) */
     uint32_t pmu_start;        /* core: PMU cycle counter at the start of the batch */
     uint32_t pmu_end;          /* core: PMU cycle counter at the end of the batch */
-    uint32_t reserved[3];
+    uint32_t log_enable;       /* host: 1 keeps the first mismatches of a batch in oncore_log */
+    uint32_t log_count;        /* core: entries of oncore_log written by the batch */
+    uint32_t reserved;
     uint32_t results[ONCORE_BATCH_SHOTS][ONCORE_RESULT_WORDS];
 };
 
@@ -1415,12 +1417,26 @@ struct oncore_block {
  * read-only table among allocated sections outside TCM. oncore_run refuses to run if the region does
  * not fit below the OCM end. */
 #define ONCORE_SHOT_OFFSET UINT32_C(0xc000)
+/* Mismatch log: the first ONCORE_LOG_ENTRIES mismatched shots of a batch (when log_enable is set): the shot
+ * index, the observed CRC, edge count, status, operations, and the first ONCORE_LOG_EDGES correction edges. */
+#define ONCORE_LOG_ENTRIES 64u
+#define ONCORE_LOG_EDGES 32u
+#define ONCORE_LOG_OFFSET UINT32_C(0x8100)
+struct oncore_log_entry {
+    uint32_t shot;
+    uint32_t crc;
+    uint32_t edge_count;
+    uint32_t status;
+    uint32_t operations;
+    uint16_t edges[ONCORE_LOG_EDGES];
+};
 extern char __correction_table_end[];
 static inline uintptr_t oncore_base_address(void) {
     return ((uintptr_t)__correction_table_end + UINT32_C(0xfff)) & ~(uintptr_t)UINT32_C(0xfff);
 }
 #define oncore_bench (*(volatile struct oncore_block *)oncore_base_address())
 #define oncore_shots ((uint8_t *)(oncore_base_address() + ONCORE_SHOT_OFFSET))
+#define oncore_log ((volatile struct oncore_log_entry *)(oncore_base_address() + ONCORE_LOG_OFFSET))
 
 extern uint32_t MICROBLOSSOM_BENCH_STAMPS[6];
 
@@ -1464,6 +1480,7 @@ static void oncore_run(void) {
         return;
     }
 
+    oncore_bench.log_count = 0u;
     oncore_bench.pmu_start = service_cycles();
     for (i = 0u; i < shots; ++i) {
         const uint8_t *shot = oncore_shots + 4u + offset;
@@ -1500,9 +1517,6 @@ static void oncore_run(void) {
         crc = oncore_crc32_update(UINT32_C(0xffffffff), (const uint8_t *)&edge_count, 2u);
         crc = oncore_crc32_update(crc, (const uint8_t *)correction_edges, 2u * (size_t)edge_count);
         crc = ~crc;
-        for (k = 0u; k < (uint32_t)edge_count; ++k) {
-            correction_edges[k] = 0u;
-        }
         if (status != MICROBLOSSOM_DECODE_OK) {
             ++status_failures;
             if (first_bad == ONCORE_NO_BAD_SHOT) {
@@ -1514,6 +1528,22 @@ static void oncore_run(void) {
             if (first_bad == ONCORE_NO_BAD_SHOT) {
                 first_bad = i;
             }
+            if (oncore_bench.log_enable != 0u && oncore_bench.log_count < ONCORE_LOG_ENTRIES) {
+                volatile struct oncore_log_entry *entry = &oncore_log[oncore_bench.log_count];
+                uint32_t j;
+                entry->shot = i;
+                entry->crc = crc;
+                entry->edge_count = edge_count;
+                entry->status = status;
+                entry->operations = operations;
+                for (j = 0u; j < ONCORE_LOG_EDGES && j < (uint32_t)edge_count; ++j) {
+                    entry->edges[j] = correction_edges[j];
+                }
+                ++oncore_bench.log_count;
+            }
+        }
+        for (k = 0u; k < (uint32_t)edge_count; ++k) {
+            correction_edges[k] = 0u;
         }
         row[ONCORE_R_PRE] = stamps[0] - start;
         row[ONCORE_R_SOLVE] = stamps[1] - stamps[0];
