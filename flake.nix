@@ -117,6 +117,9 @@
           qshellHostPackage = qshell.packages.${system}.qshell-host;
           qshellU280Shell = qshell.packages.${system}.qshell-u280-shell;
           qshellV80CoprocessorShell = qshell.packages.${system}.qshell-v80-r5-shell;
+          # Both transport options on: the short pull and the 512-bit request route (the QShell shell
+          # with EN_V80_R5_PROVIDER_REQUEST_ROUTE=1 on top of the mover's short pull).
+          qshellV80CoprocessorRequestRouteShell = qshell.packages.${system}.qshell-v80-coprocessor-request-route-shell;
           acceptedR5Qshell = inputs."qshell-r5-accepted";
           acceptedR5Coyote = acceptedR5Qshell.inputs.coyote;
           acceptedR5CoyoteNix = acceptedR5Qshell.inputs."coyote-nix";
@@ -3034,6 +3037,7 @@
           mkCircuitR5ApplicationEntry =
             {
               serviceKey,
+              shellPackage ? qshellV80CoprocessorShell,
               graphEntry ? r5FirmwareEntries.${serviceKey}.graphEntry,
               outputPrefix ? r5FirmwareEntries.${serviceKey}.outputPrefix,
             }:
@@ -3093,7 +3097,7 @@
                 inherit hwSource;
                 pname = "${outputPrefix}-qshell-v80-coprocessor-app";
                 board = "v80";
-                shellPackage = qshellV80CoprocessorShell;
+                inherit shellPackage;
                 cmakeFlags = [
                   "-DCYT_DIR:PATH=${coyote}"
                   "-DSCLK_F:STRING=333"
@@ -3137,7 +3141,7 @@
                       --coyote-nix-revision ${v80R5CoyoteNixRevision} \
                       --implementation-revision ${implementationRevision}
                     ln -s ${application} "$out/packages/application"
-                    ln -s ${qshellV80CoprocessorShell} "$out/packages/shell"
+                    ln -s ${shellPackage} "$out/packages/shell"
                     ln -s ${service.firmware} "$out/packages/firmware"
                     ln -s ${service.graphContract} "$out/packages/graph-contract"
                     ln -s ${microblossomQshellProtocol} "$out/packages/host-protocol"
@@ -3156,7 +3160,7 @@
                     nativeBuildInputs = [ pkgs.jq ];
                     passthru = {
                       coyoteTwoStage = application.coyoteTwoStage;
-                      qshellPackage = qshellV80CoprocessorShell;
+                      qshellPackage = shellPackage;
                       applicationPackage = application;
                       firmwarePackage = service.firmware;
                       graphContractPackage = service.graphContract;
@@ -3190,7 +3194,7 @@
                     This graph-specific package contains ${toString service.requestBeats}-beat
                     requests, ${toString service.responseBeats}-beat responses, the independently
                     packaged R5 firmware and vFPGA application, and their immutable contracts.
-                    Deploy the matching qshell-v80-r5-shell separately, load
+                    Deploy the matching ${shellPackage.pname} separately, load
                     bitstreams/${appId}-v80-r5.pdi, start firmware/r5.elf, bind the exact
                     provider generation, and run bin/${runnerBinary} through the packaged bridge.
                     EOF
@@ -3298,12 +3302,16 @@
             };
           circuitR5Applications = {
             circuit-level-d3 = mkCircuitR5ApplicationEntry { serviceKey = "circuit-level-d3"; };
-            circuit-level-d9 = mkCircuitR5ApplicationEntry { serviceKey = "circuit-level-d9"; };
+            circuit-level-d9 = mkCircuitR5ApplicationEntry {
+              serviceKey = "circuit-level-d9";
+              shellPackage = qshellV80CoprocessorRequestRouteShell;
+            };
             circuit-level-d3-offloading = mkCircuitR5ApplicationEntry {
               serviceKey = "circuit-level-d3-offloading";
             };
             circuit-level-d9-offloading = mkCircuitR5ApplicationEntry {
               serviceKey = "circuit-level-d9-offloading";
+              shellPackage = qshellV80CoprocessorRequestRouteShell;
             };
             # The same firmware and ABI; one more pipeline register in the
             # accelerator's offloading stages.
