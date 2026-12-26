@@ -1520,6 +1520,10 @@ static void oncore_run(void) {
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
         oncore_bench.lever > ONCORE_LEVER_MAX ||
         oncore_lever_features[oncore_bench.lever] == ONCORE_LEVER_RESERVED ||
+#if defined(MICROBLOSSOM_ONCORE_FIXED_LEVER)
+        /* the decoder has this lever built in; another id would not run as asked */
+        oncore_bench.lever != MICROBLOSSOM_ONCORE_FIXED_LEVER ||
+#endif
         (ONCORE_DEFER_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 4u) != 0u) ||
         (ONCORE_SKIP_FINAL_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & (8u | 16u)) != 0u) ||
         (ONCORE_SKIP_SAME_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 64u) != 0u) ||
