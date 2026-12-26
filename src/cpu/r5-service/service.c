@@ -1543,6 +1543,7 @@ static void oncore_run(void) {
     oncore_bench.go = 0u;
 }
 
+#if !defined(MICROBLOSSOM_ONCORE_NO_PROBE)
 /* ---- Access probe (ONCORE_MODE_PROBE) ----
  * Times the accelerator accesses of the direct window with the PMU: ONCORE_PROBE_REPS repetitions of
  * ONCORE_PROBE_PER_REP iterations per case, in oncore_probe (after the results). Every access is one the decoder
@@ -1773,6 +1774,9 @@ static void oncore_probe_run(void) {
     uint32_t rep;
 
     oncore_bench.state = ONCORE_STATE_RUNNING;
+    /* The host waits for this echo before it reads the probe block or restores mode: the state word alone
+     * still reads DONE from the previous run until the core has taken go. */
+    oncore_bench.probe_back = oncore_bench.probe;
     __asm__ volatile("mrc p15, 0, %0, c0, c0, 4" : "=r"(mpu_regions));
     mpu_regions = (mpu_regions >> 8) & 0xffu;
     oncore_probe.magic = ONCORE_PROBE_MAGIC;
@@ -1791,6 +1795,7 @@ static void oncore_probe_run(void) {
     }
     if (variant >= ONCORE_PROBE_VARIANTS || (variant != 0u && mpu_regions <= ONCORE_PROBE_REGION)) {
         oncore_probe.status = 1u;
+        oncore_bench.mode = ONCORE_MODE_BATCH;
         oncore_refuse();
         return;
     }
@@ -1818,9 +1823,12 @@ static void oncore_probe_run(void) {
     }
     oncore_probe.sctlr_after = probe_read_sctlr();
     oncore_probe.status = status;
+    /* Back to the batch path: a later go without a mode write decodes, and the service loop resumes. */
+    oncore_bench.mode = ONCORE_MODE_BATCH;
     oncore_bench.state = ONCORE_STATE_DONE;
     oncore_bench.go = 0u;
 }
+#endif /* !MICROBLOSSOM_ONCORE_NO_PROBE */
 #endif
 
 enum microblossom_service_step_result microblossom_service_step(
@@ -1963,7 +1971,11 @@ enum microblossom_service_step_result microblossom_service_step(
     }
     if (oncore_bench.go == 1u) {
         if (oncore_bench.mode == ONCORE_MODE_PROBE) {
+#if defined(MICROBLOSSOM_ONCORE_NO_PROBE)
+            oncore_refuse();
+#else
             oncore_probe_run();
+#endif
         } else if (oncore_bench.mode == ONCORE_MODE_BATCH) {
             oncore_run();
         } else {

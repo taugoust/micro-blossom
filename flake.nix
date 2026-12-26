@@ -1765,6 +1765,7 @@
               rpuDirect ? false,
               acceleratorVariant ? null,
               oncoreBench ? false,
+              oncoreProbe ? true,
             }:
             let
               spec = graphSpecById specId;
@@ -1800,6 +1801,7 @@
                 linkMapOnly
                 rpuDirect
                 oncoreBench
+                oncoreProbe
                 graphEntry
                 offloading
                 ;
@@ -1868,6 +1870,8 @@
                 runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
                 rustService = true;
                 oncoreBench = true;
+                # The probe does not fit the offloading image's ATCM; the lever build keeps the decode path only.
+                oncoreProbe = false;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-oncore";
@@ -2553,7 +2557,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"} ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
