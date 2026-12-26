@@ -56,11 +56,11 @@ MAIN_LIST=$("$PY" -I "$ONC_LIB/oncore_pack.py" tcllist --manifest "$ONC/batches/
   || fail ONCORE "batch manifest unreadable"
 TOTAL_SHOTS=$("$PY" -I -c "import json,sys; print(json.load(open(sys.argv[1]))['total_shots'])" "$ONC/batches/manifest.json")
 BATCH_COUNT=$(ls "$ONC/batches"/batch-*.bin | wc -l)
-# ONCORE_LEVERS: decode levers, each batch runs once per lever (default 0, the production decode; 0 1 runs
-# the bench lever in the same session, interleaved per batch). ONCORE_PROBE_VARIANTS: window attribute variants
-# of the access probe (0 1 2 3), run after the smoke gate and before the timed batches; empty for none.
-ONC_LEVERS=${ONCORE_LEVERS:-0}
-ONC_PROBES=${ONCORE_PROBE_VARIANTS:-}
+# ONCORE_LEVERS: decode levers, comma-separated (default 0, the production decode; 0,1 runs the bench lever in the
+# same session, interleaved per batch). ONCORE_PROBE_VARIANTS: window attribute variants of the access probe,
+# comma-separated (0,1,2,3), run after the smoke gate and before the timed batches; empty for none.
+ONC_LEVERS=$(printf '%s' "${ONCORE_LEVERS:-0}" | tr ',' ' ')
+ONC_PROBES=$(printf '%s' "${ONCORE_PROBE_VARIANTS:-}" | tr ',' ' ')
 make_tcl() { # BATCH_LIST OUT [PROBES] [LEVERS]
   sed -e "s|@CHANNEL@|$BOARD_JTAG_CHANNEL|" -e "s|@BENCH@|$ONC_BENCH|" -e "s|@SHOTS@|$ONC_SHOTS|" \
       -e "s|@RESULT_WORDS@|8|" -e "s|@POLL_MS@|${ONCORE_POLL_MS:-0}|g" -e "s|@BATCHES@|$1|" \

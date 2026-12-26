@@ -15,8 +15,15 @@ let
   packages = flake.packages.${system};
   pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
   prefix = "microblossom-circuit-level-d9";
-  # The bench variant's source: the same service.c and service_test.c, and the coyote provider headers.
-  source = packages."${prefix}-oncore-r5-service-source";
+  # The C sources of the service model test (this worktree) with the Coyote provider headers of the pinned input.
+  # The production source package is not used: it bundles the armv7r archive, which a host gate does not need.
+  coyoteProvider = flake.inputs."coyote-r5-service-provider";
+  source = pkgs.runCommand "oncore-lever-gate-source" { } ''
+    mkdir -p "$out/coyote/sw/firmware"
+    cp ${../service.c} ${../service.h} ${../service_test.c} ${../microblossom_schema.h} \
+      ${../qshell_abi_generated.h} ${../../r5-service-rust/include/microblossom_rust_service.h} "$out/"
+    cp -r ${coyoteProvider}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
+  '';
   contractRoot = "${packages."${prefix}-r5-service-contract"}/share/microblossom/r5-service/circuit-level-d9-v1";
   # The service header of the Rust archive: the same file the archive installs (no archive build is needed here).
   rustHeaders = ../../r5-service-rust/include;
