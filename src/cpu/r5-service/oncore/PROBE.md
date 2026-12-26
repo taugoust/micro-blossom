@@ -145,6 +145,9 @@ the A72's posted write is 60 ns, the R5's is 118 ns, because the R5 window store
 
 ## 4. Readout lever (lever 1)
 
+Gate (plain, `roots/oncore-lever-gate`): PASS, both levers, identical edge checksums; operation counts 10 to 9
+(singleton-smoke), 12 to 11 (direct-pair), 10 to 9 (singleton-other), 25 to 24 (four-defect), 16 to 15 (equal-weight-tie).
+
 Lever 0 is the production order: the low readout word (0x028), then the high word (0x030), then the clear.
 
 Lever 1 (`read_obstacle` in the bench patch): read the high word first; read the low word only where the decoder uses
@@ -369,4 +372,10 @@ used for the bench (section 5 of the bench README: its provider model has gaps).
 
 `roots/d9-offloading-lever-firmware` (no probe, lever 0 and lever 1) fits ATCM: the readout is read through one
 out-of-line helper, which keeps the code small. Two earlier forms overflowed by 536 and 104 bytes; the helper form is
-the one built. The lever gate covers the plain model; the offloading model gate is not run.
+the one built. The offloading model gate (`--arg offloading true`) passes: `roots/oncore-lever-gate-offloading`, "GATE PASS", lever 1
+removes one 64-bit read per non-empty decode (singleton 5 to 4 operations, direct-pair 6 to 5, four-defect 8 to 7,
+equal-weight-tie 13 to 12; empty 0), with identical edge checksums.
+
+Projected cycles per golden (lever 1 against lever 0, 737 MHz): one LDRD fewer per non-empty decode, about 185 cycles
+(251 ns) for each of singleton-smoke, singleton-other, direct-pair, four-defect and equal-weight-tie, 0 for empty. The
+185 is the earlier LDRD figure; the probe's LDRD row replaces it.
