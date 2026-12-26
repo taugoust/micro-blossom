@@ -21,7 +21,7 @@ use micro_blossom_nostd::instruction::Instruction32;
 use micro_blossom_nostd::interface::{CompactObstacle, DualInterface, PrimalInterface};
 use micro_blossom_nostd::layer_fusion::LayerFusionData;
 use micro_blossom_nostd::primal_module_embedded::PrimalModuleEmbedded;
-use micro_blossom_nostd::primal_nodes::PrimalNodes;
+use micro_blossom_nostd::primal_nodes::{PrimalNode, PrimalNodes};
 use micro_blossom_nostd::util::{
     CompactGrowState, CompactMatchTarget, CompactNodeIndex, CompactNodeNum, CompactVertexIndex,
     CompactWeight,
@@ -179,16 +179,23 @@ impl CallbackDriver {
         }
     }
 
+    #[inline(always)]
     fn account_operation(&mut self) -> bool {
-        if self.fault.is_some() {
-            return false;
+        if self.fault.is_none() && self.operations < MAX_MMIO_OPERATIONS {
+            self.operations += 1;
+            return true;
         }
-        if self.operations >= MAX_MMIO_OPERATIONS {
+        self.refuse_operation()
+    }
+
+    /// The operation is refused. A decode that already faulted counts nothing more; a decode at
+    /// its operation capacity faults with the capacity status.
+    #[cold]
+    fn refuse_operation(&mut self) -> bool {
+        if self.fault.is_none() {
             self.fail(DriverFault::OperationCapacity);
-            return false;
         }
-        self.operations += 1;
-        true
+        false
     }
 
     fn read64(&mut self, offset: u16) -> Option<u64> {
@@ -498,6 +505,18 @@ fn compact_vertex(value: u16) -> Option<CompactVertexIndex> {
     }
 }
 
+/// Sets up the defect nodes of this decode in one pass. The primal module otherwise sets a defect
+/// node up the first time an obstacle refers to it (`check_node_index`), to the same fresh state.
+/// The perfect-matching readout skips a node that is not matched, and a fresh node is not matched,
+/// so a defect that no obstacle refers to gives the same matching either way.
+fn prepare_defect_nodes(primal: &mut Primal, defect_count: usize) {
+    let nodes = &mut primal.nodes;
+    for slot in &mut nodes.buffer[..defect_count] {
+        *slot = Some(PrimalNode::new());
+    }
+    nodes.count_defects = defect_count;
+}
+
 fn expected_weight_bits() -> u8 {
     let mut maximum = 0u8;
     let mut index = 0usize;
@@ -758,12 +777,15 @@ fn decode_with_workspace(
                 correction_edges,
             );
         };
+        // A refused add (after a fault) counts nothing and touches nothing, so the fault is
+        // checked once, after the loop, with the same status as after each add.
         workspace.dual.add_defect(vertex, node);
-        if let Some(status) = workspace.dual.driver.driver.status() {
-            return failed_cleanup(workspace, status, correction_edges);
-        }
         index += 1;
     }
+    if let Some(status) = workspace.dual.driver.driver.status() {
+        return failed_cleanup(workspace, status, correction_edges);
+    }
+    prepare_defect_nodes(&mut workspace.primal, defect_count);
 
     let mut obstacle_count = 0u32;
     loop {
