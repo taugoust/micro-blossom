@@ -34,7 +34,7 @@
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node_1, CompactGrowState::Stay, dual_module);
 -        self.set_speed(node_2, CompactGrowState::Stay, dual_module);
-+        let defer = unsafe { BENCH_DEFER_SPEED };
++        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
 +            self.bench_stay(dual_module, node_1, Some(node_2));
 +        }
@@ -56,7 +56,7 @@
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node, CompactGrowState::Stay, dual_module);
-+        let defer = unsafe { BENCH_DEFER_SPEED };
++        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
 +            self.bench_stay(dual_module, node, None);
 +        }

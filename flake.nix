@@ -1767,6 +1767,7 @@
               oncoreBench ? false,
               oncoreProbe ? true,
               oncoreDefaultLever ? 0,
+              oncoreNoDefer ? false,
             }:
             let
               spec = graphSpecById specId;
@@ -1804,6 +1805,7 @@
                 oncoreBench
                 oncoreProbe
                 oncoreDefaultLever
+                oncoreNoDefer
                 graphEntry
                 offloading
                 ;
@@ -1874,6 +1876,8 @@
                 oncoreBench = true;
                 # The probe does not fit the offloading image's ATCM; the lever build keeps the decode path only.
                 oncoreProbe = false;
+                # Lever 3 (defer the match's speed writes) does not fit the ATCM beside the probe-free lever set.
+                oncoreNoDefer = true;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-oncore";
@@ -1990,6 +1994,7 @@
               MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               RUSTFLAGS = lib.concatStringsSep " " [
                 (lib.optionalString definition.oncoreBench "--cfg oncore_bench")
+              (lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) "--cfg oncore_no_defer")
                 "-C target-cpu=cortex-r5"
                 "-C force-unwind-tables=no"
                 "-C relocation-model=static"
@@ -2562,7 +2567,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"} ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) " -DMICROBLOSSOM_ONCORE_NO_DEFER=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
