@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Classify the mismatches of an on-core run from its LOG lines (service.c oncore_log).
 
-  oncore_mismatch.py RUN.log MANIFEST.json SET_DIR --plain MODEL_PLAIN.bin [--offloading MODEL_OFF.bin] [--out OUT.json]
+  oncore_mismatch.py RUN.log MANIFEST.json SET_DIR --reference MODEL.bin [--offloading MODEL_OFF.bin] [--out OUT.json]
+
+  MODEL.bin is the hosted model of the run's variant (model-plain or model-offloading); --plain is an alias.
 
 For each logged mismatch (batch, local shot), the R5's correction is checked against:
   - the syndrome: the correction's edges, as parity of endpoints (virtual vertices excluded), reproduce the
@@ -14,7 +16,10 @@ Class per shot:
   WEIGHT_ABOVE   a valid correction heavier than the minimum;
   TIE            a valid minimum-weight correction that differs from the plain model's (an alternative minimum);
   STATUS         a non-OK decode status (the R5 reports status counts; a LOG line carries the status);
-  SAME_AS_MODEL  the R5 correction equals the plain model's but its CRC differs (a CRC or encoding fault: investigate).
+  SAME_AS_MODEL  the R5 correction equals the reference model's but its CRC differs (a CRC or encoding fault: investigate);
+  WEIGHT_BELOW   a valid correction lighter than the fusion minimum (the reference or the fusion data is wrong);
+  TRUNCATED      more than 32 edges: the log cannot verify it (fails the run);
+  EDGE_COUNT     the logged edge count differs from the edges logged.
 The defects come from shots.bin; the edges from the LOG line (up to 32 per shot; the count is checked).
 """
 
@@ -87,8 +92,9 @@ def main():
     ap.add_argument("log")
     ap.add_argument("manifest")
     ap.add_argument("set_dir")
-    ap.add_argument("--plain", required=True)
-    ap.add_argument("--offloading")
+    ap.add_argument("--reference", "--plain", dest="reference", required=True,
+                    help="the hosted model whose table the run is checked against (plain or offloading)")
+    ap.add_argument("--offloading", help="optional second model, reported for each shot")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -102,7 +108,7 @@ def main():
             p = dict(x.split("=", 1) for x in line.split() if "=" in x)
             fusion[int(p["index"])] = int(p["correction_weight"])
     weights = [e["w"] for e in graph["weighted_edges"]]
-    plain = read_model(args.plain)
+    plain = read_model(args.reference)
     off = read_model(args.offloading) if args.offloading else None
     defects_path = os.path.join(args.set_dir, "shots.bin")
     specs = {i: b for i, b in enumerate(manifest["batches"])}
@@ -144,12 +150,17 @@ def main():
                     row["plain_equals_offloading"] = sorted(pm) == sorted(off[shot][1])
                 if e["status"] != 0:
                     cls = "STATUS"
-                elif e["edge_count"] != len(edges) and e["edge_count"] <= 32:
+                elif e["edge_count"] > 32:
+                    # the log keeps 32 edges per shot: a longer correction cannot be verified offline
+                    cls = "TRUNCATED"
+                elif e["edge_count"] != len(edges):
                     cls = "EDGE_COUNT"
                 elif not ok:
                     cls = "INVALID"
                 elif weight > fusion[shot]:
                     cls = "WEIGHT_ABOVE"
+                elif weight < fusion[shot]:
+                    cls = "WEIGHT_BELOW"  # lighter than the fusion minimum: the reference or the check is wrong
                 elif sorted(edges) == sorted(pm):
                     cls = "SAME_AS_MODEL"
                 else:

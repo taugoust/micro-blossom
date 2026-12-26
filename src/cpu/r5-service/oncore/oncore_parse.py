@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """Parse an on-core bench run (one BATCH line per batch, from oncore-run.tcl).
 
-  oncore_parse.py RUN.log MANIFEST.json OUT.json [--mhz 737]
+  oncore_parse.py RUN.log MANIFEST.json OUT.json [--mhz 737] [--classify CLASS.json]
 
-Per batch the run fails unless: the batch is in the manifest with the right shot count; its state is done (2);
-its OCM probe read back (write check); the result words are complete; and the firmware's mismatch and
-status counters equal the expected-status shots of the manifest (expected_failures), with first_bad the first
-of them. An expected-status shot (an accelerator status that the expected table records, e.g. status 4) is
-counted, not a mismatch. Any other mismatch or status fails its batch, which is named.
+Byte-exact mode (no --classify): per batch the run fails unless: the batch is in the manifest with the right shot
+count; its state is done (2); its OCM probe read back (write check); the result words are complete; and the
+firmware's mismatch and status counters equal the expected-status shots of the manifest (expected_failures), with
+first_bad the first of them. An expected-status shot (an accelerator status that the expected table records, e.g.
+status 4) is counted, not a mismatch. Any other mismatch or status fails its batch, which is named.
+
+Classified mode (--classify CLASS.json, the output of oncore_mismatch.py on the same run): a mismatch is accepted
+when it is classified TIE (a valid syndrome matching at the fusion minimum weight, not the reference's edges) or it
+is an expected-status shot with the expected status. The run fails unless: every mismatch the firmware counted is
+in the log (a batch with more than 64 mismatches fails: the log keeps 64); the status failures equal the
+expected-status shots; first_bad is the first logged mismatch; and every logged mismatch is one of those two.
+Any INVALID, WEIGHT_ABOVE, WEIGHT_BELOW, SAME_AS_MODEL, TRUNCATED or EDGE_COUNT shot fails its batch, which is named.
+The output reports the tie count as "validated: exact or minimum-weight tie (N ties)".
 
 Empty shots (no defects; ops == 0): the decoder returns before its first stamp, so the firmware's `pre` word
 is not a measurement (it is the stamp value minus the call start, which wraps). The parser sets `pre` to 0 for
@@ -20,6 +28,7 @@ A72-matching span (README section 1). Accelerator ops per decode: 64-bit window 
 """
 
 import argparse
+import collections
 import json
 import math
 import re
@@ -41,6 +50,7 @@ PHASES = [
 # words per shot, in the order the firmware writes them (service.c, ONCORE_R_*)
 WORD_FIELDS = ["pre", "solve", "readout", "prematch", "materialize", "reset", "total", "ops"]
 NO_BAD = 0xFFFFFFFF
+LOG_CAPACITY = 64  # ONCORE_LOG_ENTRIES in service.c
 
 
 def percentile(sorted_values, percent):
@@ -80,17 +90,64 @@ def stats_of(rows, mhz):
     return out
 
 
+def check_classified_batch(index, spec, mismatches, status_failures, first_bad, rows, exp_local):
+    """Problems of one batch in classified mode, the number of tie shots, and the classes seen."""
+    problems = []
+    first = spec["first_shot"]
+    logged = len(rows)
+    if mismatches != logged:
+        if logged == LOG_CAPACITY and mismatches > logged:
+            problems.append("%d mismatches, log holds %d: more than %d mismatches, the rest are not classified"
+                            % (mismatches, logged, LOG_CAPACITY))
+        else:
+            problems.append("%d mismatches, %d logged: mismatches missing from the log" % (mismatches, logged))
+    if status_failures != len(exp_local):
+        problems.append("%d status failures, expected status shots %d" % (status_failures, len(exp_local)))
+    if logged:
+        first_logged = min(r["shot"] for r in rows) - first
+        if first_bad != first_logged:
+            problems.append("first bad shot %d, first logged mismatch %d" % (first_bad, first_logged))
+    elif first_bad != NO_BAD:
+        problems.append("first bad shot %d with no mismatch" % first_bad)
+    expected = {k: spec["expected_statuses"][i] for i, k in enumerate(exp_local)}
+    ties = 0
+    refused = 0
+    classes = collections.Counter()
+    for r in rows:
+        classes[r["class"]] += 1
+        local = r["shot"] - first
+        if local in expected:
+            if r["class"] == "STATUS" and r["status"] == expected[local]:
+                refused += 1
+            else:
+                problems.append("shot %d: expected status %d, got class %s status %d"
+                                % (r["shot"], expected[local], r["class"], r["status"]))
+        elif r["class"] == "TIE":
+            ties += 1
+        else:
+            problems.append("shot %d: class %s (not a valid minimum-weight tie)" % (r["shot"], r["class"]))
+    return problems, ties, refused, classes
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
     ap.add_argument("manifest")
     ap.add_argument("out")
     ap.add_argument("--mhz", type=float, default=737.0)
+    ap.add_argument("--classify", default="", help="classification JSON from oncore_mismatch.py for this run")
     args = ap.parse_args()
 
     with open(args.manifest) as f:
         manifest = json.load(f)
     specs = {i: b for i, b in enumerate(manifest["batches"])}
+    classified = None
+    if args.classify:
+        with open(args.classify) as f:
+            report = json.load(f)
+        classified = collections.defaultdict(list)
+        for row in report["shots"]:
+            classified[row["batch"]].append(row)
     errors = []
     rows_all = []       # decoded shots with a timing (includes empty shots), expected-status shots excluded
     expected_status = 0
@@ -98,6 +155,10 @@ def main():
     empty_seen = 0
     shots_seen = 0
     seen = set()
+    ties_total = 0
+    refused_logged = 0
+    classes_total = collections.Counter()
+    mismatches_total = 0
     with open(args.log) as f:
         lines = [line for line in f if line.startswith("BATCH ")]
     for line in lines:
@@ -123,13 +184,23 @@ def main():
         mismatches = int(fields.get("mismatches", "-1"))
         status_failures = int(fields.get("status_failures", "-1"))
         first_bad = int(fields.get("first_bad", str(NO_BAD)))
-        if mismatches != len(exp_local) or status_failures != len(exp_local):
-            problems.append("%d mismatches and %d status failures, expected status shots %d"
-                            % (mismatches, status_failures, len(exp_local)))
-        elif exp_local and first_bad != exp_local[0]:
-            problems.append("first bad shot %d, expected status shot %d" % (first_bad, exp_local[0]))
-        elif not exp_local and first_bad != NO_BAD:
-            problems.append("first bad shot %d with no expected status" % first_bad)
+        mismatches_total += max(mismatches, 0)
+        if classified is None:
+            if mismatches != len(exp_local) or status_failures != len(exp_local):
+                problems.append("%d mismatches and %d status failures, expected status shots %d"
+                                % (mismatches, status_failures, len(exp_local)))
+            elif exp_local and first_bad != exp_local[0]:
+                problems.append("first bad shot %d, expected status shot %d" % (first_bad, exp_local[0]))
+            elif not exp_local and first_bad != NO_BAD:
+                problems.append("first bad shot %d with no expected status" % first_bad)
+        else:
+            rows = classified.get(index, [])
+            cls_problems, ties, refused, classes = check_classified_batch(
+                index, spec, mismatches, status_failures, first_bad, rows, exp_local)
+            problems.extend(cls_problems)
+            ties_total += ties
+            refused_logged += refused
+            classes_total.update(classes)
         if len(words) != shots * len(WORD_FIELDS):
             problems.append("%d result words, expected %d" % (len(words), shots * len(WORD_FIELDS)))
         if problems:
@@ -154,6 +225,10 @@ def main():
     missing = sorted(set(specs) - seen)
     if missing:
         errors.append("batches not in the log: %s" % missing)
+    if classified is not None:
+        stray = sorted(b for b in classified if b not in seen)
+        if stray:
+            errors.append("classified shots in batches not in the log: %s" % stray)
     expected_empty = manifest.get("empty_shots")
     empty_rows = [r for r in rows_all if r["ops"] == 0]
     if not errors and expected_empty is not None and expected_empty != empty_seen:
@@ -164,6 +239,17 @@ def main():
     nonempty = [r for r in rows_all if r["ops"] != 0]
     n_all = len(rows_all)
     n_empty = len(empty_rows)
+    validation = None
+    if classified is not None:
+        validation = {
+            "mode": "classified",
+            "classification": args.classify,
+            "label": "validated: exact or minimum-weight tie (%d ties)" % ties_total,
+            "ties": ties_total,
+            "mismatches_counted": mismatches_total,
+            "logged_classes": dict(classes_total),
+            "refused_logged": refused_logged,
+        }
     out = {
         "mhz": args.mhz,
         "ok": not errors,
@@ -172,6 +258,7 @@ def main():
         "shots_decoded": shots_seen,
         "expected_status_shots": expected_status,
         "expected_status_list": expected_status_list,
+        "validation": validation,
         "columns": {
             "all": {"shots": n_all, **stats_of(rows_all, args.mhz)},
             "nonempty": {"shots": len(nonempty), **stats_of(nonempty, args.mhz)},
@@ -202,11 +289,19 @@ def main():
     if expected_status_list:
         print("refused decodes (expected status, counted, not timed, not mismatches): " + ", ".join(
             "shot %d status %d" % (e["shot"], e["status"]) for e in expected_status_list))
+    if validation is not None:
+        print(validation["label"] if not errors else "NOT validated: %d ties before the errors below" % ties_total)
+        print("  mismatches counted by the firmware: %d; logged classes: %s"
+              % (mismatches_total, ", ".join("%s=%d" % kv for kv in sorted(classes_total.items())) or "none"))
     for e in errors:
         print("ERROR " + e)
     if errors:
         sys.exit(1)
-    print("PASS byte-exact in every batch (expected-status shots counted), probe read back in every batch")
+    if validation is not None:
+        print("PASS every mismatch is a minimum-weight tie (%d) or an expected-status shot (%d); "
+              "no unclassified or missing mismatch" % (ties_total, refused_logged))
+    else:
+        print("PASS byte-exact in every batch (expected-status shots counted), probe read back in every batch")
 
 
 if __name__ == "__main__":
