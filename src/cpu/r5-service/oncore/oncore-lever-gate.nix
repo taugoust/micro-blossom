@@ -62,8 +62,14 @@ let
     19
     51
   ];
-  gateWith =
-    name: mask: extra:
+  # The fixed-lever build's library (cfg oncore_lever10: the lever-10 bits are a constant).
+  benchFixed = bench.overrideAttrs (old: {
+    pname = "${prefix}-oncore-lever10-model-library";
+    RUSTFLAGS = "--cfg oncore_lever10 " + old.RUSTFLAGS;
+  });
+  gateWith = gateWithLibrary bench;
+  gateWithLibrary =
+    library: name: mask: extra:
     pkgs.runCommand name { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
       identity_flags=""
       for index in $(seq 0 7); do
@@ -75,7 +81,7 @@ let
         -I${rustHeaders} \
         -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
         ${source}/service.c ${source}/service_test.c \
-        ${bench}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm -o service-test
+        ${library}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm -o service-test
       ./service-test > service-test.log
       grep -F 'MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=${toString mask}' service-test.log >/dev/null
       test "$(grep -c '^MICROBLOSSOM_BENCH_HOST_EDGES' service-test.log)" = 6
@@ -89,6 +95,9 @@ let
   verify4 = gateWith "oncore-lever-verify-lever4" (builtins.elemAt features 4) "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
   # Lever 10 verify (skip the final readout's reads, with keep-growth): the same check for feature 16.
   verify10 = gateWith "oncore-lever-verify-lever10" (builtins.elemAt features 10) "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
+  # The fixed-lever library at lever 10's bits: its decodes must be lever 10's, operation counts included.
+  fixed10 = gateWithLibrary benchFixed "oncore-lever-gate-fixed10" 19 "";
+  fixed10verify = gateWithLibrary benchFixed "oncore-lever-verify-fixed10" 19 "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
   # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
   trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
 in
@@ -175,6 +184,15 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   grep -q 'violations=0$' $out/skip-verify-lever10.txt
   grep -q 'checks=[1-9]' $out/skip-verify-lever10.txt
   cp ${verify10}/service-test.log $out/service-test-verify-lever10.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${fixed10}/service-test.log > $out/edges-fixed10.txt
+  cmp $out/edges-lever0.txt $out/edges-fixed10.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${fixed10}/service-test.log > $out/trace-fixed10.txt
+  cmp $out/trace-lever10.txt $out/trace-fixed10.txt
+  cp ${fixed10}/service-test.log $out/service-test-fixed10.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_SKIP' ${fixed10verify}/service-test.log > $out/skip-verify-fixed10.txt
+  cat $out/skip-verify-fixed10.txt
+  grep -q 'violations=0$' $out/skip-verify-fixed10.txt
+  grep -q 'checks=[1-9]' $out/skip-verify-fixed10.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11, and the fixed lever-10 library equals lever 10 (operation counts included); correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''
