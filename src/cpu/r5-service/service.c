@@ -1904,7 +1904,9 @@ static void correction_table_cache_enable(void) {
 #if defined(MICROBLOSSOM_OCM_SHOT_CACHED)
     /* The shot area [oncore_base + ONCORE_SHOT_OFFSET, + ONCORE_SHOT_BYTES) is [0xFFFE1000, 0xFFFF9000) with the
      * bench base at 0xFFFD5000. Six regions, each aligned to its size: 4 KiB, 8 KiB, 16 KiB, 32 KiB, 32 KiB and
-     * 4 KiB, numbered from 3 (read-only, XN, as the table). The layout is checked first, and the regions are
+     * 4 KiB, numbered from 3. The host writes batches here through the debugger, and those writes go through the
+     * core's MPU (a write to a read-only region faults with DFSR 0x80d), so the regions are read-write (AP 011,
+     * DRACR 0x130b: XN, Normal write-back write-allocate). The layout is checked first, and the regions are
      * programmed only when the MPU has the nine regions they need. */
     {
         static const uint32_t shot_bases[6] = {
@@ -1922,7 +1924,7 @@ static void correction_table_cache_enable(void) {
                 __asm__ volatile("mcr p15, 0, %0, c6, c2, 0" ::"r"(3u + index));                  /* RGNR */
                 __asm__ volatile("mcr p15, 0, %0, c6, c1, 0" ::"r"(shot_bases[index]));           /* DRBAR */
                 __asm__ volatile("mcr p15, 0, %0, c6, c1, 2" ::"r"((shot_size_fields[index] << 1) | 1u)); /* DRSR */
-                __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" ::"r"(UINT32_C(0x160b)));              /* DRACR */
+                __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" ::"r"(UINT32_C(0x130b)));              /* DRACR */
             }
         }
     }
