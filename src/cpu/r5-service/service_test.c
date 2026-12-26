@@ -1549,6 +1549,77 @@ static void test_runtime_receive_summary(void) {
     printf("MICROBLOSSOM_R5_SERVICE_SUMMARY_PASS\n");
 }
 
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+/* A valid request with no defects is answered without the decoder or the accelerator. The
+ * bytes sent are those the generic builder writes for the same request decoded with status
+ * OK, no correction and no operations, under each summary mode and with the request fields
+ * the response keeps changed. Requests the in-place check rejects take the decoder and are
+ * reported as the decoder reports them. */
+static void test_empty_response_in_place(void) {
+    static const uint16_t no_edges[1] = {0u};
+    static uint8_t expected[MICROBLOSSOM_PACKET_STORAGE_BYTES];
+    struct microblossom_service_runtime runtime;
+    size_t length;
+    unsigned variant;
+
+    initialize_bound_runtime(&runtime);
+    for (variant = 0u; variant < 3u; ++variant) {
+        build_request(0u);
+        if (variant == 1u) {
+            put32(packet + QSHELL_OFFSET_CONTEXT_ID, UINT32_C(0xdeadbeef));
+            put32(packet + QSHELL_OFFSET_ROUND_ID, 77u);
+            put32(packet + QSHELL_OFFSET_SOURCE_ENDPOINT_ID, 3u);
+            put32(packet + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID, 123u);
+            put32(packet + QSHELL_OFFSET_ROUTE_CAPABILITY_ID, 5u);
+            put32(packet + QSHELL_OFFSET_ROUTE_VERSION, 21u);
+        }
+        mock.summary_mode = variant == 2u ? 1u : 0u;
+        reset_mmio();
+        mock.receive_result = CYT_PROVIDER_OK;
+        assert(microblossom_service_step(&runtime, &test_firmware) ==
+               MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+        assert(mock.sent_length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+        assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_OK);
+        assert(mock.sent_edge_count == 0u);
+        assert(mmio_calls == 0u);
+        length = microblossom_service_make_response(
+            packet, MICROBLOSSOM_REQUEST_PACKET_BYTES, expected, sizeof(expected), 0u,
+            no_edges, 0u, 0u);
+        assert(length == MICROBLOSSOM_RESPONSE_PACKET_BYTES);
+        assert(memcmp(sent_packet, expected, length) == 0);
+    }
+
+    /* Each request below is rejected by the in-place check, so the decoder reports it. */
+    mock.summary_mode = 0u;
+    build_request(0u);
+    packet[QSHELL_HEADER_BYTES + 40u] = 1u;
+    reset_mmio();
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_INVALID_SYNDROME);
+    assert(mock.sent_edge_count == 0u);
+    assert(mmio_calls == 0u);
+
+    build_request(0u);
+    packet[QSHELL_HEADER_BYTES + 8u] ^= 1u;
+    reset_mmio();
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    assert(mmio_calls == 0u);
+
+    build_request(0u);
+    put32(packet + QSHELL_OFFSET_ROUTE_VERSION, 0u);
+    reset_mmio();
+    assert(microblossom_service_step(&runtime, &test_firmware) ==
+           MICROBLOSSOM_SERVICE_RESPONSE_SENT);
+    assert(mock.sent_decode_status == MICROBLOSSOM_DECODE_MALFORMED_RECORD);
+    assert(mmio_calls == 0u);
+    mock.summary_mode = 0u;
+    printf("MICROBLOSSOM_R5_SERVICE_EMPTY_PASS\n");
+}
+#endif
+
 int main(void) {
     assert(MICROBLOSSOM_REQUEST_PACKET_BYTES <=
            MICROBLOSSOM_REQUEST_BEATS * QSHELL_BEAT_BYTES);
@@ -1574,6 +1645,7 @@ int main(void) {
     test_runtime_production_and_error_responses();
     test_runtime_receive_summary();
 #if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+    test_empty_response_in_place();
     microblossom_rust_software_accelerator_destroy(software_accelerator);
     software_accelerator = (void *)0;
 #endif

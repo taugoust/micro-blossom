@@ -441,8 +441,9 @@ static inline __attribute__((always_inline)) bool zero_short_range(const uint8_t
     return any == 0u;
 }
 
-static bool zero_request_range(const uint8_t *packet, size_t start, size_t end, size_t length,
-                               const uint32_t *nonzero_beats) {
+static inline __attribute__((always_inline)) bool zero_request_range(
+    const uint8_t *packet, size_t start, size_t end, size_t length,
+    const uint32_t *nonzero_beats) {
     size_t first_whole;
     size_t end_whole;
     size_t head_end;
@@ -591,7 +592,7 @@ static bool rust_service_contract_fields_match(void) {
  * remembered. */
 static bool rust_service_contract_matched;
 
-static bool rust_service_contract_matches(void) {
+static inline __attribute__((always_inline)) bool rust_service_contract_matches(void) {
     if (!rust_service_contract_matched) {
         rust_service_contract_matched = rust_service_contract_fields_match();
     }
@@ -1261,6 +1262,56 @@ static size_t build_response_in_place(uint8_t *record, size_t record_capacity,
     return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
 }
 
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+/* Answers a valid request with no defects in place, without the decoder or the
+ * accelerator. It checks what decode_request checks for such a request: the header, the
+ * graph identity, the zero count and the zero padding (through the provider's summary when
+ * there is one). Only the response fields that differ from the request are written: the
+ * class, payload size, schema, the swapped endpoints and the result magic. The rest of the
+ * response is the request's own bytes: the magic, header size, reserved bytes and route,
+ * context and sequence fields; the version word with status OK and count zero; the graph
+ * identity, which the check above proved equal to the request's; and the edge and operation
+ * word, which is the zero padding. The request bytes past the response prefix are that
+ * zero padding, so nothing is cleared. Returns the response length, or 0 when the request
+ * is not a valid empty request, and then nothing is written: the caller decodes it, which
+ * reports the failure. */
+static size_t respond_empty_in_place(uint8_t *record, size_t record_capacity,
+                                     size_t request_length,
+                                     const uint32_t *nonzero_beats) {
+    packet_word *w;
+    uint32_t source;
+    uint32_t destination;
+
+    if (record == (void *)0 || ((uintptr_t)record & 3u) != 0u ||
+        request_length != MICROBLOSSOM_REQUEST_PACKET_BYTES ||
+        record_capacity < MICROBLOSSOM_RESPONSE_PACKET_BYTES ||
+        !request_header_fields_valid(record) ||
+        !identity_field_equal(record + QSHELL_HEADER_BYTES + 8u, aligned_graph_identity()) ||
+        !zero_request_range(record, QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES,
+                            QSHELL_HEADER_BYTES + REQUEST_PREFIX_BYTES +
+                                2u * (size_t)MICROBLOSSOM_MAX_DEFECTS,
+                            request_length, nonzero_beats)) {
+        return 0u;
+    }
+    if (!rust_service_contract_matches()) {
+        return 0u;
+    }
+    w = (packet_word *)record;
+    source = w[QSHELL_OFFSET_SOURCE_ENDPOINT_ID / 4u];
+    destination = w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u];
+    w[QSHELL_OFFSET_ABI_VERSION / 4u] = (uint32_t)QSHELL_ABI_VERSION |
+                                         ((uint32_t)QSHELL_CLASS_CORRECTION << 8u) |
+                                         ((uint32_t)QSHELL_FLAG_END_OF_ROUND << 16u);
+    w[QSHELL_OFFSET_PAYLOAD_BYTES / 4u] = MICROBLOSSOM_RESPONSE_PAYLOAD_BYTES;
+    w[QSHELL_OFFSET_SCHEMA_ID / 4u] = MICROBLOSSOM_SCHEMA_DECODE_RESULT;
+    w[QSHELL_OFFSET_SOURCE_ENDPOINT_ID / 4u] = destination;
+    w[QSHELL_OFFSET_DESTINATION_ENDPOINT_ID / 4u] = source;
+    w[QSHELL_HEADER_BYTES / 4u] = RESULT_MAGIC;
+    w[QSHELL_HEADER_BYTES / 4u + 1u] = (uint32_t)SERVICE_VERSION;
+    return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
+}
+#endif
+
 size_t microblossom_service_make_response(
     const uint8_t *input, size_t input_length, uint8_t *output,
     size_t output_capacity, uint16_t status, const uint16_t *edges,
@@ -1553,14 +1604,31 @@ enum microblossom_service_step_result microblossom_service_step(
         /* The provider's nonzero-beat summary of the packet just received into
          * response_packet, if it gives one, stands in for reading its zero beats. */
         have_summary = cyt_provider_rx_nonzero_beats(runtime->provider, &request_summary);
-        decode_status = decode_request(
-            runtime->provider, response_packet, request_length, correction_edges,
-            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true,
-            &request_extent, have_summary ? &request_summary : (const uint32_t *)0);
-        marks[4] = service_cycles();
-        response_length = build_response_in_place(
-            response_packet, sizeof(response_packet), request_length, request_extent,
-            decode_status, correction_edges, edge_count, operations);
+        /* A valid request with no defects is answered in place: the decoder and the
+         * accelerator are not entered. Any other request takes the decoder. */
+#if defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+        response_length = 0u;
+        if (load16(response_packet + QSHELL_HEADER_BYTES + 6u) == 0u) {
+            response_length = respond_empty_in_place(
+                response_packet, sizeof(response_packet), request_length,
+                have_summary ? &request_summary : (const uint32_t *)0);
+        }
+#else
+        response_length = 0u;
+#endif
+        if (response_length != 0u) {
+            decode_status = MICROBLOSSOM_DECODE_OK;
+            marks[4] = service_cycles();
+        } else {
+            decode_status = decode_request(
+                runtime->provider, response_packet, request_length, correction_edges,
+                MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true,
+                &request_extent, have_summary ? &request_summary : (const uint32_t *)0);
+            marks[4] = service_cycles();
+            response_length = build_response_in_place(
+                response_packet, sizeof(response_packet), request_length, request_extent,
+                decode_status, correction_edges, edge_count, operations);
+        }
 
         result = cyt_provider_set_idle(runtime->provider, true);
         if (result != CYT_PROVIDER_OK) {
