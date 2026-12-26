@@ -60,6 +60,15 @@ SECTIONS
         __fixture_status_end = .;
     } > BTCM :data
 
+    /* Readout push: the record mailbox, 32 bytes straight after the fixture status. The PL writes it
+       at RECORD_ADDRESS (0xFFE2_0040); the R5 reads it from here, with no cache and the MPU off. */
+    .readout_mailbox ORIGIN(BTCM) + 0x40 (NOLOAD) : ALIGN(8)
+    {
+        __readout_mailbox = .;
+        . += 0x20;
+        __readout_mailbox_end = .;
+    } > BTCM :data
+
     .data (NOLOAD) :
     {
         __data_start = .;
@@ -98,6 +107,10 @@ ASSERT(__btcm_limit == 0x00030000, "BTCM limit changed")
 ASSERT(__correction_table_start >= ORIGIN(OCM), "correction table must be in OCM")
 ASSERT(__fixture_status_start == __btcm_start, "status must begin at BTCM base")
 ASSERT((__fixture_status_end - __fixture_status_start) == 0x40, "status must be 64 bytes")
+ASSERT(__readout_mailbox == __btcm_start + 0x40, "readout mailbox must follow the 64-byte status")
+ASSERT((__readout_mailbox_end - __readout_mailbox) == 0x20, "readout mailbox must be 32 bytes")
+ASSERT((__readout_mailbox & 7) == 0, "readout mailbox alignment")
+ASSERT(__data_start >= __readout_mailbox_end, "readout mailbox overlaps data")
 ASSERT((__data_end - __data_start) == 0, "initialized writable data is forbidden")
 ASSERT(__bss_end <= __stack_floor, "BTCM data overlaps stacks")
 ASSERT((__svc_stack_top - __stack_floor) == 0x3000, "SVC stack must be 12288 bytes")

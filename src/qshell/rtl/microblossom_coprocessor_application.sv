@@ -10,7 +10,8 @@ module microblossom_coprocessor_application #(
     // coprocessor_record_* at RECORD_ADDRESS. Off, the accelerator is the plain build and the
     // record outputs are inactive.
     parameter int READOUT_RECORD = 0,
-    parameter logic [31:0] RECORD_ADDRESS = 32'hffe2_0000
+    // R5 BTCM 0x20040 (linker.ld __readout_mailbox): the mailbox follows the 64-byte fixture status
+    parameter logic [31:0] RECORD_ADDRESS = 32'hffe2_0040
 ) (
     input logic aclk,
     input logic aresetn,

@@ -1795,6 +1795,7 @@
               oncoreDefaultLever ? 0,
               oncoreNoDefer ? false,
               oncoreNoSkipFinal ? false,
+              readoutPush ? false,
             }:
             let
               spec = graphSpecById specId;
@@ -1840,7 +1841,8 @@
               # Firmware and application MMIO ABI identity: the graph, plus the
               # accelerator variant whose hardware flags the firmware accepts.
               abiId = if acceleratorVariant == null then spec.id else "${spec.id}-${acceleratorVariant}";
-              cargoFeatures = lib.optional offloading "offloading";
+              cargoFeatures =
+                lib.optional offloading "offloading" ++ lib.optional readoutPush "readout-push";
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
               legacyCompatible = maxDefects != null || maxCorrectionEdges != null;
@@ -1908,6 +1910,19 @@
                 oncoreNoDefer = true;
                 # Lever 4 (skip the final readout) does not fit the ATCM with the mismatch log either.
                 oncoreNoSkipFinal = true;
+              })
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d9-oncore-readout-push";
+                specId = "circuit-level-d9";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-oncore-readout-push";
+                runnerBinary = "microblossom_circuit_d9_coprocessor";
+                rustService = true;
+                oncoreBench = true;
+                oncoreDefaultLever = 10;
+                # The record stream: the firmware reads each find's readout from the R5 BTCM mailbox
+                # when the accelerator reports it (identity bit 7), and from the registers otherwise.
+                readoutPush = true;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d9-oncore";
@@ -2075,7 +2090,8 @@
                   --kind archive --input "$raw_archive" --allow-cantunwind \
                   --allow-undefined fmaxl --allow-undefined logbl \
                   --allow-undefined scalbnl \
-                  --require-function microblossom_rust_service_decode \
+                  ${lib.optionalString (lib.elem "readout-push" definition.cargoFeatures) "--allow-undefined __readout_mailbox \\
+                  "}--require-function microblossom_rust_service_decode \
                   --require-object microblossom_rust_service_contract \
                   --output raw-archive-policy.json
                 armr5-none-eabi-readelf -h -S -A "$raw_archive" > raw-readelf.txt
@@ -2086,7 +2102,8 @@
                   --kind archive --input "$archive" \
                   --allow-undefined fmaxl --allow-undefined logbl \
                   --allow-undefined scalbnl \
-                  --require-function microblossom_rust_service_decode \
+                  ${lib.optionalString (lib.elem "readout-push" definition.cargoFeatures) "--allow-undefined __readout_mailbox \\
+                  "}--require-function microblossom_rust_service_decode \
                   --require-object microblossom_rust_service_contract \
                   --output archive-policy.json
                 armr5-none-eabi-ar t "$archive" > archive-members.txt
@@ -3719,6 +3736,8 @@
             r5FirmwareEntries."circuit-level-d9-offloading-oncore".firmware;
           "microblossom-circuit-level-d9-oncore-r5-service-firmware" =
             r5FirmwareEntries."circuit-level-d9-oncore".firmware;
+          "microblossom-circuit-level-d9-oncore-readout-push-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-oncore-readout-push".firmware;
         }
         // coyoteDriverPackages
       );

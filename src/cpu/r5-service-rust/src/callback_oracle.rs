@@ -615,7 +615,12 @@ fn callback_accelerator_matches_solver_serial_corpus() {
         if !case.defects.is_empty() {
             // The clear (0x018) comes before the reset that prepares the accelerator, and
             // without offloading after every readout too.
-            let expected_aperture = BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030]);
+            // With the record stream the readout is read from the mailbox, not the registers.
+            let expected_aperture = if cfg!(feature = "readout-push") {
+                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020])
+            } else {
+                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030])
+            };
             assert_eq!(
                 accelerator.aperture,
                 expected_aperture,
@@ -661,6 +666,8 @@ fn hardware_identity_and_mmio_faults_fail_closed() {
         16,
     )
     .expect("actual generated hardware-info word 1 is not hexadecimal");
+    // The record-stream flag (bit 7 of the flags, word bit 39) is set by the readout-push RTL only.
+    let actual_word = actual_word | if cfg!(feature = "readout-push") { 1u64 << 39 } else { 0 };
     let mut accelerator = SoftwareAccelerator::new();
     assert_eq!(accelerator.hardware_info_word_1(), actual_word);
     assert_eq!((actual_word >> 48) as u8, graph::NUM_LAYERS);
@@ -882,5 +889,26 @@ fn readout_push_model_matches_corpus() {
         assert_eq!(status, MICROBLOSSOM_DECODE_OK, "{}", case.name);
         assert_semantic_correction(&initializer, case, &corrections);
     }
+    crate::decoder::set_readout_mailbox(0);
+}
+
+/// Readout push fallback: an accelerator that does not report the record stream (flag bit 7 clear)
+/// is read through the readout registers, as a build without the feature reads it, and writes no
+/// record. The decode succeeds with the same corrections.
+#[cfg(feature = "readout-push")]
+#[test]
+fn readout_push_falls_back_to_the_registers_without_the_record_stream() {
+    let _guard = crate::decoder::READOUT_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut mailbox = Box::new([0u64; 4]);
+    crate::decoder::set_readout_mailbox(mailbox.as_mut_ptr() as usize);
+    let initializer = initializer();
+    for case in corpus() {
+        let mut accelerator = SoftwareAccelerator::new();
+        accelerator.hardware_flags &= !(1u16 << 7);
+        let (status, corrections, _operations) = decode(&mut accelerator, case.defects);
+        assert_eq!(status, MICROBLOSSOM_DECODE_OK, "{}", case.name);
+        assert_semantic_correction(&initializer, case, &corrections);
+    }
+    assert_eq!(*mailbox, [0u64; 4], "a fallback decode wrote a record");
     crate::decoder::set_readout_mailbox(0);
 }

@@ -46,6 +46,8 @@ const HARDWARE_FLAGS: u16 = (1 << 0)
     } else {
         0
     };
+/// Identity flag bit 7: the accelerator has the readout record stream.
+const READOUT_PUSH_FLAG: u16 = 1 << 7;
 const HARDWARE_NUM_LAYERS: u8 = graph::NUM_LAYERS;
 
 /// The accelerator's accumulated growth is kept across readouts (offloading accelerator), so
@@ -85,6 +87,12 @@ const MMIO_READOUT_HIGH: u16 = 0x030;
 const READOUT_RECORD_SEQUENCE_OFFSET: usize = 16;
 #[cfg(feature = "readout-push")]
 pub(crate) const READOUT_RECORD_CHECK_KEY: u64 = 0x9e37_79b9_7f4a_7c15;
+/// The record the R5 takes from four words read in any order: its sequence is non-zero and its
+/// check word equals the XOR of the others with the key. A torn record fails the check.
+#[cfg(feature = "readout-push")]
+pub(crate) fn accept_record(sequence: u64, low: u64, high: u64, check: u64) -> Option<(u64, u64)> {
+    (sequence != 0 && check == low ^ high ^ sequence ^ READOUT_RECORD_CHECK_KEY).then_some((low, high))
+}
 /// Bound on the polls of one record; a record that never arrives is an accelerator failure.
 #[cfg(feature = "readout-push")]
 const READOUT_RECORD_POLLS: u32 = 1 << 20;
@@ -92,6 +100,11 @@ const READOUT_RECORD_POLLS: u32 = 1 << 20;
 compile_error!("the readout push is not built with offloading");
 #[cfg(feature = "readout-push")]
 static READOUT_MAILBOX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The R5's readout mailbox: 32 bytes in BTCM, placed by linker.ld (`__readout_mailbox`).
+#[cfg(all(feature = "readout-push", target_arch = "arm"))]
+extern "C" {
+    static __readout_mailbox: u8;
+}
 /// The readout-push tests share the process-wide mailbox; each holds this lock while it uses one.
 #[cfg(all(test, feature = "readout-push"))]
 pub(crate) static READOUT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -103,10 +116,33 @@ pub(crate) fn set_readout_mailbox(address: usize) {
     READOUT_MAILBOX.store(address, Ordering::Release);
 }
 
-/// The mailbox set by `set_readout_mailbox`, 0 when unset. The software accelerator writes its records there.
+/// The mailbox the records are read from: the one `set_readout_mailbox` set, else (on the R5) the
+/// BTCM mailbox that the linker script reserves. Zero off the R5 when unset.
 #[cfg(feature = "readout-push")]
 pub(crate) fn readout_mailbox() -> usize {
-    READOUT_MAILBOX.load(Ordering::Acquire)
+    let set = READOUT_MAILBOX.load(Ordering::Acquire);
+    if set != 0 {
+        return set;
+    }
+    unset_readout_mailbox()
+}
+
+#[cfg(all(feature = "readout-push", target_arch = "arm"))]
+fn unset_readout_mailbox() -> usize {
+    unsafe { core::ptr::addr_of!(__readout_mailbox) as usize }
+}
+
+/// Host tests that decode with no mailbox set share one, leaked for the process: the tests run
+/// one at a time under the feature (the mailbox is process-wide).
+#[cfg(all(feature = "readout-push", test, not(target_arch = "arm")))]
+fn unset_readout_mailbox() -> usize {
+    static TEST_MAILBOX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *TEST_MAILBOX.get_or_init(|| Box::leak(Box::new([0u64; 4])).as_mut_ptr() as usize)
+}
+
+#[cfg(all(feature = "readout-push", not(test), not(target_arch = "arm")))]
+fn unset_readout_mailbox() -> usize {
+    0
 }
 
 const MAX_PRIMAL_OBSTACLES: u32 = MAX_MMIO_OPERATIONS;
@@ -148,6 +184,13 @@ struct CallbackDriver {
     grown_total: u32,
     /// The accumulator as the last readout reported it.
     grown_read: u16,
+    /// Readout push: the accelerator reported its record stream in the identity flags, so each
+    /// find's readout is read from the mailbox. Set by `verify_hardware` for each decode.
+    #[cfg(feature = "readout-push")]
+    readout_push: bool,
+    /// Readout push: the record of the last find, until the next accelerator access.
+    #[cfg(feature = "readout-push")]
+    record_cache: Option<(u64, u64)>,
 }
 
 /// Accesses to a memory-mapped accelerator register window (device memory, one access per
@@ -182,6 +225,10 @@ impl CallbackDriver {
             maximum_growth: None,
             grown_total: 0,
             grown_read: 0,
+            #[cfg(feature = "readout-push")]
+            readout_push: false,
+            #[cfg(feature = "readout-push")]
+            record_cache: None,
         }
     }
 
@@ -192,6 +239,10 @@ impl CallbackDriver {
         self.maximum_growth = None;
         self.grown_total = 0;
         self.grown_read = 0;
+        #[cfg(feature = "readout-push")]
+        {
+            self.record_cache = None;
+        }
         match aperture {
             Aperture::Callbacks(mmio) => {
                 self.mmio = mmio;
@@ -243,6 +294,19 @@ impl CallbackDriver {
     }
 
     fn read64(&mut self, offset: u16) -> Option<u64> {
+        // Readout push: the readout words of a find come from its record. The first readout word
+        // after an accelerator access issues the find and reads its record; the second word is
+        // read from that record. An accelerator without the record stream reads the registers.
+        #[cfg(feature = "readout-push")]
+        {
+            if self.readout_push && (offset == MMIO_READOUT_LOW || offset == MMIO_READOUT_HIGH) {
+                if self.record_cache.is_none() {
+                    self.record_cache = Some(self.read_record()?);
+                }
+                let (low, high) = self.record_cache?;
+                return Some(if offset == MMIO_READOUT_LOW { low } else { high });
+            }
+        }
         if !self.account_operation() {
             return None;
         }
@@ -272,6 +336,10 @@ impl CallbackDriver {
     }
 
     fn write64(&mut self, offset: u16, value: u64, strobe: u8) -> bool {
+        #[cfg(feature = "readout-push")]
+        {
+            self.record_cache = None;
+        }
         if !self.account_operation() {
             return false;
         }
@@ -357,15 +425,24 @@ impl CallbackDriver {
         let flags = (word_1 >> 32) as u16;
         let num_layers = (word_1 >> 48) as u8;
         let reserved = (word_1 >> 56) as u8;
+        // The record stream (bit 7) is optional: a build with the feature reads the readout from the
+        // mailbox when the accelerator reports it, and from the registers when it does not. A build
+        // without the feature refuses the bit, as it always has.
+        let record_stream = flags & READOUT_PUSH_FLAG != 0;
         let valid = version == HARDWARE_VERSION
             && context_depth == HARDWARE_CONTEXT_DEPTH
             && conflict_channels == HARDWARE_CONFLICT_CHANNELS
             && vertex_bits as usize == graph::VERTEX_BITS
             && weight_bits == expected_weight_bits
             && instruction_buffer_depth == HARDWARE_INSTRUCTION_BUFFER_DEPTH
-            && flags == HARDWARE_FLAGS
+            && flags & !READOUT_PUSH_FLAG == HARDWARE_FLAGS & !READOUT_PUSH_FLAG
+            && (!record_stream || cfg!(feature = "readout-push"))
             && num_layers == HARDWARE_NUM_LAYERS
             && reserved == 0;
+        #[cfg(feature = "readout-push")]
+        {
+            self.readout_push = valid && record_stream;
+        }
         if !valid {
             self.fail(DriverFault::Accelerator);
         }
@@ -376,7 +453,7 @@ impl CallbackDriver {
     /// zeroed first, so a non-zero sequence can only come from this find.
     #[cfg(feature = "readout-push")]
     fn read_record(&mut self) -> Option<(u64, u64)> {
-        let mailbox = READOUT_MAILBOX.load(Ordering::Acquire);
+        let mailbox = readout_mailbox();
         if mailbox == 0 || mailbox % 8 != 0 {
             self.fail(DriverFault::Accelerator);
             return None;
@@ -404,8 +481,8 @@ impl CallbackDriver {
                 let low = unsafe { core::ptr::read_volatile(mailbox as *const u64) };
                 let high = unsafe { core::ptr::read_volatile((mailbox + 8) as *const u64) };
                 let check = unsafe { core::ptr::read_volatile((mailbox + 24) as *const u64) };
-                if check == low ^ high ^ sequence ^ READOUT_RECORD_CHECK_KEY {
-                    return Some((low, high));
+                if let Some(record) = accept_record(sequence, low, high, check) {
+                    return Some(record);
                 }
             }
             polls += 1;
@@ -417,15 +494,9 @@ impl CallbackDriver {
     }
 
     fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
-        #[cfg(feature = "readout-push")]
-        let Some((low, high)) = self.read_record() else {
-            return (CompactObstacle::None, 0);
-        };
-        #[cfg(not(feature = "readout-push"))]
         let Some(low) = self.read64(MMIO_READOUT_LOW) else {
             return (CompactObstacle::None, 0);
         };
-        #[cfg(not(feature = "readout-push"))]
         let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
             return (CompactObstacle::None, 0);
         };
@@ -1147,3 +1218,48 @@ const _: () = assert!(graph::NODE_CAPACITY == 1usize << graph::VERTEX_BITS);
 const _: () = assert!(graph::DEFECT_NODE_CAPACITY == graph::NODE_CAPACITY / 2);
 const _: () = assert!(graph::MAX_DEFECTS <= graph::DEFECT_NODE_CAPACITY);
 const _: () = assert!(MAX_MMIO_OPERATIONS <= u16::MAX as u32);
+
+/// Readout push: the R5 must never take a record that the PL has not fully written. The PL stores
+/// low, high, sequence, check in that order, and the R5 zeroes the sequence before each find. For
+/// every interleaving of the R5's four loads (sequence, low, high, check, in that order) with the
+/// PL's four stores, a record the R5 takes is the new one.
+#[cfg(all(test, feature = "readout-push"))]
+mod record_race_tests {
+    use super::{accept_record, READOUT_RECORD_CHECK_KEY};
+
+    #[test]
+    fn a_torn_record_is_never_taken() {
+        let (old_low, old_high) = (0x1111u64, 0x2222u64);
+        let old_sequence = 0u64; // zeroed by the R5 before this find
+        let old_check = old_low ^ old_high ^ 7 ^ READOUT_RECORD_CHECK_KEY;
+        let (new_low, new_high) = (0xabcdu64, 0x1234u64);
+        let new_sequence = 8u64;
+        let new_check = new_low ^ new_high ^ new_sequence ^ READOUT_RECORD_CHECK_KEY;
+        let old = [old_low, old_high, old_sequence, old_check];
+        let new = [new_low, new_high, new_sequence, new_check];
+        // Word w (0 low, 1 high, 2 sequence, 3 check) holds `new[w]` once the PL's store w has
+        // landed, which is at time w + 1; a load at time t sees the word's value at that time.
+        let word = |w: usize, t: usize| if t > w { new[w] } else { old[w] };
+        let mut takes = 0usize;
+        for seq_time in 0..=4usize {
+            for low_time in seq_time..=4 {
+                for high_time in low_time..=4 {
+                    for check_time in high_time..=4 {
+                        let taken = accept_record(
+                            word(2, seq_time),
+                            word(0, low_time),
+                            word(1, high_time),
+                            word(3, check_time),
+                        );
+                        if let Some(record) = taken {
+                            assert_eq!(record, (new_low, new_high), "torn record taken");
+                            takes += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(takes > 0, "the complete record is never taken");
+        assert_eq!(accept_record(0, new_low, new_high, new_check), None);
+    }
+}
