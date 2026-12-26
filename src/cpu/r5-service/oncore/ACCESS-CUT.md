@@ -83,6 +83,7 @@ four 32-bit words as the A72 (two LDRD). At lever 1 and up the R5 skips the low 
 | 11 | 51 | 19 + 32: the final-readout skip check starts once half the defects are resolved (kept, not adopted) |
 | 12 | 64 | do not write a set_speed whose speed the node already has (primal `set_speed`) |
 | 13 | 83 | lever 10 with feature 64 (19 + 64) |
+| 14 | 211 | lever 13 for decodes of at least 13 defects (19 + 64 + 128), lever 10 below: section 9 |
 
 Feature 64 is built in three ways:
 
@@ -187,3 +188,60 @@ The compare output is rooted as `roots/rtl-cosim-lever83-vs-0-p1e-compare.txt` (
 `roots/rtl-cosim-lever83-vs-0-p1e-build.log`). The derivation's output does not hold the lever runs: its install phase
 did not copy `cosim-lever*` and `compare.txt` into `$out` (the output holds the lever-0 base only, 306 decodes). The
 result above is from the build log. Fixing the install copy in `oncore-lever-cosim.nix` needs a rebuild (about 1.5 h).
+
+## 9. Defect-count threshold of feature 64 (lever 14, not adopted)
+
+Lever 14 (feature bits 211 = 19 + 64 + 128; fixed build `circuit-level-d9-oncore-lever14`, mask 211) applies feature 64
+only to a decode of at least 13 defects (feature 128); a smaller decode is lever 10's access stream.
+
+K from the rose per-shot data (session-mover `oncore-plain-stim-{p1e3,p5e3}-{fxl-4,acf-1}`: lever 10 and lever 13, the
+same 50,000 shots of each Stim set; headline = solve + readout + prematch, lever 13 minus lever 10, cycles):
+
+| defects | p1e-3 shots | p1e-3 mean | p5e-3 shots | p5e-3 mean |
+|---:|---:|---:|---:|---:|
+| 11 | 877 | +5.1 (se 3.5) | 214 | +0.4 (se 7.2) |
+| 12 | 1,157 | +17.1 (se 2.8) | 352 | -6.5 (se 6.0) |
+| 13 | 351 | -8.6 (se 6.3) | 443 | -21.2 (se 6.4) |
+| 14 | 394 | +7.7 (se 6.2) | 705 | -15.5 (se 4.8) |
+| 15 | 130 | -31.0 (se 12.4) | 817 | -46.6 (se 5.4) |
+
+Sum over the shots at or above K, per shot of the set (p1e-3 / p5e-3): K 12: +0.14 / -259.3; K 13: -0.26 / -259.3; K 14:
+-0.20 / -259.1. K = 13 is the lowest K at which the lever-13 mean is negative at both p, and the p1e-3 sum is at its
+minimum for K 10 to 16. The r5replay model (2,048 shots) puts the crossover lower (5 at p1e-3, 11 at p5e-3); the rose
+data are the guide (the model overstates the gain).
+
+Implementation (commits 532ae9a to 90d2f3c; 90d2f3c is the form measured below; ece4af8 does not link, its ATCM is
+148 bytes over):
+- `oncore-bench.patch`: `skip_same_speed(lever, defect_count)` = feature 64 and (no feature 128 or defect count >= 13);
+  the decode body is generic over that flag (`decode_body::<SKIP>`), `decode_with_workspace` picks the instance with one
+  branch on the defect count; the skipping instance resolves through `SkipSameSpeed`, a DualInterface wrapper.
+- `oncore-bench-primal.patch`: `DualInterface::skips_same_speed` (default false), read by `PrimalNodes::set_speed`
+  (replaces the `BENCH_SKIP_SAME_SPEED` static; the runtime check of 532ae9a costs about 60 cycles at p1e-3).
+- `service.c`: lever id 14 = 211 (refused by images without feature 64); `oncore-lever-gate.nix`: lever 14 and fixed 14.
+
+Gates (commit 90d2f3c):
+
+| gate | result |
+|---|---|
+| `oncore-lever-gate` (six goldens; levers 0-14; fixed 10, 13, 14 libraries) | PASS |
+| adv-gate, PERSIST=1, fixed-14 request trace (`d9-bind-fin14-stripped.txt`), OPS_ONLY=1 | ADV GATES PASS, 16 of 16 ops-only |
+| 2,048-shot replays, ONCORE_LEVER=14, p1e-3 and p5e-3 | 0 mismatches, 0 status failures |
+| per-access trace split, all 50,000 shots of each set (`cmp_traces.py`) | PASS: shots below 13 defects (48,915 at p1e-3, 880 at p5e-3) equal lever 10's access trace; shots at or above 13 equal lever 13's (1,085 and 49,120) |
+| r5replay headline p50, p1e-3: lever 14 5,333 vs lever 10 5,161 (fixed 10 replay) | FAIL: +172 (the gate is within 5) |
+| r5replay headline p50, p5e-3: lever 14 28,202 vs lever 13 27,323 (fixed 13 replay) | FAIL: +879 (the gate is at or below lever 13) |
+
+Why the performance gates fail (measured, r5replay, 2,048 shots):
+- The split itself costs the plain path: lever 10 built from the same code (no skip instance, the decode generic) is
+  5,176 at p1e-3, +15 over 5,161.
+- With the skipping instance in the same function, the plain path costs about +200 at p1e-3 (the solve loop not
+  inlined; `obstacle_is_safe` not inlined, +110 cycles per shot). Forced inlining brought it to +172. Making the whole
+  decode body generic overflows ATCM by 148 bytes.
+- The skipping instance does not keep lever 13's speed at p5e-3: its solve is 26,373 cycles against 25,483 for lever 13
+  and 26,364 for lever 10 (its primal calls are not inlined as in the lever-13 build).
+- The runtime variant (static flag in `set_speed`, first commit 532ae9a): 5,221 at p1e-3, 27,609 at p5e-3.
+
+Projection. Rose per-shot data (not the model): a threshold at 13 gives p1e-3 p50 4,932 (= lever 10), mean -0.3 cycles;
+p5e-3 p50 27,005 (= lever 13), mean -259 cycles (-0.35 us at 737 MHz). Choosing lever 10 for p1e-3 and lever 13 for
+p5e-3 (one fixed firmware per p, no split) gives the same figures without any code change. A single firmware with the
+split gives no gain beyond that. Not adopted; the firmware is rooted as `roots/fixed-hybrid-K13` (ONCORE_LEVERS=14) and
+was not copied to rose, because its performance gates fail.
