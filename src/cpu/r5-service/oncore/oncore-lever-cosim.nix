@@ -67,7 +67,8 @@ base.overrideAttrs (old: {
     patch -d ../blossom-nostd -p1 < ${../../r5-service-rust/oncore-bench-primal.patch}
     patch -p1 < ${./oncore-lever-cosim.patch}
   '';
-  RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
+  # The skip code of lever 12 and 13 (cfg oncore_skip_same_speed) is in this build: the levers 12 and 13 runs need it.
+  RUSTFLAGS = "--cfg oncore_bench --cfg oncore_skip_same_speed " + old.RUSTFLAGS;
   checkPhase =
     old.checkPhase
     + ''

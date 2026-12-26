@@ -45,7 +45,8 @@ let
       patch -d ../blossom-nostd -p1 < ${../../r5-service-rust/oncore-bench-primal.patch}
       patch -p1 < ${./oncore-lever-model.patch}
     '';
-    RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
+    # The skip code of lever 12 and 13 (cfg oncore_skip_same_speed) is in this library: the levers 12 and 13 need it.
+    RUSTFLAGS = "--cfg oncore_bench --cfg oncore_skip_same_speed " + old.RUSTFLAGS;
   });
   # lever id -> feature bits (service.c oncore_lever_features). Bits: 1 skip-low, 2 keep-growth, 4 defer, 8 skip-final.
   features = [

@@ -28,7 +28,7 @@
          if self.is_blossom(node_index) {
              debug_assert!(
                  (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
-@@ -323,16 +337,37 @@
+@@ -323,16 +337,38 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -43,8 +43,9 @@
      ) {
 +        // Bench lever 12 (feature 64): the accelerator already holds this speed for the node (its vertices were set to
 +        // it, and only a set_speed, a set_blossom or an add of the node changes them, each of which leaves this state
-+        // as the node's), so the write is not issued.
-+        if unsafe { BENCH_SKIP_SAME_SPEED } && self.get_node(node_index).grow_state == Some(grow_state) {
++        // as the node's), so the write is not issued. Compiled only into the image with cfg oncore_skip_same_speed: the
++        // check costs the other levers a few cycles per match, so an image without the lever has none of it.
++        if cfg!(oncore_skip_same_speed) && unsafe { BENCH_SKIP_SAME_SPEED } && self.get_node(node_index).grow_state == Some(grow_state) {
 +            return;
 +        }
          self.get_node_mut(node_index).grow_state = Some(grow_state);
@@ -66,7 +67,7 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +380,11 @@
+@@ -345,8 +381,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -80,7 +81,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +399,9 @@
+@@ -361,6 +400,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -90,7 +91,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +431,10 @@
+@@ -390,7 +432,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -102,7 +103,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +442,9 @@
+@@ -398,6 +443,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();

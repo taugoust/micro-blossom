@@ -1474,6 +1474,13 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #else
 #define ONCORE_SKIP_FINAL_BUILT 1u
 #endif
+/* Levers 12 and 13 (feature 64, skip a set_speed the node already holds) need the skip code of the image (Rust cfg
+ * oncore_skip_same_speed); the plain image does not have it and refuses them. */
+#ifdef MICROBLOSSOM_ONCORE_NO_SKIP_SAME
+#define ONCORE_SKIP_SAME_BUILT 0u
+#else
+#define ONCORE_SKIP_SAME_BUILT 1u
+#endif
 static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {
     0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 16u, 3u, 19u, 51u, 64u, 83u};
 #ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
@@ -1515,6 +1522,7 @@ static void oncore_run(void) {
         oncore_lever_features[oncore_bench.lever] == ONCORE_LEVER_RESERVED ||
         (ONCORE_DEFER_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 4u) != 0u) ||
         (ONCORE_SKIP_FINAL_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & (8u | 16u)) != 0u) ||
+        (ONCORE_SKIP_SAME_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 64u) != 0u) ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
         (expected_offset & 3u) != 0u || expected_offset < 4u + shot_bytes ||
         expected_offset > ONCORE_SHOT_BYTES ||

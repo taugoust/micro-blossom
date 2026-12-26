@@ -1769,6 +1769,7 @@
               oncoreDefaultLever ? 0,
               oncoreNoDefer ? false,
               oncoreNoSkipFinal ? false,
+              oncoreSkipSame ? false,
             }:
             let
               spec = graphSpecById specId;
@@ -1808,6 +1809,7 @@
                 oncoreDefaultLever
                 oncoreNoDefer
                 oncoreNoSkipFinal
+                oncoreSkipSame
                 graphEntry
                 offloading
                 ;
@@ -1894,6 +1896,19 @@
                 # Lever 10 (levers 8 and 9: skip the final readout's reads, the high readout word first and the low
                 # word only where a conflict uses it, and no clear store per readout) is the default of the plain
                 # bench; ONCORE_LEVERS=0 opts out.
+                oncoreDefaultLever = 10;
+              })
+              # The plain bench with lever 12 and 13 (the skip of a set_speed the node already holds, feature 64): the same
+              # image with the skip code. Its lever 10 is the plain bench's; the skip code is not in the plain image.
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d9-oncore-skip-same";
+                specId = "circuit-level-d9";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-oncore-skip-same";
+                runnerBinary = "microblossom_circuit_d9_coprocessor";
+                rustService = true;
+                oncoreBench = true;
+                oncoreSkipSame = true;
                 oncoreDefaultLever = 10;
               })
               (mkR5ServiceDefinition {
@@ -2002,6 +2017,7 @@
                 (lib.optionalString definition.oncoreBench "--cfg oncore_bench")
               (lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) "--cfg oncore_no_defer")
               (lib.optionalString (definition.oncoreBench && definition.oncoreNoSkipFinal) "--cfg oncore_no_skip_final")
+              (lib.optionalString (definition.oncoreBench && definition.oncoreSkipSame) "--cfg oncore_skip_same_speed")
                 "-C target-cpu=cortex-r5"
                 "-C force-unwind-tables=no"
                 "-C relocation-model=static"
@@ -2574,7 +2590,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) " -DMICROBLOSSOM_ONCORE_NO_DEFER=1"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoSkipFinal) " -DMICROBLOSSOM_ONCORE_NO_SKIP_FINAL=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_OCM_TABLE_CACHED=1"} ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoDefer) " -DMICROBLOSSOM_ONCORE_NO_DEFER=1"}${lib.optionalString (definition.oncoreBench && definition.oncoreNoSkipFinal) " -DMICROBLOSSOM_ONCORE_NO_SKIP_FINAL=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreSkipSame) " -DMICROBLOSSOM_ONCORE_NO_SKIP_SAME=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_OCM_TABLE_CACHED=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
@@ -3681,6 +3697,8 @@
             r5FirmwareEntries."circuit-level-d9-offloading-oncore".firmware;
           "microblossom-circuit-level-d9-oncore-r5-service-firmware" =
             r5FirmwareEntries."circuit-level-d9-oncore".firmware;
+          "microblossom-circuit-level-d9-oncore-skip-same-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-oncore-skip-same".firmware;
         }
         // coyoteDriverPackages
       );
