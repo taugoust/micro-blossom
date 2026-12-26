@@ -419,10 +419,10 @@
     measurementRounds = 19;
     initializer = ../resources/graphs/stim-window/d5-r19-window5-p0.002.initializer.json;
     windowTable = ../resources/graphs/stim-window/d5-r19-window5-p0.002.window-table.json;
-    graphSha256 = "37dbd822a08aa3d7abbf56c47cdd73f315146bdda7b7202067c4ca66b28934cf";
-    vertexNum = 552;
+    graphSha256 = "2ffad36d9ba5083814eaa19104c2a229e0d32899e76c3367c49350e4d80b54d4";
+    vertexNum = 390;
     edgeNum = 1587;
-    virtualVertexNum = 192;
+    virtualVertexNum = 30;
   }
   {
     id = "stim-whole-d5";
@@ -433,9 +433,9 @@
     measurementRounds = 19;
     initializer = ../resources/graphs/stim-window/d5-r19-whole-p0.002.initializer.json;
     windowTable = ../resources/graphs/stim-window/d5-r19-whole-p0.002.window-table.json;
-    graphSha256 = "011a6e90ab6f3d8d37b70cf2bb9ea91c005063a69450d2fed738ca4caaeabb5c";
-    vertexNum = 360;
+    graphSha256 = "b43085de77431c690954b9168d5500cda85501ed8c094f9abc0433b886f8df89";
+    vertexNum = 260;
     edgeNum = 1085;
-    virtualVertexNum = 120;
+    virtualVertexNum = 20;
   }
 ]
