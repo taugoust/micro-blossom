@@ -141,7 +141,8 @@ def main():
             rec = dict(zip(WORD_FIELDS, words[k * len(WORD_FIELDS):(k + 1) * len(WORD_FIELDS)]))
             if k in exp_set:
                 expected_status += 1
-                expected_status_list.append(spec["first_shot"] + k)
+                st = spec["expected_statuses"][exp_local.index(k)]
+                expected_status_list.append({"shot": spec["first_shot"] + k, "status": st})
                 continue
             if rec["ops"] == 0:
                 rec["pre"] = 0  # empty shot: no stamp was taken (see the module docstring)
@@ -198,6 +199,9 @@ def main():
                          % (o["p50"], o["mean"], o["p99"], o["max"]))
     for line in lines_out:
         print(line)
+    if expected_status_list:
+        print("refused decodes (expected status, counted, not timed, not mismatches): " + ", ".join(
+            "shot %d status %d" % (e["shot"], e["status"]) for e in expected_status_list))
     for e in errors:
         print("ERROR " + e)
     if errors:

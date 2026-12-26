@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """A72 side of the on-core comparison: the same columns as oncore_parse.py, from an A72 decode log.
 
-  a72_compare.py DECODE.log SET_DIR OUT.json
+  a72_compare.py DECODE.log SET_DIR OUT.json [--separate SHOT:LABEL ...]
+
+--separate labels a shot whose result is shown apart from the columns (default: the offloading R5 refusal, shot
+11233 of p5e-3, labelled a72_reference_only: the A72 decode of it is reported, but it is excluded from the
+percentiles and counts, as the R5 bench excludes its refused decode).
 
 DECODE.log is the output of `microblossom-a72 ... decode cases.defects` (mb-run; use --repeat 1 for a set of
 50,000 shots: the first pass prints one A72_CASE line per shot, which is the one sample per shot the R5 bench
@@ -24,6 +28,8 @@ import math
 import re
 import sys
 
+DEFAULT_SEPARATE = ["11233:R5 offloading status 4 (refused decode); A72 label a72_reference_only"]
+
 
 def percentile(sorted_values, percent):
     if not sorted_values:
@@ -41,7 +47,12 @@ def main():
     ap.add_argument("log")
     ap.add_argument("set_dir")
     ap.add_argument("out")
+    ap.add_argument("--separate", action="append", default=None, help="SHOT:LABEL, repeatable")
     args = ap.parse_args()
+    separate = {}
+    for item in (args.separate if args.separate is not None else DEFAULT_SEPARATE):
+        shot, label = item.split(":", 1)
+        separate[int(shot)] = label
 
     counter_hz = 100_000_000
     cases = []
@@ -88,7 +99,7 @@ def main():
     errors = []
     if len(cases) != shots:
         errors.append("A72 printed %d A72_CASE lines, the set has %d shots" % (len(cases), shots))
-    empty_log = sum(1 for c in cases if c["empty"])
+    empty_log = sum(1 for c in cases if c["empty"])  # all shots, before the separated ones are removed
     if empty_log != empty_set:
         errors.append("A72 empty shots %d, set %d" % (empty_log, empty_set))
 
@@ -113,6 +124,8 @@ def main():
             },
         }
 
+    separated = [c for c in cases if c["index"] in separate]
+    cases = [c for c in cases if c["index"] not in separate]
     nonempty = [c for c in cases if not c["empty"]]
     out = {
         "source": args.log,
@@ -124,6 +137,8 @@ def main():
         "columns": {"all": group(cases), "nonempty": group(nonempty)},
         "empty": {"shots": empty_log, "fraction": round(empty_log / len(cases), 6)},
         "phase_columns": "not available: the A72 prints the decode span and the accesses only",
+        "separate": [{"shot": c["index"], "label": separate[c["index"]], "decode_span_ns": round(c["ticks"] * 1e9 / counter_hz),
+                      "reads": c["reads"], "writes": c["writes"], "empty": c["empty"]} for c in separated],
     }
     with open(args.out, "w") as f:
         json.dump(out, f, indent=1)
@@ -134,6 +149,9 @@ def main():
               % (g, d["shots"], d["decode_span_ns"]["p50"], d["decode_span_ns"]["p99"],
                  d["decode_span_ns"]["max"], a["32bit_total_p50"], a["32bit_total_mean"]))
     print("empty fraction %.4f (%d shots)" % (out["empty"]["fraction"], empty_log))
+    for c in out["separate"]:
+        print("separate: shot %d (%s): decode span %d ns, accesses reads=%d writes=%d (not in the columns)"
+              % (c["shot"], c["label"], c["decode_span_ns"], c["reads"], c["writes"]))
     for e in errors:
         print("ERROR " + e)
     sys.exit(1 if errors else 0)

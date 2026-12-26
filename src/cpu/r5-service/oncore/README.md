@@ -101,12 +101,39 @@ Expected outputs come from the hosted models (`src/cpu/r5-service/oncore/oncore_
 3. First 2,048 shots of each set, both variants: the model run with a fresh accelerator per shot (as the trace tool does)
    is identical to the shared-accelerator run used for the full set (`model/<p>/fresh2048-*.bin` vs `reuse2048-*.bin`).
    This checks the model's accelerator reuse. It does not check the firmware on those shots: that needs a rose run.
-4. **The worker's `expected.bin` does not match the model and is not used.** On p1e-3 it agrees with the model on 76 of
-   50,000 shots (count-prefixed convention; 68 edges-only). It contains 1,325 entries equal to the empty-correction CRC,
-   and 21,113 distinct values for 50,000 shots. On p5e-3 its `0xffffffff` status-4 marker is at index 22467, while
-   `expected-summary.json` and `expected.txt` give shot 11233; the model confirms 11233. The worker has been asked to fix
-   `expected.bin`. When it lands, every shot is to be cross-checked against the model (`oncore_pack.py model
-   --worker-expected`), and any difference reported. The model output is the reference meanwhile.
+4. **The Stim worker's `expected.bin` (delivered, `r5-stim-bench/README.md` §3, commit 60dec6b)**: 8-byte records per shot,
+   `u32` correction weight (fusion minimum) and `u32` CRC32 of the payload (u16 edge count, then edges); marker
+   `0xffffffff` for status 4. Our CRC convention is the same. `oncore_pack.py model --worker-expected` reads it as records
+   and compares every shot:
+
+   | set | variant | CRC equal | marker shots | differing shots | weight differs from the fusion minimum |
+   |---|---|---|---|---|---|
+   | p1e-3 | offloading | 50,000 | 0 | 0 | 0 |
+   | p1e-3 | plain | 49,998 | 0 | 2 (tie corrections) | 0 |
+   | p5e-3 | offloading | 49,999 | 1 (shot 11233) | 0 | 0 |
+   | p5e-3 | plain | 49,801 | 1 (shot 11233; the plain decodes it) | 199 (tie corrections) | 0 |
+
+   The worker's table is the offloading reference, so it matches our offloading expected output exactly. Plain and offloading
+   can choose different minimum-weight corrections on ties; for every shot both corrections have the fusion-blossom minimum
+   weight. Each variant's expected output is its own model output (the plain file is not the offloading one).
+
+   *Correction of an earlier note:* I had reported the worker's table as misaligned. That came from reading the file as a flat
+   `u32` array, not as the records the worker specifies. The table is not misaligned.
+
+**Refused shot 11233 (p5e-3)** (`r5-stim-bench/README.md` §4, confirmed here)
+
+- Offloading: status 4 (ACCELERATOR_INCOMPLETE) in the hosted model, 40 defects; `failures-offloading.json` lists it. The
+  bench expects status 4: the firmware's CRC for it is that of an empty correction (`expected-offloading.bin`), and it
+  counts as a refused decode. The parser reports it on its own line (`refused decodes (expected status, counted, not
+  timed, not mismatches): shot 11233 status 4`), and it is out of every timing column and percentile.
+- Plain: the plain model decodes it with status 0, 21 edges, weight 262 (= the fusion minimum; equal to the worker's README).
+  `expected-plain.bin` holds that output, and `failures-plain.json` is empty. **Whether the plain firmware also refuses it:**
+  the plain firmware has no pre-match completion (the refusal's source in the offloading build: `ComponentTooLarge` comes from
+  `prematch::complete`), and its hosted model, which runs the same Rust decoder, decodes it. So the plain firmware should not
+  refuse it. The rose run is the check: a status 4 on that shot in the plain run would show as a mismatch (the plain file
+  expects status 0) and fail its batch by index, so it cannot pass silently.
+- A72: `a72_compare.py` labels shot 11233 `R5 offloading status 4 (refused decode); A72 label a72_reference_only`. It reports
+  the A72 result separately if an A72 run exists, and excludes it from the A72 columns. No A72 decode of it has been run.
 
 ## 5. Parser: columns, expected statuses, the `pre` fix
 
@@ -224,7 +251,8 @@ buffer holds 98 KB).
 
 1. Rose runs of the Stim batches (§7): the first functional test of the Stim sets on the firmware, including the
    first 2,048 shots. Needs your approval.
-2. The worker's `expected.bin` fix; then the cross-check of all 50,000 shots against the model (§4.4).
+2. The worker's RTL co-simulation cross-check (5,000 shots per p, expected ~03:20 UTC; not waited for). The
+   expected outputs are already checked against the worker's `expected.bin` (§4.4).
 3. The A72 plain run on the Stim sets (§8) and an artifacts env for the bundle.
 4. The A72 offloading side (§8, blocked on the worker's decoder and image).
 5. The non-dry path of stage 8 has not been exercised on rose beyond the golden runs.

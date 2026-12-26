@@ -246,29 +246,48 @@ def cmd_model(args):
     for s in model:
         report["status_histogram"][str(s[0])] = report["status_histogram"].get(str(s[0]), 0) + 1
     if args.worker_expected:
-        # the Stim worker's table: CRC of the edges without the count word, 0xffffffff for status 4
+        # The Stim worker's expected.bin: u32 count, then 8-byte records per shot: u32 correction weight
+        # (fusion-blossom minimum), u32 CRC32 of the payload (u16 count, edges), 0xffffffff for status 4.
+        # Read as records (not as a flat u32 array).
         with open(args.worker_expected, "rb") as f:
             wd = f.read()
-        wc = list(struct.unpack_from("<%dI" % shots_count, wd, 4))
-        agree_plain = disagree = status4_agree = 0
-        disagreements = []
+        if struct.unpack_from("<I", wd, 0)[0] != shots_count or len(wd) != 4 + 8 * shots_count:
+            sys.exit("worker expected.bin: not %d records of 8 bytes" % shots_count)
+        weight = [struct.unpack_from("<II", wd, 4 + 8 * k)[0] for k in range(shots_count)]
+        wcrc = [struct.unpack_from("<II", wd, 4 + 8 * k)[1] for k in range(shots_count)]
+        graph_path = os.path.join(args.set, "graph.json")
+        edge_weight = None
+        if os.path.exists(graph_path):
+            with open(graph_path) as f:
+                edge_weight = [e["w"] for e in json.load(f)["weighted_edges"]]
+        equal = 0
+        marker = []
+        differ = []
+        weight_differ = []
         for i, (status, edges) in enumerate(model):
-            if status != 0:
-                if wc[i] == 0xFFFFFFFF:
-                    status4_agree += 1
-                else:
-                    disagreements.append(i)
+            if wcrc[i] == 0xFFFFFFFF:
+                marker.append(i)
+                if status == 0:
+                    differ.append(i)
                 continue
-            if zlib.crc32(struct.pack("<%dH" % len(edges), *edges)) & 0xFFFFFFFF == wc[i]:
-                agree_plain += 1
+            if status != 0:
+                differ.append(i)
+                continue
+            if crcs[i] == wcrc[i]:
+                equal += 1
             else:
-                disagreements.append(i)
+                differ.append(i)
+            if edge_weight is not None and sum(edge_weight[x] for x in edges) != weight[i]:
+                weight_differ.append(i)
         report["worker_crosscheck"] = {
-            "convention": "crc32 over the edges only (no count word)",
-            "complete_shots_equal": agree_plain,
-            "status_shots_marked_ffffffff": status4_agree,
-            "disagreeing_shots": len(disagreements),
-            "first_disagreements": disagreements[:20],
+            "layout": "records: u32 weight, u32 CRC32 (count-prefixed payload), marker 0xffffffff for status 4",
+            "crc_equal": equal,
+            "marker_shots": marker,
+            "status_shots_of_model": [i for i, (s0, _) in enumerate(model) if s0 != 0],
+            "differing_shots": len(differ),
+            "first_differing_shots": differ[:20],
+            "model_weight_differs_from_worker_weight": len(weight_differ),
+            "first_weight_differences": weight_differ[:20],
         }
     with open(os.path.join(args.out, "crosscheck-%s.json" % args.variant), "w") as f:
         json.dump(report, f, indent=1)
