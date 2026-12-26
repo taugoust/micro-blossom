@@ -107,7 +107,7 @@ Commit 48fdb48 (fixed-lever merge) and its tip:
 - Host lever gate (`oncore-lever-gate.nix`, six goldens): PASS at levers 0-11 and 12-13 with the skip-cfg library;
   the fixed lever-10 library equals lever 10 (operation counts included), the fixed lever-13 library equals lever 13 in
   edges and trace shape.
-- adv gate (`mover/adv-gate.sh`, `PERSIST=1`, `--rounds 1`): the plain runtime image passed 16 of 16 with the lever-0
+- adv gate (`mover/adv-gate.sh`, `PERSIST=1`): the plain runtime image passed 16 of 16 with the lever-0
   request trace (`d9-bind`). A fixed image runs its own lever on the request path, so its check uses the matching
   request trace with `OPS_ONLY=1` (the operation count differs; the gate90 check of each case is the pass condition):
   fixed lever 10 with `d9-bind-lever10.txt`, fixed lever 13 with the request trace of the fixed-13 library
