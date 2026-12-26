@@ -3,7 +3,7 @@
 
 One line per shot, the format of session.sh's latency phase (circuit_model.py latency-cases):
   <case id> <host-form request hex> <expected response hex>
-The host-form request has the destination endpoint and route version zeroed (the router stamps
+Shots the service answers with status 4 are skipped and listed. The host-form request has the destination endpoint and route version zeroed (the router stamps
 them); the response is the hosted R5 model's record for that request (round 1). Every response is
 checked as in make_expected.py before it is written.
 
@@ -39,11 +39,13 @@ def main(argv=None):
             f.write(f"{cid} {req.hex()}\n")
     responses = {}
     me.run_hosted(a.hosted, work, lambda cid, resp: responses.__setitem__(cid, resp))
-    lines = []
+    lines, skipped = [], []
     for k, defects in enumerate(cases):
         cid = f"s{k:06d}"
         resp = responses[cid]
-        me.check_shot(k, resp, defects, expected[k], edges, virtual, weights)
+        if me.check_shot(k, resp, defects, expected[k], edges, virtual, weights)["incomplete"]:
+            skipped.append(cid)  # status 4: the service refuses this shot; no correction to time
+            continue
         req = bytearray(requests[cid])
         req[32:36] = bytes(4)  # destination endpoint: stamped by the router
         req[40:44] = bytes(4)  # route version: stamped by the router
@@ -52,7 +54,7 @@ def main(argv=None):
         lines.append(f"{cid} {req.hex()} {resp.hex()}\n")
     a.out.write_text("".join(lines))
     work.unlink()
-    print(f"LATENCY_CASES set={a.set} shots={len(lines)} out={a.out}")
+    print(f"LATENCY_CASES set={a.set} shots={len(lines)} skipped_status4={skipped} out={a.out}")
     return 0
 
 

@@ -105,14 +105,23 @@ def run_hosted(hosted, requests_path, on_shot):
 
 
 def check_shot(k, resp, defects, expected_row, edges, virtual, weights):
-    """Returns the per-shot record, or raises ValueError naming the failed check."""
+    """Returns the per-shot record, or raises ValueError naming the failed check.
+
+    Status 4 (MICROBLOSSOM_DECODE_ACCELERATOR_INCOMPLETE) is a decoder capacity refusal, not a
+    fault: the record is valid and carries no correction, so the shot is recorded as incomplete.
+    """
     rec = r5.parse_response(resp)
     if not rec["magic_ok"] or rec["class"] != r5.CLASS_CORRECTION or rec["schema"] != r5.SCHEMA_RESULT:
         raise ValueError("record header")
-    if rec["status"] != 0:
-        raise ValueError(f"status {rec['status']}")
     if rec["graph_sha256"] != r5.GRAPH_SHA256 or not rec["padding_zero"]:
         raise ValueError("graph identity or padding")
+    if rec["status"] == r5.STATUS_ACCELERATOR_INCOMPLETE:
+        if rec["edges"]:
+            raise ValueError("status 4 with a correction")
+        return {"incomplete": True, "status": rec["status"], "weight": None, "crc": None,
+                "ops": rec["operations"], "edges": 0}
+    if rec["status"] != 0:
+        raise ValueError(f"status {rec['status']}")
     corr = rec["edges"]
     if any(e >= len(edges) for e in corr) or any(b <= a for a, b in zip(corr, corr[1:])):
         raise ValueError("edges not ascending and in range")
@@ -123,6 +132,8 @@ def check_shot(k, resp, defects, expected_row, edges, virtual, weights):
     if weight != want_match or weight != want_corr:
         raise ValueError(f"weight {weight} != fusion-blossom {want_match}")
     return {
+        "incomplete": False,
+        "status": 0,
         "weight": weight,
         "crc": zlib.crc32(r5.correction_payload(corr)) & 0xFFFFFFFF,
         "ops": rec["operations"],
@@ -212,30 +223,43 @@ def main(argv=None):
     failed = n - len(results)
     if failed:
         raise SystemExit(f"{failed} of {n} shots failed the hosted checks: {dict(failures)}")
-    rows = [results[k] for k in range(n)]
+    incomplete = sorted(k for k in range(n) if results[k]["incomplete"])
+    complete = [results[k] for k in range(n) if not results[k]["incomplete"]]
+    if any(r["crc"] == r5.INCOMPLETE_CRC for r in complete):
+        raise SystemExit("a correction CRC equals the incomplete marker; change the marker")
 
     blob = bytearray(struct.pack("<I", n))
-    for r in rows:
-        blob += struct.pack("<II", r["weight"], r["crc"])
+    for k in range(n):
+        r = results[k]
+        if r["incomplete"]:
+            blob += struct.pack("<II", expected[k][2], r5.INCOMPLETE_CRC)
+        else:
+            blob += struct.pack("<II", r["weight"], r["crc"])
     (a.set / "expected.bin").write_bytes(bytes(blob))
 
-    ops = np.array([r["ops"] for r in rows])
-    edge_counts = np.array([r["edges"] for r in rows])
-    weight_arr = np.array([r["weight"] for r in rows])
+    ops = np.array([results[k]["ops"] for k in range(n) if not results[k]["incomplete"]])
+    edge_counts = np.array([r["edges"] for r in complete])
+    weight_arr = np.array([r["weight"] for r in complete])
     summary = {
         "shots": n,
         "reference_expected_txt": "A72 format, serial fusion-blossom (microblossom_a72_reference expected)",
         "r5_model": "hosted d9 offloading service (service.c + Rust decoder, software accelerator)",
-        "shots_passing_all_checks": n,
-        "weight_equal_to_fusion_blossom": n,
-        "correction_syndrome_equal": n,
+        "shots_complete": len(complete),
+        "shots_incomplete_status4": len(incomplete),
+        "incomplete_shots": [{"shot": k, "defects": len(cases[k]), "fusion_weight": expected[k][2]}
+                             for k in incomplete],
+        "incomplete_marker": "expected.bin crc field 0xffffffff: status 4 (ACCELERATOR_INCOMPLETE), no correction",
+        "complete_shots_passing_all_checks": len(complete),
+        "weight_equal_to_fusion_blossom": len(complete),
+        "correction_syndrome_equal": len(complete),
         "operations": {"mean": float(ops.mean()), "p50": float(np.percentile(ops, 50)),
                        "p99": float(np.percentile(ops, 99)), "max": int(ops.max())},
         "correction_edges": {"mean": float(edge_counts.mean()), "max": int(edge_counts.max())},
         "weight": {"mean": float(weight_arr.mean()), "max": int(weight_arr.max())},
     }
     (a.set / "expected-summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    print(f"EXPECTED set={a.set} shots={n} all_checks=pass ops_mean={summary['operations']['mean']:.2f} "
+    print(f"EXPECTED set={a.set} shots={n} complete={len(complete)} incomplete_status4={len(incomplete)} "
+          f"ops_mean={summary['operations']['mean']:.2f} "
           f"ops_max={summary['operations']['max']} edges_max={summary['correction_edges']['max']}")
     return 0
 
