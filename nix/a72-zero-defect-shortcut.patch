@@ -1,0 +1,45 @@
+diff --git a/src/decode.rs b/src/decode.rs
+index e9e736e..9416a02 100644
+--- a/src/decode.rs
++++ b/src/decode.rs
+@@ -174,12 +174,15 @@ pub fn run(
+             let loaded = binding::access_counts();
+             counts.load = loaded - start;
+ 
+-            let (mut obstacle, _) = dual.find_obstacle();
+-            counts.obstacles += 1;
+-            while !obstacle.is_none() {
+-                primal.resolve(dual, obstacle);
+-                (obstacle, _) = dual.find_obstacle();
++            // zero-defect shortcut: an empty syndrome needs no accelerator access
++            if !defects.is_empty() {
++                let (mut obstacle, _) = dual.find_obstacle();
+                 counts.obstacles += 1;
++                while !obstacle.is_none() {
++                    primal.resolve(dual, obstacle);
++                    (obstacle, _) = dual.find_obstacle();
++                    counts.obstacles += 1;
++                }
+             }
+             let solved = binding::access_counts();
+             counts.solve = solved - loaded;
+@@ -244,11 +247,16 @@ pub fn run(
+             }
+             let decoded_time = timestamp();
+ 
+-            primal.reset();
+-            dual.reset();
++            // an empty syndrome leaves the accelerator reset: the previous decode ended with a reset
++            if !defects.is_empty() {
++                primal.reset();
++                dual.reset();
++            }
+             counts.reset = binding::access_counts() - solved;
+             // the reset is complete once its posted writes are
+-            binding::drain_writes();
++            if !defects.is_empty() {
++                binding::drain_writes();
++            }
+             let end_time = timestamp();
+             decode_ticks.push(decoded_time.wrapping_sub(start_time));
+             total_ticks.push(end_time.wrapping_sub(start_time));

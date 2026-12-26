@@ -432,6 +432,9 @@
           mkMicroblossomA72 =
             {
               supportOffloading,
+              # the decoder variant that decodes an empty syndrome without the
+              # accelerator (nix/a72-zero-defect-shortcut.patch)
+              zeroDefectShortcut ? false,
             }:
             a72CraneLib.buildPackage (
               {
@@ -467,6 +470,10 @@
                 };
               }
               // lib.optionalAttrs supportOffloading { SUPPORT_OFFLOADING = "1"; }
+              // lib.optionalAttrs zeroDefectShortcut {
+                pname = "microblossom-a72-zero-defect";
+                patches = [ ./nix/a72-zero-defect-shortcut.patch ];
+              }
             );
 
           microblossomA72SimTools = craneLib.buildPackage (
@@ -2297,6 +2304,14 @@
           microblossom-d3-sim-runner = microblossomD3SimRunner;
           microblossom-d3-golden-decode = d3GoldenDecode;
           microblossom-a72 = microblossomA72;
+          microblossom-a72-zero-defect = mkMicroblossomA72 {
+            supportOffloading = false;
+            zeroDefectShortcut = true;
+          };
+          microblossom-a72-offloading-zero-defect = mkMicroblossomA72 {
+            supportOffloading = true;
+            zeroDefectShortcut = true;
+          };
           microblossom-a72-sim-tools = microblossomA72SimTools;
           microblossom-a72-sim-e2e = microblossomA72SimE2e;
           microblossom-a72-accelerator-rtl = microblossomA72AcceleratorRtl;
