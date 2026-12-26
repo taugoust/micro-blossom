@@ -86,7 +86,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -718,6 +748,107 @@
+@@ -718,6 +748,116 @@
      }
  }
  
@@ -152,14 +152,23 @@
 +
 +/// True when no defect is matched-and-staying and no blossom grows or shrinks. A defect without a primal node is still
 +/// growing in the accelerator (primal nodes are created when a conflict names the node), so it blocks the skip.
++/// `hint`: the defect a previous check of this decode found not staying, checked first (it usually still is not), and
++/// the scan continues from it; the result does not depend on it.
 +#[inline(never)]
-+fn bench_no_growth(primal: &Primal, defect_count: usize) -> bool {
-+    let mut node = 0usize;
-+    while node < defect_count {
++fn bench_no_growth(primal: &Primal, defect_count: usize, hint: &mut usize) -> bool {
++    let start = if *hint < defect_count { *hint } else { 0 };
++    let mut node = start;
++    let mut checked = 0usize;
++    while checked < defect_count {
 +        if !staying(primal, node) {
++            *hint = node;
 +            return false;
 +        }
 +        node += 1;
++        if node == defect_count {
++            node = 0;
++        }
++        checked += 1;
 +    }
 +    let mut blossom = 0usize;
 +    while blossom < primal.nodes.count_blossoms {
@@ -194,7 +203,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -757,6 +888,12 @@
+@@ -757,6 +897,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -207,7 +216,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -785,6 +922,7 @@
+@@ -785,6 +931,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -215,14 +224,15 @@
      index = 0;
      while index < defect_count {
          // The defects were checked above (each below VERTEX_COUNT), and a defect's node is its
-@@ -803,8 +941,33 @@
+@@ -803,8 +950,34 @@
      prepare_defect_nodes(&mut workspace.primal, defect_count);
  
      let mut obstacle_count = 0u32;
 +    let skip_final_lever = !cfg!(oncore_no_skip_final) && workspace.dual.driver.driver.lever & (8 | 16) != 0;
++    let mut growing_hint = 0usize;
      loop {
 +        let skip_final = skip_final_lever
-+            && bench_no_growth(&workspace.primal, defect_count);
++            && bench_no_growth(&workspace.primal, defect_count, &mut growing_hint);
 +        if skip_final && unsafe { MICROBLOSSOM_BENCH_VERIFY } == 0 {
 +            // The loop ends without a find here, so a fault from the last resolve is reported here.
 +            if let Some(status) = workspace.dual.driver.driver.status() {
@@ -249,7 +259,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -833,6 +996,7 @@
+@@ -833,6 +1006,7 @@
          obstacle_count += 1;
      }
  
@@ -257,7 +267,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -875,6 +1039,7 @@
+@@ -875,6 +1049,7 @@
              correction_edges,
          );
      }
@@ -265,7 +275,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -898,6 +1063,7 @@
+@@ -898,6 +1073,7 @@
          );
      }
  
@@ -273,7 +283,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -911,8 +1077,9 @@
+@@ -911,8 +1087,9 @@
          }
      };
  
@@ -284,7 +294,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -924,6 +1091,7 @@
+@@ -924,6 +1101,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
