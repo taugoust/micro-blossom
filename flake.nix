@@ -14,6 +14,9 @@
     };
     qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-pl-mover&rev=081b68a1bd87981b0506a9fa12bd6a8996fb4179";
     qshell-r5-accepted.follows = "qshell";
+    # Readout record (opt-in, record image only): QShell 4fd2d61 on feat/r5-provider-readout-record, which contains
+    # the mover base 081b68a (and Coyote 2265114e, which contains 0f082673).
+    qshell-record.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-readout-record&rev=4fd2d61f2f206e2b6496817d304bcf8757a9c1e7";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider firmware with the PL packet mover (branch
     # feat/r5-provider-pl-mover), the same Coyote revision as the shell's. Only the R5
@@ -124,6 +127,7 @@
           qshellHostPackage = qshell.packages.${system}.qshell-host;
           qshellU280Shell = qshell.packages.${system}.qshell-u280-shell;
           qshellV80CoprocessorShell = qshell.packages.${system}.qshell-v80-r5-shell;
+          qshellRecordV80CoprocessorShell = inputs."qshell-record".packages.${system}.qshell-v80-r5-shell;
           acceptedR5Qshell = inputs."qshell-r5-accepted";
           acceptedR5Coyote = acceptedR5Qshell.inputs.coyote;
           acceptedR5CoyoteNix = acceptedR5Qshell.inputs."coyote-nix";
@@ -1136,10 +1140,31 @@
                   }' > "$fixture/manifest.json"
               '';
 
-          mkGraphRtl =
-            spec: fixture:
+          # The QShell application and RTL sources with the readout record patches (record image only).
+          recordQshellSources = pkgs.runCommand "microblossom-readout-record-qshell-sources" { nativeBuildInputs = [ pkgs.patch ]; } ''
+            mkdir -p "$out/src"
+            cp -R ${./src/qshell} "$out/src/qshell"
+            chmod -R u+w "$out"
+            cd "$out"
+            patch -p1 < ${./src/readout-record/coprocessor-application.patch}
+            patch -p1 < ${./src/readout-record/vfpga-top.patch}
+          '';
+          recordGraphSpec = lib.findFirst (spec: spec.id == "circuit-level-d9") null graphSpecs;
+          recordGraphHwSource = mkGraphQshellAppHwSourceWith true recordGraphSpec (
+            mkGraphQshellCore recordGraphSpec (
+              mkGraphRtlWith true recordGraphSpec (mkGraphFixture recordGraphSpec)
+            )
+          );
+          # The record image's accelerator generator: the same Scala sources with the readout record stream.
+          microblossomScalaReadoutRecord = microblossomScala.overrideAttrs (old: {
+            pname = "microblossom-scala-readout-record";
+            patches = (old.patches or [ ]) ++ [ ./src/readout-record/scala.patch ];
+          });
+          mkGraphRtlWith =
+            readoutRecord: spec: fixture:
             let
               timing = graphTiming spec;
+              scalaPackage = if readoutRecord then microblossomScalaReadoutRecord else microblossomScala;
             in
             pkgs.runCommand "microblossom-${spec.id}-rtl-v1"
               {
@@ -1155,7 +1180,7 @@
                 fixture=${fixture}/share/microblossom/fixtures/${spec.id}-v1
 
                 java -Xmx16G \
-                  -cp ${microblossomScala}/share/java/microblossom.jar \
+                  -cp ${scalaPackage}/share/java/microblossom.jar \
                   microblossom.MicroBlossomBusGenerator \
                   --graph "$fixture/graph.json" \
                   --output-dir "$TMPDIR/generated" \
@@ -1170,7 +1195,7 @@
                   --clock-divide-by 2 \
                   ${lib.optionalString (
                     timing.injectedRegisters != [ ]
-                  ) "--inject-registers ${lib.escapeShellArgs timing.injectedRegisters}"}
+                  ) "--inject-registers ${lib.escapeShellArgs timing.injectedRegisters}"}${lib.optionalString readoutRecord " --support-readout-push"}
 
                 test -s "$TMPDIR/generated/MicroBlossomBus.v"
                 rtl="$out/share/microblossom/rtl/${spec.id}-v1"
@@ -1195,6 +1220,8 @@
                     timing: $timing
                   }' > "$rtl/rtl-manifest.json"
               '';
+
+          mkGraphRtl = mkGraphRtlWith false;
 
           mkGraphQshellCore =
             spec: rtl:
@@ -1274,10 +1301,10 @@
                   }' > "$core/core-manifest.json"
               '';
 
-          mkGraphQshellAppHwSource =
-            spec: core:
+          mkGraphQshellAppHwSourceWith =
+            readoutRecord: spec: core:
             pkgs.runCommand "microblossom-${spec.id}-qshell-app-hw-source-v1" { } ''
-              cp -R ${./src/qshell/app}/. "$out"
+              cp -R ${if readoutRecord then "${recordQshellSources}/src/qshell/app" else "${./src/qshell/app}"}/. "$out"
               chmod -R u+w "$out"
               hdl="$out/src/microblossom/hdl"
               core=${core}/share/microblossom/qshell-core/${spec.id}-v1
@@ -1295,6 +1322,8 @@
               cp "$core/microblossom_schema.svh" "$hdl/"
               cp "$core/core-manifest.json" "$out/"
             '';
+
+          mkGraphQshellAppHwSource = mkGraphQshellAppHwSourceWith false;
 
           mkGraphHostDrivenHwSource =
             spec: core:
@@ -2930,21 +2959,25 @@
                   | sort | xargs sha256sum) > "$out/metadata/artifacts.sha256"
               '';
 
-          mkCircuitR5ApplicationEntry =
-            name:
+          mkCircuitR5ApplicationEntryWith =
+            readoutRecord: name:
             let
               service = r5FirmwareEntries.${name};
               inherit (service) spec outputPrefix runnerBinary;
-              baseHwSource = graphMatrix.${spec.id}.hwSource;
+              vfpgaTop = if readoutRecord then "${recordQshellSources}/src/qshell/app/src/microblossom-coprocessor/vfpga_top.svh" else "${./src/qshell/app/src/microblossom-coprocessor/vfpga_top.svh}";
+              applicationSv = if readoutRecord then "${recordQshellSources}/src/qshell/rtl/microblossom_coprocessor_application.sv" else "${./src/qshell/rtl/microblossom_coprocessor_application.sv}";
+              # the record image builds its application against the record QShell's Coyote (the shell's exact source)
+              coyoteSource = if readoutRecord then inputs."qshell-record".inputs.coyote else coyote;
+              baseHwSource = if readoutRecord then recordGraphHwSource else graphMatrix.${spec.id}.hwSource;
               hwSource = pkgs.runCommand "${outputPrefix}-qshell-coprocessor-app-hw-source" { } ''
                 cp -R ${baseHwSource}/. "$out"
                 chmod -R u+w "$out"
                 mkdir -p "$out/src/microblossom-coprocessor" "$out/metadata"
-                cp ${./src/qshell/app/src/microblossom-coprocessor/vfpga_top.svh} \
+                cp ${vfpgaTop} \
                   "$out/src/microblossom-coprocessor/vfpga_top.svh"
                 cp ${./src/qshell/rtl/microblossom_coprocessor_mmio.sv} \
                   "$out/src/microblossom/hdl/microblossom_coprocessor_mmio.sv"
-                cp ${./src/qshell/rtl/microblossom_coprocessor_application.sv} \
+                cp ${applicationSv} \
                   "$out/src/microblossom/hdl/microblossom_coprocessor_application.sv"
                 cp ${service.contractRoot}/graph-service-contract.json \
                   "$out/metadata/graph-service-contract.json"
@@ -2982,19 +3015,19 @@
               application = r5CoyoteNix.lib.mkCoyoteAppPackage {
                 inherit pkgs xilinxShareRoot;
                 tools = r5CoyoteTools;
-                coyoteRoot = coyote;
+                coyoteRoot = coyoteSource;
                 xilinxShell = doctor.xilinxShell;
                 inherit hwSource;
                 pname = "${outputPrefix}-qshell-v80-coprocessor-app";
                 board = "v80";
-                shellPackage = qshellV80CoprocessorShell;
+                shellPackage = if readoutRecord then qshellRecordV80CoprocessorShell else qshellV80CoprocessorShell;
                 cmakeFlags = [
-                  "-DCYT_DIR:PATH=${coyote}"
+                  "-DCYT_DIR:PATH=${coyoteSource}"
                   "-DSCLK_F:STRING=333"
                   "-DN_COPROCESSOR_PORTS:STRING=1"
                   "-DEN_V80_R5_PLATFORM:STRING=0"
                   "-DPCIE_GEN:STRING=5"
-                ];
+                ] ++ lib.optionals readoutRecord [ "-DEN_V80_R5_PROVIDER_MOVER_READOUT_RECORD:STRING=1" ];
                 implementation.resources.cores = 1;
                 provenance = {
                   application = "microblossom-${spec.id}-coprocessor-integration";
@@ -3101,6 +3134,8 @@
                 v80R5App
                 ;
             };
+          mkCircuitR5ApplicationEntry = mkCircuitR5ApplicationEntryWith false;
+          circuitD9ReadoutRecordEntry = mkCircuitR5ApplicationEntryWith true "circuit-level-d9";
           circuitR5Applications = lib.genAttrs [
             "circuit-level-d3"
             "circuit-level-d9"
@@ -3319,6 +3354,7 @@
           microblossom-circuit-level-d15-r5-link-map-experiment = d15R5LinkMapExperiment;
           microblossom-d3-v80-coprocessor-compatibility-bundle = d3CoprocessorCompatibilityBundle;
           microblossom-d3-v80-r5-app = d3V80R5App;
+          microblossom-circuit-level-d9-readout-record-v80-r5-app = circuitD9ReadoutRecordEntry.v80R5App;
           microblossom-d3-v80-r5-app-synth = d3QshellCoprocessorApp.coyoteTwoStage.stages.synth;
           microblossom-d3-v80-r5-app-routed = d3QshellCoprocessorApp.coyoteTwoStage.stages.routed;
           microblossom-d3-v80-r5-firmware = r5ServiceFirmware;
