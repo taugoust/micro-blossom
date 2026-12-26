@@ -119,7 +119,8 @@
           qshellV80CoprocessorShell = qshell.packages.${system}.qshell-v80-r5-shell;
           # Both transport options on: the short pull and the 512-bit request route (the QShell shell
           # with EN_V80_R5_PROVIDER_REQUEST_ROUTE=1 on top of the mover's short pull).
-          qshellV80CoprocessorRequestRouteShell = qshell.packages.${system}.qshell-v80-coprocessor-request-route-shell;
+          qshellV80CoprocessorRequestRouteShell =
+            qshell.packages.${system}.qshell-v80-coprocessor-request-route-shell;
           acceptedR5Qshell = inputs."qshell-r5-accepted";
           acceptedR5Coyote = acceptedR5Qshell.inputs.coyote;
           acceptedR5CoyoteNix = acceptedR5Qshell.inputs."coyote-nix";
