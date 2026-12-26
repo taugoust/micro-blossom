@@ -114,5 +114,5 @@ The default lever is still 10 (`MICROBLOSSOM_ONCORE_DEFAULT_LEVER`); select 13 t
 | p5e-3 | 31,573 / 33,582 | 30,714 / 32,530 | -859 / -1,052 cycles (solve p50 -948) |
 | p1e-3 | 5,802 / 6,034 | 5,805 / 5,989 | +3 / -45 cycles |
 
-Projected on the rose figures (7.31 and 40.08 µs p1e and p5e, plain headline): p5e-3 about 38.7-38.8 µs (about -1.3 µs);
+Projected on the rose figures (7.31 and 40.08 µs p1e and p5e, plain headline): p5e-3 about 38.7-38.9 µs (-1.2 to -1.4 µs, the p50 and mean deltas);
 p1e-3 about 7.31 µs (flat). These are model deltas applied to the rose baseline, not a rose run.
