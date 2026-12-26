@@ -323,7 +323,7 @@ The request: the R5 does 2-5 set_speed writes per decode where the A72 does 0-1.
 
 - Both decoders run the same primal code (`blossom-nostd/src/primal_module_embedded.rs`, `primal_nodes.rs`
   `set_speed`), and both drive the accelerator through `DualModuleStackless<DualDriverTracked<driver>>`. The A72's
-  `DualDriver` writes one instruction per `set_speed` (`embedded/src/dual_driver.rs:24-27`). So the set_speed count is
+  `DualDriver` writes one instruction per `set_speed` (`embedded/src/dual_driver.rs:23-24`). So the set_speed count is
   the same for the same obstacle sequence.
 - The A72 numbers I used earlier left out the reset. `decode.rs:44-48` (`PhaseCounts::total`) includes `reset`, and
   each per-case count in the README is that total. Counted with the reset, the A72 writes are: adds (one per defect),
