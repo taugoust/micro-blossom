@@ -1,12 +1,17 @@
 # Streams the shot batches of an on-core decode run through the Cortex-R5 #0 debug target, without
 # halting the core. Each batch: wait for the core to be idle or done, download the batch file into the
 # OCM bench buffer (dow -data), write the control words, set go = 1, poll state until 2 (done) or 3
-# (refused), then read the control counters and the per-shot results. One line per batch on stdout:
-#   BATCH <index> state=<s> shots=<n> mismatches=<m> status_failures=<f> first_bad=<i> probe=<p>
-#         probe_back=<q> pmu_start=<a> pmu_end=<b> words=<w0>,<w1>,...  (7 phase words per shot, shot order)
+# (refused), then read the control counters and the per-shot results. One line per batch and lever on
+# stdout:
+#   BATCH <index> batch=<b> lever=<l> state=<s> shots=<n> mismatches=<m> status_failures=<f> first_bad=<i>
+#         probe=<p> probe_back=<q> pmu_start=<a> pmu_end=<b> words=<w0>,<w1>,...  (8 words per shot, shot order)
+# Before the batches, one PROBE line per attribute variant (the access probe, ONCORE_MODE_PROBE):
+#   PROBE variant=<v> state=<s> status=<t> mpu_regions=<r> sctlr_before=<x> sctlr_after=<y> words=<72 words>
 # Placeholders: @CHANNEL@ (JTAG channel serial), @BENCH@ (oncore_bench address), @SHOTS@ (oncore_shots
 # address), @RESULT_WORDS@ (words per shot in results), @POLL_MS@ (poll interval), @BATCHES@ (list of
-# {file shots shot_bytes expected_offset} entries).
+# {file shots shot_bytes expected_offset batch} entries), @LEVERS@ (decode levers, each batch runs once per
+# lever, interleaved: lever 0 is the production decode), @PROBES@ (probe variants run before the batches; empty
+# for none).
 if {[catch {
  connect -url tcp:127.0.0.1:3123
  for {set i 0} {$i < 40} {incr i} {
@@ -23,42 +28,71 @@ if {[catch {
  set bench @BENCH@
  set shots_base @SHOTS@
  set results [expr {$bench + 64}]
+ set probe_block [expr {$bench + 0x8040}]
  set words_per_shot @RESULT_WORDS@
  # control word offsets (bytes): go 4, state 8, shots 12, shot_bytes 16, expected_offset 20,
- # mismatches 24, status_failures 28, first_bad 32, probe 36, probe_back 40, pmu_start 44, pmu_end 48
- set index 0
- foreach item {@BATCHES@} {
-  lassign $item file shots shot_bytes expected_offset
-  set st 0
+ # mismatches 24, status_failures 28, first_bad 32, probe 36, probe_back 40, pmu_start 44, pmu_end 48,
+ # mode 52, variant 56, lever 60
+ proc wait_done {bench} {
   for {set k 0} {$k < 200000} {incr k} {
    set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
-   if {$st == 0 || $st == 2} break
-   if {$st == 3} break
+   if {$st == 2 || $st == 3} { return $st }
    if {@POLL_MS@ > 0} { after @POLL_MS@ }
   }
-  if {$st != 0 && $st != 2} {
-   puts "BATCH $index state=$st shots=$shots mismatches=-1 status_failures=-1 first_bad=-1 probe=0 probe_back=-2 pmu_start=0 pmu_end=0 words="
-   break
+  return $st
+ }
+ set failed 0
+ foreach v {@PROBES@} {
+  for {set k 0} {$k < 200000} {incr k} {
+   set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
+   if {$st == 0 || $st == 2 || $st == 3} break
+   if {@POLL_MS@ > 0} { after @POLL_MS@ }
   }
-  dow -data $file $shots_base
-  mwr -force [expr {$bench + 12}] $shots
-  mwr -force [expr {$bench + 16}] $shot_bytes
-  mwr -force [expr {$bench + 20}] $expected_offset
-  set probe [expr {0x5a000000 + $index}]
-  mwr -force [expr {$bench + 36}] $probe
+  mwr -force [expr {$bench + 52}] 1
+  mwr -force [expr {$bench + 56}] $v
   mwr -force [expr {$bench + 4}] 1
-  set st 0
-  for {set k 0} {$k < 200000} {incr k} {
-   set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
-   if {$st == 2 || $st == 3} break
-   if {@POLL_MS@ > 0} { after @POLL_MS@ }
+  set st [wait_done $bench]
+  set pw [mrd -force -value $probe_block 72]
+  mwr -force [expr {$bench + 52}] 0
+  puts "PROBE variant=$v state=$st status=[lindex $pw 1] mpu_regions=[lindex $pw 7] sctlr_before=[lindex $pw 5] sctlr_after=[lindex $pw 6] words=[join $pw ,]"
+  if {$st != 2 || [lindex $pw 1] != 0} { set failed 1; break }
+ }
+ set index 0
+ if {!$failed} {
+  foreach item {@BATCHES@} {
+   lassign $item file shots shot_bytes expected_offset batch
+   foreach lever {@LEVERS@} {
+    set st 0
+    for {set k 0} {$k < 200000} {incr k} {
+     set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
+     if {$st == 0 || $st == 2} break
+     if {$st == 3} break
+     if {@POLL_MS@ > 0} { after @POLL_MS@ }
+    }
+    if {$st != 0 && $st != 2} {
+     puts "BATCH $index batch=$batch lever=$lever state=$st shots=$shots mismatches=-1 status_failures=-1 first_bad=-1 probe=0 probe_back=-2 pmu_start=0 pmu_end=0 words="
+     set failed 1
+     break
+    }
+    dow -data $file $shots_base
+    mwr -force [expr {$bench + 12}] $shots
+    mwr -force [expr {$bench + 16}] $shot_bytes
+    mwr -force [expr {$bench + 20}] $expected_offset
+    mwr -force [expr {$bench + 52}] 0
+    mwr -force [expr {$bench + 60}] $lever
+    set probe [expr {0x5a000000 + $index}]
+    mwr -force [expr {$bench + 36}] $probe
+    mwr -force [expr {$bench + 4}] 1
+    set st [wait_done $bench]
+    set ctl [mrd -force -value $bench 16]
+    set words [mrd -force -value $results [expr {$shots * $words_per_shot}]]
+    puts -nonewline "BATCH $index batch=$batch lever=$lever state=$st shots=$shots"
+    puts " mismatches=[lindex $ctl 6] status_failures=[lindex $ctl 7] first_bad=[lindex $ctl 8] probe=$probe probe_back=[lindex $ctl 10] pmu_start=[lindex $ctl 11] pmu_end=[lindex $ctl 12] words=[join $words ,]"
+    incr index
+    if {$st != 2} { set failed 1; break }
+   }
+   if {$failed} break
   }
-  set ctl [mrd -force -value $bench 16]
-  set words [mrd -force -value $results [expr {$shots * $words_per_shot}]]
-  puts -nonewline "BATCH $index state=$st shots=$shots"
-  puts " mismatches=[lindex $ctl 6] status_failures=[lindex $ctl 7] first_bad=[lindex $ctl 8] probe=$probe probe_back=[lindex $ctl 10] pmu_start=[lindex $ctl 11] pmu_end=[lindex $ctl 12] words=[join $words ,]"
-  incr index
-  if {$st != 2} break
  }
  disconnect
 } detail]} {puts stderr $detail; exit 1}

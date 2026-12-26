@@ -56,13 +56,20 @@ MAIN_LIST=$("$PY" -I "$ONC_LIB/oncore_pack.py" tcllist --manifest "$ONC/batches/
   || fail ONCORE "batch manifest unreadable"
 TOTAL_SHOTS=$("$PY" -I -c "import json,sys; print(json.load(open(sys.argv[1]))['total_shots'])" "$ONC/batches/manifest.json")
 BATCH_COUNT=$(ls "$ONC/batches"/batch-*.bin | wc -l)
-make_tcl() { # BATCH_LIST OUT
+# ONCORE_LEVERS: decode levers, each batch runs once per lever (default 0, the production decode; 0 1 runs
+# the bench lever in the same session, interleaved per batch). ONCORE_PROBE_VARIANTS: window attribute variants
+# of the access probe (0 1 2 3), run after the smoke gate and before the timed batches; empty for none.
+ONC_LEVERS=${ONCORE_LEVERS:-0}
+ONC_PROBES=${ONCORE_PROBE_VARIANTS:-}
+make_tcl() { # BATCH_LIST OUT [PROBES] [LEVERS]
   sed -e "s|@CHANNEL@|$BOARD_JTAG_CHANNEL|" -e "s|@BENCH@|$ONC_BENCH|" -e "s|@SHOTS@|$ONC_SHOTS|" \
       -e "s|@RESULT_WORDS@|8|" -e "s|@POLL_MS@|${ONCORE_POLL_MS:-0}|g" -e "s|@BATCHES@|$1|" \
+      -e "s|@PROBES@|${3:-}|" -e "s|@LEVERS@|${4:-$ONC_LEVERS}|" \
       "$ONC_LIB/oncore-run.tcl.in" > "$2"
 }
 make_tcl "$SMOKE_LIST" "$ONC/smoke.tcl"
 make_tcl "$MAIN_LIST" "$ONC/run.tcl"
+make_tcl "" "$ONC/probe.tcl" "$ONC_PROBES" 0
 if [ "$DRY" = 1 ]; then
   result ONCORE DRY "smoke gate (${ONCORE_SMOKE_SHOTS:-6} shots), then $TOTAL_SHOTS shots in $BATCH_COUNT batches (bench $ONC_BENCH, shots $ONC_SHOTS); oncore/smoke.tcl, oncore/run.tcl PLANNED"
   DECODE_OK=1; LATENCY_OK=1
@@ -75,6 +82,15 @@ else
     result ONCORE_SMOKE PASS "probe read back in the smoke batch; smoke shots byte-exact (oncore/smoke.json)"
   else
     result ONCORE_SMOKE FAIL "$(head -c 400 "$ONC/smoke.parse.log")"
+  fi
+  if [ "$ONC_GATE" = 1 ] && [ -n "$ONC_PROBES" ]; then
+    hw "$TOOL_XSDB" "$ONC/probe.tcl" > "$ONC/probe.log" 2>&1 || fail ONCORE "xsdb probe run failed (oncore/probe.log)"
+    if "$PY" -I "$ONC_LIB/oncore_probe.py" "$ONC/probe.log" "$ONC/probe.json" --mhz "${ONCORE_MHZ:-737}" \
+        > "$ONC/probe.parse.log" 2>&1; then
+      result ONCORE_PROBE PASS "access probe variants $ONC_PROBES; SCTLR restored (oncore/probe.json)"
+    else
+      result ONCORE_PROBE FAIL "$(head -c 400 "$ONC/probe.parse.log")"; ONC_GATE=0
+    fi
   fi
   if [ "$ONC_GATE" = 1 ]; then
     hw "$TOOL_XSDB" "$ONC/run.tcl" > "$ONC/run.log" 2>&1 || fail ONCORE "xsdb batch run failed (oncore/run.log)"

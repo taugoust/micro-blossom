@@ -173,13 +173,13 @@ def cmd_smoke(args):
 
 
 def cmd_tcllist(args):
-    """The xsdb batch list: one {file shots shot_bytes expected_offset} item per batch."""
+    """The xsdb batch list: one {file shots shot_bytes expected_offset batch} item per batch (batch: manifest index)."""
     with open(args.manifest) as f:
         manifest = json.load(f)
     items = []
-    for b in manifest["batches"]:
-        items.append("{%s %d %d %d}" % (os.path.join(args.dir, b["file"]), b["shots"], b["shot_bytes"],
-                                        b["expected_offset"]))
+    for index, b in enumerate(manifest["batches"]):
+        items.append("{%s %d %d %d %d}" % (os.path.join(args.dir, b["file"]), b["shots"], b["shot_bytes"],
+                                           b["expected_offset"], index))
     print(" ".join(items))
 
 

@@ -1406,7 +1406,9 @@ struct oncore_block {
     uint32_t probe_back;       /* core: copy of probe, written by the core (OCM write check) */
     uint32_t pmu_start;        /* core: PMU cycle counter at the start of the batch */
     uint32_t pmu_end;          /* core: PMU cycle counter at the end of the batch */
-    uint32_t reserved[3];
+    uint32_t mode;             /* host: ONCORE_MODE_BATCH decodes the batch; ONCORE_MODE_PROBE runs the access probe */
+    uint32_t variant;          /* host (probe): window attribute variant, ONCORE_PROBE_VARIANT_* */
+    uint32_t lever;            /* host (batch): ONCORE_LEVER_PRODUCTION or ONCORE_LEVER_SKIP_LOW */
     uint32_t results[ONCORE_BATCH_SHOTS][ONCORE_RESULT_WORDS];
 };
 
@@ -1423,6 +1425,12 @@ static inline uintptr_t oncore_base_address(void) {
 #define oncore_shots ((uint8_t *)(oncore_base_address() + ONCORE_SHOT_OFFSET))
 
 extern uint32_t MICROBLOSSOM_BENCH_STAMPS[6];
+extern uint32_t MICROBLOSSOM_BENCH_LEVER;
+
+#define ONCORE_MODE_BATCH 0u
+#define ONCORE_MODE_PROBE 1u
+#define ONCORE_LEVER_PRODUCTION 0u
+#define ONCORE_LEVER_SKIP_LOW 1u
 
 static uint32_t oncore_crc32_update(uint32_t crc, const uint8_t *bytes, size_t length) {
     size_t i;
@@ -1455,6 +1463,7 @@ static void oncore_run(void) {
     oncore_bench.probe_back = oncore_bench.probe;
     if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
+        oncore_bench.lever > ONCORE_LEVER_SKIP_LOW ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
         (expected_offset & 3u) != 0u || expected_offset < 4u + shot_bytes ||
         expected_offset > ONCORE_SHOT_BYTES ||
@@ -1464,6 +1473,7 @@ static void oncore_run(void) {
         return;
     }
 
+    MICROBLOSSOM_BENCH_LEVER = oncore_bench.lever;
     oncore_bench.pmu_start = service_cycles();
     for (i = 0u; i < shots; ++i) {
         const uint8_t *shot = oncore_shots + 4u + offset;
@@ -1529,6 +1539,285 @@ static void oncore_run(void) {
     oncore_bench.mismatches = mismatches;
     oncore_bench.status_failures = status_failures;
     oncore_bench.first_bad = first_bad;
+    oncore_bench.state = ONCORE_STATE_DONE;
+    oncore_bench.go = 0u;
+}
+
+/* ---- Access probe (ONCORE_MODE_PROBE) ----
+ * Times the accelerator accesses of the direct window with the PMU: ONCORE_PROBE_REPS repetitions of
+ * ONCORE_PROBE_PER_REP iterations per case, in oncore_probe (after the results). Every access is one the decoder
+ * already makes in this state, at the same window offset: loads of the information words (0x000, 0x008, the
+ * decoder's verify) and 16- or 32-bit stores of zero to the clear-growth register (0x018, which the decoder
+ * writes after every plain readout). The clear changes nothing while the accumulated growth is zero, and the
+ * decoder leaves it zero after each readout, so the probe runs on a state the decoder itself produces. The
+ * probe never reads a readout word (0x028, 0x030: a read starts a find), never writes the instruction (0x010)
+ * or the maximum growth (0x020), and never stores 64 bits (0x01c is not a register of the bus, so a 64-bit
+ * store to 0x018 would also write there). The attribute variants set the MPU region that covers the window
+ * (ONCORE_PROBE_REGION, 8 KiB at RPU_DIRECT_BASE) for the run only; SCTLR and the region are restored after. */
+#define ONCORE_PROBE_MAGIC UINT32_C(0x50524f42)
+#define ONCORE_PROBE_OFFSET UINT32_C(0x8040)
+#define ONCORE_PROBE_CASES 16u
+#define ONCORE_PROBE_REPS 8u
+#define ONCORE_PROBE_PER_REP 32u
+#define ONCORE_PROBE_REGION 11u
+#define ONCORE_PROBE_VARIANTS 4u
+#define ONCORE_PROBE_VERSION UINT32_C(0x240123c0)
+
+struct oncore_probe_case {
+    uint32_t total;    /* core: PMU cycles of all repetitions */
+    uint32_t best;     /* core: PMU cycles of the fastest repetition */
+    uint32_t ops;      /* core: window accesses per iteration (0 for the empty baseline) */
+    uint32_t reserved;
+};
+
+struct oncore_probe_block {
+    uint32_t magic;          /* core: ONCORE_PROBE_MAGIC once the probe ran */
+    uint32_t status;         /* core: 0 ok, 1 refused (variant or MPU regions), 2 version check failed */
+    uint32_t variant;        /* core: the variant run (0 default map, 1 Strongly-ordered, 2 Shareable Device, 3 Normal NC) */
+    uint32_t reps;           /* core: ONCORE_PROBE_REPS */
+    uint32_t per_rep;        /* core: ONCORE_PROBE_PER_REP */
+    uint32_t sctlr_before;   /* core: SCTLR before the run */
+    uint32_t sctlr_after;    /* core: SCTLR after the run (equal to sctlr_before) */
+    uint32_t mpu_regions;    /* core: MPUIR data regions */
+    struct oncore_probe_case cases[ONCORE_PROBE_CASES];
+};
+
+#define oncore_probe (*(volatile struct oncore_probe_block *)(oncore_base_address() + ONCORE_PROBE_OFFSET))
+
+/* Cases (index: window accesses per iteration):
+ *  0 empty loop (baseline, 0)        1 LDR 0x000 (1)           2 LDR 0x008 (1)          3 LDRD 0x000 (1)
+ *  4 LDRD 0x008 (1)                  5 STRH 0 0x018 (1)        6 STR 0 0x018 (1)        7 LDR 0x000 + LDR 0x008 (2)
+ *  8 LDRD 0x000 + LDRD 0x008 (2)     9 STR + STR 0x018 (2)     10 STR 0x018, LDR 0x000 (2, store then read)
+ * 11 LDR 0x000, STR 0x018 (2, read then store)   12 STR 0x018, DSB (1, the barrier after a store)
+ * 13 STR 0x018, DSB, LDR 0x000 (2)  14 four STR 0x018 (4)  15 four LDR 0x000 (4) */
+static const uint8_t oncore_probe_ops[ONCORE_PROBE_CASES] = {
+    0u, 1u, 1u, 1u, 1u, 1u, 1u, 2u, 2u, 2u, 2u, 2u, 1u, 2u, 4u, 4u};
+
+static inline __attribute__((always_inline)) uint32_t probe_ldr32(uintptr_t address) {
+    uint32_t value;
+    __asm__ volatile("ldr %0, [%1]" : "=r"(value) : "r"(address) : "memory");
+    return value;
+}
+
+static inline __attribute__((always_inline)) uint64_t probe_ldrd(uintptr_t address) {
+    uint64_t value;
+    __asm__ volatile("ldrd %Q0, %R0, [%1]" : "=r"(value) : "r"(address) : "memory");
+    return value;
+}
+
+static inline __attribute__((always_inline)) void probe_str32(uintptr_t address, uint32_t value) {
+    __asm__ volatile("str %0, [%1]" : : "r"(value), "r"(address) : "memory");
+}
+
+static inline __attribute__((always_inline)) void probe_strh(uintptr_t address, uint32_t value) {
+    __asm__ volatile("strh %0, [%1]" : : "r"(value), "r"(address) : "memory");
+}
+
+static inline __attribute__((always_inline)) void probe_dsb(void) {
+    __asm__ volatile("dsb" : : : "memory");
+}
+
+static uint32_t oncore_probe_rep(uint32_t kase) {
+    const uintptr_t info0 = RPU_ACCELERATOR_BASE + UINT32_C(0x000);
+    const uintptr_t info1 = RPU_ACCELERATOR_BASE + UINT32_C(0x008);
+    const uintptr_t clear = RPU_ACCELERATOR_BASE + UINT32_C(0x018);
+    uint32_t i;
+    uint32_t start;
+    uint32_t end;
+
+    start = service_cycles();
+    switch (kase) {
+    case 0u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            __asm__ volatile("" : : : "memory");
+        }
+        break;
+    case 1u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldr32(info0);
+        }
+        break;
+    case 2u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldr32(info1);
+        }
+        break;
+    case 3u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldrd(info0);
+        }
+        break;
+    case 4u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldrd(info1);
+        }
+        break;
+    case 5u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_strh(clear, 0u);
+        }
+        break;
+    case 6u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+        }
+        break;
+    case 7u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldr32(info0);
+            (void)probe_ldr32(info1);
+        }
+        break;
+    case 8u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldrd(info0);
+            (void)probe_ldrd(info1);
+        }
+        break;
+    case 9u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+            probe_str32(clear, 0u);
+        }
+        break;
+    case 10u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+            (void)probe_ldr32(info0);
+        }
+        break;
+    case 11u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldr32(info0);
+            probe_str32(clear, 0u);
+        }
+        break;
+    case 12u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+            probe_dsb();
+        }
+        break;
+    case 13u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+            probe_dsb();
+            (void)probe_ldr32(info0);
+        }
+        break;
+    case 14u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            probe_str32(clear, 0u);
+            probe_str32(clear, 0u);
+            probe_str32(clear, 0u);
+            probe_str32(clear, 0u);
+        }
+        break;
+    case 15u:
+        for (i = 0u; i < ONCORE_PROBE_PER_REP; ++i) {
+            (void)probe_ldr32(info0);
+            (void)probe_ldr32(info0);
+            (void)probe_ldr32(info0);
+            (void)probe_ldr32(info0);
+        }
+        break;
+    default:
+        break;
+    }
+    end = service_cycles();
+    return end - start;
+}
+
+static uint32_t probe_read_sctlr(void) {
+    uint32_t value;
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(value));
+    return value;
+}
+
+static void probe_write_sctlr(uint32_t value) {
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" : : "r"(value) : "memory");
+    __asm__ volatile("dsb" : : : "memory");
+    __asm__ volatile("isb" : : : "memory");
+}
+
+/* One MPU data region (ARMv7-R PMSA): base (DRBAR), size and enable (DRSR), attributes (DRACR). */
+static void probe_mpu_region(uint32_t base, uint32_t size_enable, uint32_t attributes) {
+    __asm__ volatile("mcr p15, 0, %0, c6, c2, 0" : : "r"(ONCORE_PROBE_REGION) : "memory");
+    __asm__ volatile("mcr p15, 0, %0, c6, c1, 0" : : "r"(base) : "memory");
+    __asm__ volatile("mcr p15, 0, %0, c6, c1, 2" : : "r"(size_enable) : "memory");
+    __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" : : "r"(attributes) : "memory");
+    __asm__ volatile("dsb" : : : "memory");
+    __asm__ volatile("isb" : : : "memory");
+}
+
+/* DRACR for the variant: AP 011 (full access), XN 0; TEX, C, B, S as named. */
+static uint32_t oncore_probe_attributes(uint32_t variant) {
+    switch (variant) {
+    case 1u:
+        return UINT32_C(0x300); /* Strongly-ordered: TEX 000, C 0, B 0 */
+    case 2u:
+        return UINT32_C(0x305); /* Shareable Device: TEX 000, C 0, B 1, S 1 */
+    case 3u:
+        return UINT32_C(0x30c); /* Normal non-cacheable, shareable: TEX 001, C 0, B 0, S 1 */
+    default:
+        return 0u;
+    }
+}
+
+static void oncore_probe_run(void) {
+    const uint32_t variant = oncore_bench.variant;
+    const uint32_t sctlr_before = probe_read_sctlr();
+    uint32_t mpu_regions = 0u;
+    uint32_t status = 0u;
+    uint32_t kase;
+    uint32_t rep;
+
+    oncore_bench.state = ONCORE_STATE_RUNNING;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 4" : "=r"(mpu_regions));
+    mpu_regions = (mpu_regions >> 8) & 0xffu;
+    oncore_probe.magic = ONCORE_PROBE_MAGIC;
+    oncore_probe.status = 0u;
+    oncore_probe.variant = variant;
+    oncore_probe.reps = ONCORE_PROBE_REPS;
+    oncore_probe.per_rep = ONCORE_PROBE_PER_REP;
+    oncore_probe.sctlr_before = sctlr_before;
+    oncore_probe.sctlr_after = sctlr_before;
+    oncore_probe.mpu_regions = mpu_regions;
+    for (kase = 0u; kase < ONCORE_PROBE_CASES; ++kase) {
+        oncore_probe.cases[kase].total = 0u;
+        oncore_probe.cases[kase].best = UINT32_C(0xffffffff);
+        oncore_probe.cases[kase].ops = oncore_probe_ops[kase];
+        oncore_probe.cases[kase].reserved = 0u;
+    }
+    if (variant >= ONCORE_PROBE_VARIANTS || (variant != 0u && mpu_regions <= ONCORE_PROBE_REGION)) {
+        oncore_probe.status = 1u;
+        oncore_refuse();
+        return;
+    }
+
+    if (variant != 0u) {
+        /* 8 KiB region at RPU_DIRECT_BASE (size field 12, enable), background map for privileged accesses. */
+        probe_mpu_region((uint32_t)RPU_DIRECT_BASE, UINT32_C(0x19), oncore_probe_attributes(variant));
+        probe_write_sctlr(sctlr_before | (UINT32_C(1) << 17) | UINT32_C(1));
+    }
+    if (probe_ldr32(RPU_ACCELERATOR_BASE + UINT32_C(0x000)) != ONCORE_PROBE_VERSION) {
+        status = 2u;
+    }
+    for (kase = 0u; status == 0u && kase < ONCORE_PROBE_CASES; ++kase) {
+        for (rep = 0u; rep < ONCORE_PROBE_REPS; ++rep) {
+            const uint32_t cycles = oncore_probe_rep(kase);
+            oncore_probe.cases[kase].total += cycles;
+            if (cycles < oncore_probe.cases[kase].best) {
+                oncore_probe.cases[kase].best = cycles;
+            }
+        }
+    }
+    if (variant != 0u) {
+        probe_mpu_region((uint32_t)RPU_DIRECT_BASE, 0u, 0u);
+        probe_write_sctlr(sctlr_before);
+    }
+    oncore_probe.sctlr_after = probe_read_sctlr();
+    oncore_probe.status = status;
     oncore_bench.state = ONCORE_STATE_DONE;
     oncore_bench.go = 0u;
 }
@@ -1673,7 +1962,13 @@ enum microblossom_service_step_result microblossom_service_step(
         oncore_bench.magic = ONCORE_MAGIC;
     }
     if (oncore_bench.go == 1u) {
-        oncore_run();
+        if (oncore_bench.mode == ONCORE_MODE_PROBE) {
+            oncore_probe_run();
+        } else if (oncore_bench.mode == ONCORE_MODE_BATCH) {
+            oncore_run();
+        } else {
+            oncore_refuse();
+        }
         return MICROBLOSSOM_SERVICE_WAITING;
     }
 #endif
