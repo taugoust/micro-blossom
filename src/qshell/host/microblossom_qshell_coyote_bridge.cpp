@@ -1,3 +1,5 @@
+#include <coyote/cRequestWindow.hpp>
+#include <coyote/cResidentServiceControl.hpp>
 #include <coyote/cThread.hpp>
 #include <qshell/qshell_abi_generated.hpp>
 
@@ -34,6 +36,13 @@ constexpr std::size_t packet_storage_bytes = 4096;
 constexpr std::size_t max_packet_beats = packet_storage_bytes / beat_bytes;
 constexpr std::size_t mbq_payload_bytes = 64;
 constexpr std::size_t default_response_bytes = header_bytes + mbq_payload_bytes;
+// Opt-in host request window (MICROBLOSSOM_REQUEST_WINDOW=1): a request of up to one window
+// is posted to the R5 provider instead of one H2C read. The provider's feature word (0x158)
+// sits at 0x2000 in the resident-service aperture; bit 4 is the request window.
+constexpr std::size_t request_window_max_bytes = 1024;
+constexpr std::uint32_t request_window_stream = 1;
+constexpr std::uint64_t provider_features_offset = 0x2000 + 0x158;
+constexpr std::uint64_t provider_feature_request_window = std::uint64_t{1} << 4;
 
 static_assert(beat_bytes == 64);
 static_assert(packet_storage_bytes == max_packet_beats * beat_bytes);
@@ -531,6 +540,31 @@ int run_latency(const std::string &graph, const std::vector<latency_case> &cases
   return 0;
 }
 
+// The Coyote thread with the device descriptor, which the request window maps.
+class device_thread : public coyote::cThread {
+public:
+  using coyote::cThread::cThread;
+  int device_fd() const { return fd; }
+};
+
+// The request window of vFPGA device `device_fd`, or null when the option is off, the shell
+// does not report the window, or the driver does not map it. Any error keeps the H2C path.
+volatile std::uint8_t *open_request_window(int device_fd) {
+  const char *flag = std::getenv("MICROBLOSSOM_REQUEST_WINDOW");
+  if (flag == nullptr || std::string(flag) != "1") {
+    return nullptr;
+  }
+  try {
+    coyote::cResidentServiceControl control;
+    if ((control.read(provider_features_offset) & provider_feature_request_window) == 0) {
+      return nullptr;
+    }
+    return coyote::mapRequestWindow(device_fd);
+  } catch (const std::exception &) {
+    return nullptr;
+  }
+}
+
 class bridge {
 public:
   bridge(std::int32_t vfpga_id, std::chrono::milliseconds timeout,
@@ -540,13 +574,14 @@ public:
         poll_interval_(poll_interval),
         normal_response_shape_(shape_for_bytes(expected_response_bytes)),
         memory_(nullptr), rx_shape_{}, rx_beat_(0), rx_cached_(false),
-        poisoned_(false) {
+        poisoned_(false), request_window_(nullptr) {
     memory_ = reinterpret_cast<std::uint8_t *>(thread_.getMem(
         {coyote::CoyoteAllocType::HPF, 2 * packet_storage_bytes}));
     if (memory_ == nullptr) {
       throw std::runtime_error("failed to allocate Coyote huge-page buffer");
     }
     std::memset(memory_, 0, 2 * packet_storage_bytes);
+    request_window_ = open_request_window(thread_.device_fd());
     if (const char *path = std::getenv("MICROBLOSSOM_HOP_CSV")) {
       hop_csv_path_ = path;
       hops_.reserve(1u << 16);
@@ -629,7 +664,9 @@ public:
     }
     try {
       const auto start = std::chrono::steady_clock::now();
-      send_record(request);
+      if (!send_request_window(request)) {
+        send_record(request);
+      }
       const auto h2c_done = std::chrono::steady_clock::now();
       receive_record();
       const auto c2h_done = std::chrono::steady_clock::now();
@@ -652,7 +689,7 @@ public:
   }
 
 private:
-  coyote::cThread thread_;
+  device_thread thread_;
   std::chrono::milliseconds timeout_;
   std::chrono::microseconds poll_interval_;
   packet_shape normal_response_shape_;
@@ -662,6 +699,7 @@ private:
   std::size_t rx_beat_;
   bool rx_cached_;
   bool poisoned_;
+  volatile std::uint8_t *request_window_;
   std::string hop_csv_path_;
   std::vector<std::array<std::uint64_t, 3>> hops_;
   std::chrono::steady_clock::time_point c2h_posted_{};
@@ -672,6 +710,16 @@ private:
     if (poisoned_ || tx_.poisoned()) {
       throw std::runtime_error("QShell bridge link is poisoned; reconnect required");
     }
+  }
+
+  // Posts a request of up to one window: its beats, then the doorbell. Returns false, with
+  // nothing written, when the window is not open or the request does not fit; the caller
+  // then reads the record over H2C.
+  bool send_request_window(const std::vector<std::uint8_t> &record) {
+    static_cast<void>(shape_for_bytes(record.size()));
+    return request_window_ != nullptr && record.size() <= request_window_max_bytes &&
+           coyote::sendRequestWindow(request_window_, record.data(), record.size(),
+                                     request_window_stream);
   }
 
   void send_record(const std::vector<std::uint8_t> &record) {
