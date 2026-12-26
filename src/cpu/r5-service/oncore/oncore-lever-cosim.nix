@@ -28,6 +28,11 @@ let
   packages = flake.packages.${system};
   pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
   base = packages."microblossom-circuit-level-d9-r5-rtl-cosim";
+  # the Stim shot file, copied into the store (a plain string path is not visible to the build)
+  shotsFile = builtins.path {
+    path = /. + stimShots;
+    name = "stim-shots.bin";
+  };
   leverRun = lever: ''
     export MICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} MICROBLOSSOM_BENCH_VERIFY=0
     export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-lever${toString lever}"
@@ -49,7 +54,7 @@ base.overrideAttrs (old: {
     + ''
 
       # The lever runs. The base run above is lever 0 with the production decode; its environment is kept.
-      export MICROBLOSSOM_R5_COSIM_SHOTS=${stimShots} MICROBLOSSOM_R5_COSIM_SHOT_LIMIT=${stimLimit}
+      export MICROBLOSSOM_R5_COSIM_SHOTS=${shotsFile} MICROBLOSSOM_R5_COSIM_SHOT_LIMIT=${stimLimit}
       ${pkgs.lib.concatMapStringsSep "\n" leverRun levers}
       export MICROBLOSSOM_BENCH_HOST_LEVER=4 MICROBLOSSOM_BENCH_VERIFY=1
       export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-lever4-verify"
