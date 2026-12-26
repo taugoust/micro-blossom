@@ -64,7 +64,7 @@ make_tcl() { # BATCH_LIST OUT
 make_tcl "$SMOKE_LIST" "$ONC/smoke.tcl"
 make_tcl "$MAIN_LIST" "$ONC/run.tcl"
 if [ "$DRY" = 1 ]; then
-  result ONCORE DRY "smoke gate ($ONCORE_SMOKE_SHOTS shots), then $TOTAL_SHOTS shots in $BATCH_COUNT batches (bench $ONC_BENCH, shots $ONC_SHOTS); oncore/smoke.tcl, oncore/run.tcl PLANNED"
+  result ONCORE DRY "smoke gate (${ONCORE_SMOKE_SHOTS:-6} shots), then $TOTAL_SHOTS shots in $BATCH_COUNT batches (bench $ONC_BENCH, shots $ONC_SHOTS); oncore/smoke.tcl, oncore/run.tcl PLANNED"
   DECODE_OK=1; LATENCY_OK=1
 else
   ONC_GATE=0
