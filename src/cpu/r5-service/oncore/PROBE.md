@@ -218,7 +218,7 @@ gates the batches:
 
 ```
 cd /home/theo/research/qshell-project/.build/r5-camera-ready && ./rose-queue.sh \
-  /home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench \
+  r5-oncore-bench \
   ARTIFACTS_ENV=/home/theo/research/qshell-project/.build/r5-camera-ready/session-mover/artifacts-d9.mover.env \
   R5_DEBUG=1 R5_DEBUG_HALT=0 R5_FW_OVERRIDE_DIR=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/roots/d9-plain-probe-firmware \
   ONCORE_SET=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/sets/golden6x2048-v ONCORE_VARIANT=plain \
@@ -230,7 +230,7 @@ Short run first (six shots, no probe, both levers) to check the handshake and th
 
 ```
 cd /home/theo/research/qshell-project/.build/r5-camera-ready && ./rose-queue.sh \
-  /home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench \
+  r5-oncore-bench \
   ARTIFACTS_ENV=/home/theo/research/qshell-project/.build/r5-camera-ready/session-mover/artifacts-d9.mover.env \
   R5_DEBUG=1 R5_DEBUG_HALT=0 R5_FW_OVERRIDE_DIR=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/roots/d9-plain-probe-firmware \
   ONCORE_SET=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/sets/golden6-v ONCORE_VARIANT=plain \
