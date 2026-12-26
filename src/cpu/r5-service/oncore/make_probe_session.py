@@ -32,6 +32,11 @@ def main():
     ap.add_argument("--base", required=True)
     ap.add_argument("--lib", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument(
+        "--default-levers",
+        default="1",
+        help="the lever list when ONCORE_LEVERS is unset (1 for the plain bench: the high readout word first; 0 opts out)",
+    )
     args = ap.parse_args()
     with open(args.base) as f:
         text = f.read()
@@ -84,6 +89,13 @@ def main():
         '  if [ "$ONC_GATE" = 1 ]; then\n'
         '    hw "$TOOL_XSDB" "$ONC/run.tcl" > "$ONC/run.log" 2>&1 || fail ONCORE "xsdb batch run failed (oncore/run.log)"\n',
         "probe stage")
+
+    # the lever list when ONCORE_LEVERS is unset (the template default is the production decode, 0)
+    text = replace_once(
+        text,
+        'ONC_LEVERS=$(printf \'%s\' "${ONCORE_LEVERS:-0}"',
+        'ONC_LEVERS=$(printf \'%s\' "${ONCORE_LEVERS:-' + args.default_levers + '}"',
+        "default levers")
 
     with open(args.out, "w") as f:
         f.write(text)
