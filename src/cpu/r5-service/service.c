@@ -1370,28 +1370,25 @@ static void service_status_change(
 #define ONCORE_MAGIC UINT32_C(0x4f4e4342)
 #define ONCORE_BATCH_SHOTS 1024u
 #define ONCORE_SHOT_BYTES (96u * 1024u)
-#define ONCORE_RESULT_WORDS 11u
+#define ONCORE_RESULT_WORDS 7u
 #define ONCORE_STATE_IDLE 0u
 #define ONCORE_STATE_RUNNING 1u
 #define ONCORE_STATE_DONE 2u
 #define ONCORE_STATE_REFUSED 3u
 #define ONCORE_NO_BAD_SHOT UINT32_C(0xffffffff)
 
-/* Per-shot result words: status, operations, crc_ok (1 when the correction matches the expected CRC),
- * crc (observed), then the PMU cycles of the phases: pre (entry to the add-defect stamp), solve (add-defect
- * to the obstacle loop end), readout (matching readout), prematch (offloading pre-match completion),
- * materialize (correction materialization), reset (final primal and dual reset), total (the whole call). */
-#define ONCORE_R_STATUS 0u
-#define ONCORE_R_OPERATIONS 1u
-#define ONCORE_R_CRC_OK 2u
-#define ONCORE_R_CRC 3u
-#define ONCORE_R_PRE 4u
-#define ONCORE_R_SOLVE 5u
-#define ONCORE_R_READOUT 6u
-#define ONCORE_R_PREMATCH 7u
-#define ONCORE_R_MATERIALIZE 8u
-#define ONCORE_R_RESET 9u
-#define ONCORE_R_TOTAL 10u
+/* Per-shot result words (PMU cycles): pre (entry to the add-defect stamp), solve (add-defect to the obstacle
+ * loop end), readout (matching readout), prematch (offloading pre-match completion), materialize (correction
+ * materialization), reset (final primal and dual reset), total (the whole call). The per-shot status and CRC
+ * checks are not stored: a shot that fails either is counted in mismatches or status_failures and its
+ * index is in first_bad. */
+#define ONCORE_R_PRE 0u
+#define ONCORE_R_SOLVE 1u
+#define ONCORE_R_READOUT 2u
+#define ONCORE_R_PREMATCH 3u
+#define ONCORE_R_MATERIALIZE 4u
+#define ONCORE_R_RESET 5u
+#define ONCORE_R_TOTAL 6u
 
 struct oncore_block {
     uint32_t magic;            /* core: ONCORE_MAGIC once initialised */
@@ -1510,11 +1507,7 @@ static void oncore_run(void) {
                 first_bad = i;
             }
         }
-        row[ONCORE_R_STATUS] = status;
-        row[ONCORE_R_OPERATIONS] = operations;
-        row[ONCORE_R_CRC] = crc;
-        row[ONCORE_R_CRC_OK] = (crc == expected && status == MICROBLOSSOM_DECODE_OK) ? 1u : 0u;
-        if (row[ONCORE_R_CRC_OK] == 0u) {
+        if (crc != expected || status != MICROBLOSSOM_DECODE_OK) {
             ++mismatches;
             if (first_bad == ONCORE_NO_BAD_SHOT) {
                 first_bad = i;

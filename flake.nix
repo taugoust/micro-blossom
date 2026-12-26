@@ -1870,6 +1870,15 @@
                 oncoreBench = true;
               })
               (mkR5ServiceDefinition {
+                key = "circuit-level-d9-oncore";
+                specId = "circuit-level-d9";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-oncore";
+                runnerBinary = "microblossom_circuit_d9_coprocessor";
+                rustService = true;
+                oncoreBench = true;
+              })
+              (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
                 specId = "circuit-level-d15";
                 outputPrefix = "microblossom-circuit-level-d15-map-probe";
@@ -3649,6 +3658,8 @@
         // {
           "microblossom-circuit-level-d9-offloading-oncore-r5-service-firmware" =
             r5FirmwareEntries."circuit-level-d9-offloading-oncore".firmware;
+          "microblossom-circuit-level-d9-oncore-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-oncore".firmware;
         }
         // coyoteDriverPackages
       );

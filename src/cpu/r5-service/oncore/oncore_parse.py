@@ -31,8 +31,7 @@ PHASES = [
     ("decode_plus_reset", ["solve", "readout", "prematch", "materialize", "reset"]),
 ]
 
-WORD_FIELDS = ["status", "operations", "crc_ok", "crc", "pre", "solve", "readout", "prematch",
-               "materialize", "reset", "total"]
+WORD_FIELDS = ["pre", "solve", "readout", "prematch", "materialize", "reset", "total"]
 
 
 def percentile(sorted_values, percent):
