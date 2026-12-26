@@ -179,23 +179,16 @@ impl CallbackDriver {
         }
     }
 
-    #[inline(always)]
     fn account_operation(&mut self) -> bool {
-        if self.fault.is_none() && self.operations < MAX_MMIO_OPERATIONS {
-            self.operations += 1;
-            return true;
+        if self.fault.is_some() {
+            return false;
         }
-        self.refuse_operation()
-    }
-
-    /// The operation is refused. A decode that already faulted counts nothing more; a decode at
-    /// its operation capacity faults with the capacity status.
-    #[cold]
-    fn refuse_operation(&mut self) -> bool {
-        if self.fault.is_none() {
+        if self.operations >= MAX_MMIO_OPERATIONS {
             self.fail(DriverFault::OperationCapacity);
+            return false;
         }
-        false
+        self.operations += 1;
+        true
     }
 
     fn read64(&mut self, offset: u16) -> Option<u64> {
@@ -777,13 +770,11 @@ fn decode_with_workspace(
                 correction_edges,
             );
         };
-        // A refused add (after a fault) counts nothing and touches nothing, so the fault is
-        // checked once, after the loop, with the same status as after each add.
         workspace.dual.add_defect(vertex, node);
+        if let Some(status) = workspace.dual.driver.driver.status() {
+            return failed_cleanup(workspace, status, correction_edges);
+        }
         index += 1;
-    }
-    if let Some(status) = workspace.dual.driver.driver.status() {
-        return failed_cleanup(workspace, status, correction_edges);
     }
     prepare_defect_nodes(&mut workspace.primal, defect_count);
 
