@@ -64,8 +64,12 @@ Cortex-R5 uses it; check them against the R5 TRM before a result is quoted (not 
 - **Failure mode.** A hung access would leave the probe in state RUNNING; the tcl poll then gives up and the stage
   fails (the session stops before any timed batch). The coordinator's reset path applies.
 
-Build check: the probe is in the plain bench firmware (`roots/d9-plain-probe-firmware`). The disassembly contains the
-MPU register writes and DSB/ISB of the variant path.
+Build check: the probe is in the plain bench firmware (`roots/d9-plain-probe-firmware`); the table `oncore_probe_ops`
+is in its map and not in the offloading lever-only map.
+
+Handshake (rose failure fix, section 8): the probe writes its token to `probe_back` as its first act, like a batch, and
+restores `mode` to batch on every exit. The host waits for the token and a done or refused state, not the state word
+alone.
 
 ## 3. Static access counts per decode
 
@@ -119,8 +123,8 @@ writes per find (maximum growth and the explicit FIND instruction). The R5's RTL
 (`stateReadObstacle` -> `stateReadIssueFindObstacle`), so the R5 has no FIND write and no per-find maximum growth write
 when the cached value is unchanged.
 
-Open item: the A72 shows 0 to 1 "other" writes per decode (set_speed / set_blossom), the R5 shows 2 to 5. The
-static sites do not say why; it needs a trace on the two decoders, not resolved here.
+Resolved (section 9): the A72 totals include the reset (`decode.rs:44-48`). Counted that way, the A72 and R5 issue
+the same set_speed and set_blossom writes (1, 2, 4, 3 for singleton, pair, four-defect and tie).
 
 ### Why the R5 solve costs about 226 cycles per op
 
@@ -188,29 +192,54 @@ Both levers pass the six goldens' semantic correction checks, the correction-edg
 per-golden trace shape (writes, edge counts, weights) is identical. The only change is one 64-bit read less per
 non-empty decode: the final readout, which has no conflict (`max_growable` = 255).
 
-## 6. Firmware and run commands (rose, not run)
+## 6. Firmware and run commands (rose)
 
 Roots (`r5-oncore-bench/roots/`):
 
-- `d9-plain-probe-firmware`: plain bench firmware with the probe and the lever (one image; mode, variant and lever are
-  control-block fields). Runtime identity `93232b31…`; platform contract unchanged (`a200ed40…`).
-- Offloading: not built. The offloading bench firmware overflows ATCM by 1184 bytes with the probe and lever (ATCM is
-  64 KiB; the offloading image had about 192 bytes of headroom before this change). The probe would need about 1.2 KB
-  less code there; not attempted.
+- `d9-plain-probe-firmware` (store `w5wwiij6…`, firmware-id `657627b8…`, runtime identity `7968d9a3…`): plain bench
+  firmware with the probe and the lever (one image; mode, variant and lever are control-block fields). Platform
+  contract `a200ed40…` unchanged.
+- `d9-offloading-lever-firmware` (store `9v8dp6hc…`, firmware-id `97b025fa…`, runtime identity `dd696b4c…`): offloading
+  bench firmware with the lever, no probe.
+- Offloading lever-only: `roots/d9-offloading-lever-firmware` (no probe code: `oncoreProbe = false` in the flake, which
+  passes `MICROBLOSSOM_ONCORE_NO_PROBE`; the lever is in). Runtime identity `dd696b4c…`. Text 46320 bytes, fits ATCM.
+  The probe does not fit the offloading image.
 
 The session is generated from the mover session (`make_session.py`, same as the bench); it adds the smoke gate over the
 levers, the probe stage after the smoke gate, and the batches interleaved per lever. The generated file is
 `r5-oncore-bench/session-oncore-probe.sh.new`, with the tools in `r5-oncore-bench/lib-probe/`.
 
-One session, control and lever side by side, with the probe (run after the approval, on rose):
+Sets (`r5-oncore-bench/sets/`): `golden6-v` (the six goldens, one 6-shot batch) and `golden6x2048-v` (12288 shots, 12
+batches). Each has `expected-plain.bin` and `expected-offloading.bin` (the existing golden CRCs for both variants; the
+offloading golden run passed with the same table) and the matching `failures-<variant>.json`.
+
+One session, control and lever side by side, with the probe (run after the approval, on rose). The probe stage no longer
+gates the batches:
 
 ```
 cd /home/theo/research/qshell-project/.build/r5-camera-ready && ./rose-queue.sh \
-  r5-oncore-bench ARTIFACTS_ENV=/home/theo/research/qshell-project/.build/r5-camera-ready/session-mover/artifacts-d9.mover.env \
+  /home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench \
+  ARTIFACTS_ENV=/home/theo/research/qshell-project/.build/r5-camera-ready/session-mover/artifacts-d9.mover.env \
   R5_DEBUG=1 R5_DEBUG_HALT=0 R5_FW_OVERRIDE_DIR=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/roots/d9-plain-probe-firmware \
-  ONCORE_SET=<SET_DIR> ONCORE_BATCH_SHOTS=1024 ONCORE_SMOKE_SHOTS=6 ONCORE_LEVERS=0,1 ONCORE_PROBE_VARIANTS=0,1,2,3 \
-  ./session-oncore-probe.sh.new oncore-plain-probe-d9-1
+  ONCORE_SET=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/sets/golden6x2048-v ONCORE_VARIANT=plain \
+  ONCORE_BATCH_SHOTS=1024 ONCORE_SMOKE_SHOTS=6 ONCORE_LEVERS=0,1 ONCORE_PROBE_VARIANTS=0,1,2,3 \
+  ./session-oncore-probe.sh.new oncore-plain-probe-d9-2
 ```
+
+Short run first (six shots, no probe, both levers) to check the handshake and the lever path:
+
+```
+cd /home/theo/research/qshell-project/.build/r5-camera-ready && ./rose-queue.sh \
+  /home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench \
+  ARTIFACTS_ENV=/home/theo/research/qshell-project/.build/r5-camera-ready/session-mover/artifacts-d9.mover.env \
+  R5_DEBUG=1 R5_DEBUG_HALT=0 R5_FW_OVERRIDE_DIR=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/roots/d9-plain-probe-firmware \
+  ONCORE_SET=/home/theo/research/qshell-project/.build/r5-camera-ready/r5-oncore-bench/sets/golden6-v ONCORE_VARIANT=plain \
+  ONCORE_SMOKE_SHOTS=6 ONCORE_LEVERS=0,1 \
+  ./session-oncore-probe.sh.new oncore-plain-golden6-lever-1
+```
+
+The offloading lever build uses the same commands with `R5_FW_OVERRIDE_DIR=…/roots/d9-offloading-lever-firmware`,
+`ONCORE_VARIANT=offloading` and `ONCORE_PROBE_VARIANTS` unset (no probe in that image).
 
 Control only (the batch run, lever 0, no probe), to compare with the earlier plain run:
 
@@ -226,7 +255,7 @@ The session's bind gate may refuse the new runtime identity (`93232b31…`, the 
 fails on identity rather than on the receipt, add `R5_FW_OVERRIDE_ALLOW_READONLY_DATA=1` as the offloading bench does.
 Not verified offline.
 
-Parsers (in `lib-probe/`):
+Parsers and tools (`lib-probe/` in the run package; sources `probe-lib/` in this directory):
 
 ```
 python3 -I lib-probe/oncore_probe.py oncore/probe.log oncore/probe.json --mhz 737   # per variant: cycles and ns per access
@@ -240,14 +269,104 @@ restores in each variant.
 
 ## 7. Open risks
 
-1. Nothing here has run on hardware. The probe's MPU attribute encodings (DRACR, DRSR, SCTLR.BR) follow the ARMv7-R PMSA
+1. Nothing here has run on hardware since the rose failure in section 8. The probe's MPU attribute encodings (DRACR, DRSR, SCTLR.BR) follow the ARMv7-R PMSA
    layout and are unchecked against the Cortex-R5 TRM offline.
 2. The lever's HIGH-first read is valid on the RTL by reading (stateless head read), but the model could not show it.
    The rose smoke gate (both levers, six goldens) is the first hardware check.
 3. The ATCM headroom of the offloading bench is gone with the probe. Offloading needs a lever-only build or a smaller
    probe.
 4. Runtime identity changed (`b7836daf…` to `93232b31…`), which may matter for the bind (see section 6).
-5. The A72 and R5 "other" write counts differ (section 3); not resolved.
+5. The set_speed premise did not hold (section 9): the A72 and R5 issue the same set_speed and set_blossom writes.
 6. The R5-port question (LPD versus another AXI master path) was not evaluated: the Coyote Versal BD in this checkout
    (`hw/bd/versal/cr_ctrl.tcl`) does not wire the RPU direct window, and the PS (RPU) configuration is not in this
    checkout.
+
+## 8. Rose failure of `oncore-plain-probe-d9-1` (root cause and fix)
+
+Result on rose: bind and smoke passed (six goldens byte-exact), then `PROBE variant=0 state=2 status=15
+mpu_regions=15 sctlr_before=15 sctlr_after=4294967295`, words alternating 0xffffffff and 15. No variant beyond 0 and no
+batch ran (the probe stage set `ONC_GATE=0`). Unbind returned result 4, `healthy=0`, `binding_state=3`.
+
+Root cause (the host side, shown offline with a stub core that starts a run after K state reads):
+
+- After the smoke gate the state word is 2 (DONE). The probe stage wrote `mode=1`, `variant`, `go=1` and polled the state
+  word, which still read 2: the poll returned at once and the stage read the probe block before the core had taken `go`.
+  The block then held its power-up content (0xffffffff/0xf), which is the rose pattern. The old run script is
+  reproduced here as a stale-state failure: `PROBE variant=0 state=2 status=4294967295 …`.
+- It then wrote `mode=0`, at once. A core that had not taken `go` yet dispatches a batch, not a probe, so the probe may
+  never have run (the rose log cannot say which).
+- The batch loop has the same hazard: after `go=1` the state word of the previous batch reads done. The parser's
+  probe-word check was the only guard against it.
+- The session then set `ONC_GATE=0` and skipped the lever batches, and went on to teardown while the core still had
+  `go` set. The unbind failure (result 4, `healthy=0`) is consistent with that, but the rose logs do not prove it; the
+  next run's unbind receipt and the state words will.
+
+Fix:
+
+- Host (`probe-lib/oncore-run.tcl.in`): every run waits for idle (`go` 0 and state 0, 2 or 3) before it writes, and
+  waits after `go=1` for the core's echo of its token in `probe_back` and for done or refused. The probe token is
+  `0x50000000 + variant`; the batch token is unchanged. `mode` goes back to 0 only after the echo.
+- Firmware (`service.c`, probe path only): the probe writes `probe_back = probe` first, and restores `mode` to batch on
+  every exit (including the refusal). The batch path is unchanged.
+- Session (`make_probe_session.py`, derived from the bench session): the probe stage records ONCORE_PROBE PASS or FAIL
+  and does not set `ONC_GATE`; the lever batches run after it. ONC_LIB is `probe-lib`.
+- Offline check: the stub core reproduces the stale read with the old script and reads the probe block with the new one
+  (`/tmp/oncore-probe-work/race`, not committed). The end-to-end host flow (pack with `--variant`, smoke, probe, 24
+  batch lines for 12 batches and two levers) runs through both parsers; the stub's numbers are not measurements.
+
+Not verified offline: the rose result of the fixed session, and whether the teardown cause above is the whole story for
+`healthy=0`. Check the next unbind receipt.
+
+## 9. set_speed writes: the premise does not hold
+
+The request: the R5 does 2-5 set_speed writes per decode where the A72 does 0-1. Checked against the code and the trace.
+
+- Both decoders run the same primal code (`blossom-nostd/src/primal_module_embedded.rs`, `primal_nodes.rs`
+  `set_speed`), and both drive the accelerator through `DualModuleStackless<DualDriverTracked<driver>>`. The A72's
+  `DualDriver` writes one instruction per `set_speed` (`embedded/src/dual_driver.rs:24-27`). So the set_speed count is
+  the same for the same obstacle sequence.
+- The A72 numbers I used earlier left out the reset. `decode.rs:44-48` (`PhaseCounts::total`) includes `reset`, and
+  each per-case count in the README is that total. Counted with the reset, the A72 writes are: adds (one per defect),
+  per find 2 (set_maximum_growth, then the clear in `get_single_readout`, `binding.rs:205`), set_speed and
+  set_blossom, and one reset. Subtracting the adds, finds and reset leaves the set_speed/set_blossom writes: singleton 1,
+  pair 2, four-defect 4, equal-weight-tie 3.
+- The R5 host trace (`roots/oncore-lever-gate/mmio-trace-lever0.log`, lever 0) gives the same set. The singleton decode:
+
+  ```
+  0 R 0x000  verify (prep)         1 R 0x008  verify (prep)        2 W 0x010=0x24  reset (prep)
+  3 W 0x010=0x2   add_defect       4 W 0x020=0x7fff  find_conflict: max growth (cached per decode)
+  5 R 0x028  readout 1 low         6 R 0x030  readout 1 high        7 W 0x018=0  clear (readout 1)
+  8 W 0x010=0x0   set_speed/set_blossom (the only one)
+  9 R 0x028  readout 2 low        10 R 0x030  readout 2 high (no conflict)   11 W 0x018=0  clear (readout 2)
+  12 W 0x010=0x24 reset
+  ```
+
+  Decode writes: 6 (3, 4, 7, 8, 11, 12). Their breakdown: add 1, clear 2, max growth 1, set_speed 1, reset 1. The A72's
+  singleton writes are add 1, max growth 2 (one per find), clear 2, set_speed 1, reset 1 (total 7, README).
+
+One-to-one, per find (solve phase):
+
+| | A72 (`dual_driver_tracked.rs:52-64`, `dual_driver.rs:38`, `binding.rs:198-209`) | R5 (`decoder.rs` `CallbackDriver`) |
+|---|---|---|
+| reads | 4 x 32-bit (the obstacle words) | 2 x 64-bit (0x028, 0x030): the same four 32-bit transactions |
+| max growth write (0x020) | 1 per find (no cache) | 1 per decode (cache `maximum_growth`, cleared by reset) |
+| FIND instruction | none (the readout starts the find in the RTL) | none |
+| clear write (0x018) | 1 | 1 |
+
+So the R5 does one write per find (the clear) where the A72 does two (max growth and clear). No set_speed write is R5-only,
+and nothing the A72 does is missing from the R5 except its per-find max growth, which the R5 already does once per decode.
+The rule (drop work the A72 does not do) therefore gives no set_speed lever. A set_speed that writes an unchanged speed
+would be a cost both decoders pay; dropping it would be a semantic change for both, not an R5 cost, and it is not built.
+
+## 10. Lever 2 (drop the per-readout clear): not built
+
+The rule: drop the clear store only if the A72 does without it. It does not: `binding.rs:205-206`,
+`get_single_readout`, writes the clear after every readout ("clear the accumulated grown value after consuming it").
+So lever 2 is not built, and the co-sim, Stim sample and regenerated golden it would need are not run. r5replay is not
+used for the bench (section 5 of the bench README: its provider model has gaps).
+
+## 11. Offloading lever-only build
+
+`roots/d9-offloading-lever-firmware` (no probe, lever 0 and lever 1) fits ATCM: the readout is read through one
+out-of-line helper, which keeps the code small. Two earlier forms overflowed by 536 and 104 bytes; the helper form is
+the one built. The lever gate covers the plain model; the offloading model gate is not run.
