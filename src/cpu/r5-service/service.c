@@ -1359,9 +1359,11 @@ static void service_status_change(
  * correction output is checked against the expected CRC32 after the timed call, outside every span.
  *
  * Shot batch layout (OCM, shot buffer at oncore_shots):
- *   shots: u16 n, then n u16 defect vertices (little-endian), padded to a multiple of 4 bytes;
- *   at expected_offset: u32 count, then count u32 CRC32 values (IEEE, one per shot) over the correction
- *   output as bytes: u16 correction count, then the correction edges as u16. */
+ *   u32 count, then the shot records: u16 n, then n u16 defect vertices (little-endian), each record
+ *   padded to a multiple of 4 bytes; shot_bytes counts the records;
+ *   at expected_offset (a multiple of 4, after the records): u32 count, then count u32 CRC32 values
+ *   (IEEE, one per shot) over the correction output as bytes: u16 correction count, then the correction
+ *   edges as u16. */
 #if defined(MICROBLOSSOM_ONCORE_BENCH) && defined(MICROBLOSSOM_RUST_DECODER_LINKED) && \
     defined(MICROBLOSSOM_RPU_DIRECT)
 #define ONCORE_AVAILABLE 1
@@ -1396,7 +1398,7 @@ struct oncore_bench {
     uint32_t go;               /* host: 1 starts a batch; the core clears it when the batch is done */
     uint32_t state;            /* core: 0 idle, 1 running, 2 done, 3 refused */
     uint32_t shots;            /* host: shots in the batch (1..ONCORE_BATCH_SHOTS) */
-    uint32_t shot_bytes;       /* host: bytes of shot records, from oncore_shots[0] */
+    uint32_t shot_bytes;       /* host: bytes of shot records, after the u32 count */
     uint32_t expected_offset;  /* host: byte offset of the expected CRC table in oncore_shots */
     uint32_t mismatches;       /* core: shots whose correction CRC differs from the expected one */
     uint32_t status_failures;  /* core: shots whose decode status is not OK */
@@ -1443,8 +1445,10 @@ static void oncore_run(void) {
 
     oncore_bench.state = ONCORE_STATE_RUNNING;
     oncore_bench.probe_back = oncore_bench.probe;
-    if (shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES ||
-        (expected_offset & 3u) != 0u || expected_offset > ONCORE_SHOT_BYTES ||
+    if (shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
+        (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
+        (expected_offset & 3u) != 0u || expected_offset < 4u + shot_bytes ||
+        expected_offset > ONCORE_SHOT_BYTES ||
         ONCORE_SHOT_BYTES - expected_offset < 4u + 4u * shots ||
         load32(oncore_shots + expected_offset) != shots) {
         oncore_refuse();
@@ -1453,7 +1457,7 @@ static void oncore_run(void) {
 
     oncore_bench.pmu_start = service_cycles();
     for (i = 0u; i < shots; ++i) {
-        const uint8_t *shot = oncore_shots + offset;
+        const uint8_t *shot = oncore_shots + 4u + offset;
         const uint32_t count = load16(shot);
         uint16_t edge_count = 0u;
         uint16_t operations = 0u;
