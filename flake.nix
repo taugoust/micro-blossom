@@ -1891,8 +1891,9 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 oncoreBench = true;
-                # Lever 1 (the high readout word first) is the default of the plain bench; ONCORE_LEVERS=0 opts out.
-                oncoreDefaultLever = 1;
+                # Lever 8 (levers 1 and 2: the high readout word first, the low word only where a conflict uses it,
+                # and no clear store per readout) is the default of the plain bench; ONCORE_LEVERS=0 opts out.
+                oncoreDefaultLever = 8;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";

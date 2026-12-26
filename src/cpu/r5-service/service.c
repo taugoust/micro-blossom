@@ -1455,8 +1455,9 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 /* Lever ids, written by the host. Each id is a set of feature bits (oncore_lever_features): 1 skip the unused low
  * readout word (the high word first), 2 keep the accumulated growth (no clear store per readout), 4 defer the speed
  * writes of a match past its link writes, 8 skip the final readout when no node grows. Ids 1..4 are the single
- * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8). */
-#define ONCORE_LEVER_MAX 7u
+ * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8); 8 is 1 + 2 (the plain bench default: the
+ * output-identical access reduction, see oncore-lever-gate.nix). */
+#define ONCORE_LEVER_MAX 8u
 /* Lever 3 (feature 4, defer the match's speed writes) is compiled out of an image that does not fit ATCM with it. */
 #ifdef MICROBLOSSOM_ONCORE_NO_DEFER
 #define ONCORE_DEFER_BUILT 0u
@@ -1469,7 +1470,7 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #else
 #define ONCORE_SKIP_FINAL_BUILT 1u
 #endif
-static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u};
+static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 3u};
 #ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
 #define MICROBLOSSOM_ONCORE_DEFAULT_LEVER ONCORE_LEVER_PRODUCTION
 #endif
