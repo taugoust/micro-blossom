@@ -279,6 +279,9 @@ impl SoftwareAccelerator {
                 self.maximum_growth = value as u16;
                 Ok(())
             }
+            // the record stream's enable (bit 0): the model writes a record for every find
+            #[cfg(feature = "readout-push")]
+            0x030 if strobe == 0xff && value == 1 => Ok(()),
             _ => Err(()),
         }
     }

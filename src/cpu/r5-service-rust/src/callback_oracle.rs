@@ -330,6 +330,9 @@ impl SoftwareAccelerator {
     fn write64(&mut self, offset: u16, value: u64, strobe: u8) -> Result<(), ()> {
         self.begin_callback(offset)?;
         match offset {
+            // the record stream's enable (readout push): accepted, the model writes every find's record
+            #[cfg(feature = "readout-push")]
+            0x030 if strobe == 0xff && value == 1 => Ok(()),
             0x010 if strobe == 0xff && value >> 48 == 0 && (value >> 32) as u16 == 0 => {
                 let instruction = value as u32;
                 // an instruction invalidates the readout of the last find
@@ -616,8 +619,10 @@ fn callback_accelerator_matches_solver_serial_corpus() {
             // The clear (0x018) comes before the reset that prepares the accelerator, and
             // without offloading after every readout too.
             // With the record stream the readout is read from the mailbox, not the registers.
+            // With the record stream the readout is read from the mailbox, and the enable write (0x030) is made
+            // once at bind (the first decode of the accelerator).
             let expected_aperture = if cfg!(feature = "readout-push") {
-                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020])
+                BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x030])
             } else {
                 BTreeSet::from([0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030])
             };
@@ -740,7 +745,9 @@ fn malformed_inputs_and_nonconvergence_are_bounded() {
     assert_eq!(operations as u32, MAX_MMIO_OPERATIONS);
     // Four more calls verify the accelerator, clear its accumulated growth and reset it
     // before the decode (not counted).
-    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 4);
+    // With the record stream, the verify also writes the enable register once.
+    let enable_write: u32 = u32::from(cfg!(feature = "readout-push"));
+    assert_eq!(accelerator.callback_calls, MAX_MMIO_OPERATIONS + 4 + enable_write);
 }
 
 /// Pairs of pre-matched edges: (defect, peer defect or virtual vertex, peer is a defect).

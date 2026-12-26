@@ -79,6 +79,10 @@ const UNBOUNDED_MAXIMUM_GROWTH: u16 = u16::MAX;
 const MMIO_MAXIMUM_GROWTH: u16 = 0x020;
 const MMIO_READOUT_LOW: u16 = 0x028;
 const MMIO_READOUT_HIGH: u16 = 0x030;
+/// Readout push: the record stream's enable register (bit 0). It is reset off; the accelerator writes a
+/// record only for a find issued after this write, so the processor issues it once after the identity check.
+#[cfg(feature = "readout-push")]
+const MMIO_READOUT_ENABLE: u16 = 0x030;
 
 /// Readout push: the record is four 64-bit words in the mailbox, the low readout word, the high
 /// readout word, the sequence and the check, in this order. The sequence is zeroed before each
@@ -442,6 +446,9 @@ impl CallbackDriver {
         #[cfg(feature = "readout-push")]
         {
             self.readout_push = valid && record_stream;
+            if self.readout_push && !self.write64(MMIO_READOUT_ENABLE, 1, 0xff) {
+                return false;
+            }
         }
         if !valid {
             self.fail(DriverFault::Accelerator);
