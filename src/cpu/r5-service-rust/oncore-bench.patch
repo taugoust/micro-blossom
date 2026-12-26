@@ -49,7 +49,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -676,6 +697,106 @@
+@@ -676,6 +697,107 @@
      }
  }
  
@@ -115,6 +115,7 @@
 +
 +/// True when no defect is matched-and-staying and no blossom grows or shrinks. A defect without a primal node is still
 +/// growing in the accelerator (primal nodes are created when a conflict names the node), so it blocks the skip.
++#[inline(never)]
 +fn bench_no_growth(primal: &Primal, defect_count: usize) -> bool {
 +    let mut node = 0usize;
 +    while node < defect_count {
@@ -156,7 +157,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -715,6 +836,12 @@
+@@ -715,6 +837,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -169,7 +170,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -728,7 +855,7 @@
+@@ -728,7 +856,7 @@
                  driver.operations as u16,
              );
          }
@@ -178,7 +179,7 @@
              // The accumulator holds whatever earlier decodes left (a reset keeps it).
              workspace.dual.driver.driver.clear_accumulated_growth(true);
          }
-@@ -742,6 +869,7 @@
+@@ -742,6 +870,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -186,7 +187,7 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -767,7 +895,19 @@
+@@ -767,7 +896,19 @@
  
      let mut obstacle_count = 0u32;
      loop {
@@ -206,7 +207,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -797,6 +937,7 @@
+@@ -797,6 +938,7 @@
          obstacle_count += 1;
      }
  
@@ -214,7 +215,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +980,7 @@
+@@ -839,6 +981,7 @@
              correction_edges,
          );
      }
@@ -222,7 +223,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +1004,7 @@
+@@ -862,6 +1005,7 @@
          );
      }
  
@@ -230,7 +231,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,8 +1018,9 @@
+@@ -875,8 +1019,9 @@
          }
      };
  
@@ -241,7 +242,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -888,6 +1032,7 @@
+@@ -888,6 +1033,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }

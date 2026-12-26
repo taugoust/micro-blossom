@@ -12,7 +12,16 @@
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -345,8 +350,11 @@
+@@ -323,6 +328,8 @@
+         usu!(self.get_node(node_index).grow_state)
+     }
+ 
++    /// Out of line in the bench build: it is called from many sites, and inlining it costs the ATCM image.
++    #[inline(never)]
+     pub fn set_speed(
+         &mut self,
+         node_index: CompactNodeIndex,
+@@ -345,8 +352,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -26,7 +35,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +369,10 @@
+@@ -361,6 +371,10 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -37,7 +46,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +402,10 @@
+@@ -390,7 +404,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -49,7 +58,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +413,9 @@
+@@ -398,6 +415,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();
