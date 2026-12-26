@@ -304,8 +304,20 @@ pub fn complete(
     matching: &mut [MatchingEndpoint],
     count: &mut usize,
 ) -> Result<usize, CompletionError> {
-    complete_with(workspace, defects, matching, count, collect_component)
+    // The two collectors find the same component (collect_by_reach_matches_collect_by_arcs). The reach collector
+    // tests the uncovered defects within a member's index reach, which are few in a sparse syndrome; with many
+    // defects the reach holds many, and the scan of every member's arcs is cheaper (replay model: the reach
+    // collector is faster below about 12 defects and slower above).
+    let collect = if defects.len() < REACH_COLLECTOR_BELOW {
+        collect_component
+    } else {
+        collect_component_by_arcs
+    };
+    complete_with(workspace, defects, matching, count, collect)
 }
+
+/// Syndromes with fewer defects than this collect components by reach; larger ones by arcs.
+const REACH_COLLECTOR_BELOW: usize = 12;
 
 /// `complete`, with the component collector given (the reference collector in tests).
 fn complete_with(
@@ -445,8 +457,7 @@ impl CompletionWorkspace {
     }
 }
 
-/// The reference collector: every arc of every member, in adjacency order.
-#[cfg(test)]
+/// The arc collector: every arc of every member, in adjacency order (also the tests' reference).
 fn collect_component_by_arcs(
     workspace: &mut CompletionWorkspace,
     defects: &[u16],
@@ -478,6 +489,11 @@ fn collect_component_by_arcs(
             workspace.members[workspace.member_count] = peer_defect as u16;
             workspace.member_count += 1;
             workspace.cover(peer_defect);
+            if cursor == 0 && workspace.member_count == 2 {
+                // the arc from the lowest member to the second, as the reach collector records it: a
+                // two-member component of a graph without parallel arcs (`simple`) is solved from it alone
+                workspace.pair_arc = arc_index;
+            }
         }
         cursor += 1;
     }
