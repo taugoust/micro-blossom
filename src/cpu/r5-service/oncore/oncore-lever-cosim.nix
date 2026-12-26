@@ -16,10 +16,12 @@
   system ? builtins.currentSystem,
   stimShots,
   stimLimit ? "1000",
-  # the lever runs after the base (lever 0): feature bits (1 skip-low, 2 keep-growth, 4 defer, 8 skip-final)
+  # the lever runs after the base (lever 0): feature bits (1 skip-low, 2 keep-growth, 4 defer, 8 skip-final); 3 is the
+  # plain bench default (lever id 8: skip-low and keep-growth)
   levers ? [
     1
     2
+    3
     4
     8
   ],
