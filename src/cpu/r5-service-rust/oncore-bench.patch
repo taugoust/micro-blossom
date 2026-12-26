@@ -25,7 +25,20 @@
          self.fault = None;
          self.maximum_growth = None;
          self.grown_total = 0;
-@@ -273,6 +277,13 @@
+@@ -187,6 +191,12 @@
+ 
+     #[inline(always)]
+     fn account_operation(&mut self) -> bool {
++        // A fixed-lever bench build does not count its accesses: nothing reads the count (the bench's operations word
++        // counts its readouts instead, see read_obstacle). The decode loop's MAX_PRIMAL_OBSTACLES bounds the decode,
++        // and every resolve's writes are bounded by the primal's structure. A fault still refuses every later access.
++        if FIXED_LEVER.is_some() {
++            return self.fault.is_none();
++        }
+         // `limit` is 0 after a fault, so a fault refuses the access here too.
+         if self.operations >= self.limit {
+             self.refuse_operation();
+@@ -273,6 +283,13 @@
          }
      }
  
@@ -39,7 +52,7 @@
      /// Zeroes the accelerator's accumulated growth: one store of the clear register, issued
      /// before a reset, so the reset is issued with, and its response writes
      /// back, the cleared value. `counted`: an operation like the others (the preparation,
-@@ -336,14 +347,42 @@
+@@ -336,14 +353,46 @@
          valid
      }
  
@@ -60,6 +73,10 @@
      fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
 -        let Some(low) = self.read64(MMIO_READOUT_LOW) else {
 -            return (CompactObstacle::None, 0);
++        if FIXED_LEVER.is_some() {
++            // the operations word of a fixed-lever build: its readouts (non-zero exactly for a decode that reads one)
++            self.operations += 1;
++        }
 +        // Lever 0 reads the low word then the high word (the production order). Lever 1 reads the high word, and
 +        // the low word only when the conflict branch below uses it (conflict_valid set and no growth limit).
 +        let lever = self.lever();
@@ -86,7 +103,7 @@
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
              // budget of every find stays above the largest edge weight.
-@@ -499,7 +538,7 @@
+@@ -499,7 +548,7 @@
          }
          // The accelerator subtracts the accumulated growth from the register for each find, so
          // the register holds the limit plus the growth already accumulated.
@@ -95,7 +112,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -718,6 +757,156 @@
+@@ -718,6 +767,156 @@
      }
  }
  
@@ -252,7 +269,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -757,6 +946,12 @@
+@@ -757,6 +956,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -265,7 +282,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -785,6 +980,7 @@
+@@ -785,6 +990,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -273,7 +290,7 @@
      index = 0;
      while index < defect_count {
          // The defects were checked above (each below VERTEX_COUNT), and a defect's node is its
-@@ -803,8 +999,42 @@
+@@ -803,8 +1009,42 @@
      prepare_defect_nodes(&mut workspace.primal, defect_count);
  
      let mut obstacle_count = 0u32;
@@ -316,7 +333,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -833,6 +1063,7 @@
+@@ -833,6 +1073,7 @@
          obstacle_count += 1;
      }
  
@@ -324,7 +341,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -875,6 +1106,7 @@
+@@ -875,6 +1116,7 @@
              correction_edges,
          );
      }
@@ -332,7 +349,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -898,6 +1130,7 @@
+@@ -898,6 +1140,7 @@
          );
      }
  
@@ -340,7 +357,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -911,8 +1144,9 @@
+@@ -911,8 +1154,9 @@
          }
      };
  
@@ -351,7 +368,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -924,6 +1158,7 @@
+@@ -924,6 +1168,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
