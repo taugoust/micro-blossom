@@ -549,20 +549,24 @@ public:
 
 // The request window of vFPGA device `device_fd`, or null when the option is off, the shell
 // does not report the window, or the driver does not map it. Any error keeps the H2C path.
+// Logs `REQUEST_WINDOW mapped=0|1 feature_bit4=0|1` to stderr (stdout carries the
+// bridge protocol); the feature bit is read whether or not the option is on.
 volatile std::uint8_t *open_request_window(int device_fd) {
   const char *flag = std::getenv("MICROBLOSSOM_REQUEST_WINDOW");
-  if (flag == nullptr || std::string(flag) != "1") {
-    return nullptr;
-  }
+  bool feature = false;
+  volatile std::uint8_t *window = nullptr;
   try {
     coyote::cResidentServiceControl control;
-    if ((control.read(provider_features_offset) & provider_feature_request_window) == 0) {
-      return nullptr;
+    feature = (control.read(provider_features_offset) & provider_feature_request_window) != 0;
+    if (feature && flag != nullptr && std::string(flag) == "1") {
+      window = coyote::mapRequestWindow(device_fd);
     }
-    return coyote::mapRequestWindow(device_fd);
   } catch (const std::exception &) {
-    return nullptr;
+    window = nullptr;
   }
+  std::cerr << "REQUEST_WINDOW mapped=" << (window != nullptr ? 1 : 0)
+            << " feature_bit4=" << (feature ? 1 : 0) << std::endl;
+  return window;
 }
 
 class bridge {
@@ -592,6 +596,8 @@ public:
   // exchange start to the H2C completion, the C2H submission and the C2H
   // completion. Kept in memory and written when the bridge closes.
   ~bridge() {
+    std::cerr << "requests_window=" << requests_window_ << " requests_h2c=" << requests_h2c_
+              << std::endl;
     if (hop_csv_path_.empty()) {
       return;
     }
@@ -664,7 +670,9 @@ public:
     }
     try {
       const auto start = std::chrono::steady_clock::now();
-      if (!send_request_window(request)) {
+      if (send_request_window(request)) {
+        ++requests_window_;
+      } else {
         send_record(request);
       }
       const auto h2c_done = std::chrono::steady_clock::now();
@@ -700,6 +708,8 @@ private:
   bool rx_cached_;
   bool poisoned_;
   volatile std::uint8_t *request_window_;
+  std::uint64_t requests_window_ = 0;
+  std::uint64_t requests_h2c_ = 0;
   std::string hop_csv_path_;
   std::vector<std::array<std::uint64_t, 3>> hops_;
   std::chrono::steady_clock::time_point c2h_posted_{};
@@ -723,6 +733,7 @@ private:
   }
 
   void send_record(const std::vector<std::uint8_t> &record) {
+    ++requests_h2c_;
     // Validates the record against the packet storage bound.
     static_cast<void>(shape_for_bytes(record.size()));
     std::memset(memory_, 0, packet_storage_bytes);
