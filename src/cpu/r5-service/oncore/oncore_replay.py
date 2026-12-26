@@ -24,9 +24,8 @@ import sys
 
 def load_tools(path):
     sys.path.insert(0, path)
-    import r5svc  # noqa: E402
-    import r5prof  # noqa: E402
-    return r5svc, r5prof
+    import r5replay  # noqa: E402
+    return r5replay
 
 
 def bench_base_from_map(map_path):
@@ -67,7 +66,7 @@ def main():
     ap.add_argument("--max-batches", type=int, default=0)
     args = ap.parse_args()
 
-    r5svc, r5prof = load_tools(args.tools)
+    r5replay = load_tools(args.tools)
     map_path = args.map or os.path.join(os.path.dirname(os.path.abspath(args.elf)), "r5.map")
     base = bench_base_from_map(map_path)
     shot_base = base + 0xC000
@@ -77,23 +76,37 @@ def main():
     with open(args.golden) as f:
         golden = json.load(f)
     name_of = {tuple(c["defects"]): c["id"] for c in golden["cases"]}
-    traces = {name: ops for name, ops, _ in r5prof.parse_trace(args.trace)}
+    traces = {name: ops for name, ops, _ in r5replay.parse_trace(args.trace)}
 
     provider_log = []
 
-    class BenchEmulator(r5svc.ServiceEmulator):
+    absent = {"reads": 0, "writes": 0}
+
+    class BenchEmulator(r5replay.ReplayEmulator):
         # The provider callbacks are bound when the emulator is constructed, so the logging
         # overrides must be in place before the base constructor runs.
+        #
+        # The r5replay provider model answers DECERR for the registers it lists as absent on the
+        # image (0x120, 0x124, 0x158, 0x15c). The offloading firmware's binding path reads 0x158
+        # (see service_read_bound_status), and the stock r5replay.py run of the same firmware stops
+        # there too. The bench run models those four as read-as-zero and counts the accesses; the
+        # count is reported with the results.
         def _prov_read(self, uc, offset, size, data=None):
             provider_log.append(self.clock)
+            if offset in r5replay.ProviderModel.ABORTED_REGISTERS:
+                absent["reads"] += 1
+                return 0
             return super()._prov_read(uc, offset, size, data)
 
         def _prov_write(self, uc, offset, size, value, user=None):
             provider_log.append(self.clock)
+            if offset in r5replay.ProviderModel.ABORTED_REGISTERS:
+                absent["writes"] += 1
+                return None
             return super()._prov_write(uc, offset, size, value, user)
 
-    model = r5prof.Model(8, 144, 144, 8)
-    emu = BenchEmulator(args.elf, model, 285)
+    costs = dict(r5replay.COSTS)
+    emu = BenchEmulator(args.elf, r5replay.Model(8, 0, 0), costs)
     emu.debug_stack = False
     RUNTIME, FIRMWARE = 0x7F008000, 0x7F009000
     emu.uc.mem_write(RUNTIME, b"\0" * 256)
@@ -103,6 +116,20 @@ def main():
         emu.call("microblossom_service_runtime_init", [RUNTIME])
     for _ in range(4):
         emu.call("microblossom_service_step", [RUNTIME, FIRMWARE])
+    # Steady state as in r5replay.py: one request (the empty syndrome, no accelerator ops) is
+    # served first; the binding is then current and the bench call reads STATUS only.
+    empty = next(c for c in golden["cases"] if not c["defects"])
+    emu.trace, emu.trace_pos, emu.pending_high = [], 0, None
+    emu.tx_committed = None
+    emu.provider.rx = (emu.provider.rx_next_token, bytes.fromhex(empty["request_hex"]), 0)
+    emu.provider.rx_next_token += 1
+    for steps in range(1, 5001):
+        r = emu.call("microblossom_service_step", [RUNTIME, FIRMWARE])
+        if emu.tx_committed is not None and emu.provider.rx is None and r == 2:
+            break
+    else:
+        raise SystemExit("warm-up request got no response")
+    emu.tx_committed = None
     provider_log.clear()
 
     batches = sorted(f for f in os.listdir(args.batch_dir) if f.startswith("batch-") and f.endswith(".bin"))
@@ -130,9 +157,9 @@ def main():
             emu.uc.mem_write(control + 20, struct.pack("<I", expected_offset))
             emu.uc.mem_write(control + 36, struct.pack("<I", probe))
             emu.uc.mem_write(control + 4, struct.pack("<I", 1))
-            emu.rx_packet = None
-            emu.rx_popped = False
             emu.trace, emu.trace_pos, emu.pending_high = ops, 0, None
+            emu.tx_committed = None
+            emu.provider.rx = None
             provider_log.clear()
             emu.call("microblossom_service_step", [RUNTIME, FIRMWARE])
             if emu.trace_pos != len(ops):
@@ -150,7 +177,8 @@ def main():
             total_shots += shots
             print("batch %d: shots=%d mismatches=%d status_failures=%d accelerator_ops=%d"
                   % (index, shots, ctl[6], ctl[7], len(ops)), flush=True)
-    print("REPLAY shots=%d batches=%d log=%s" % (total_shots, len(batches), args.log))
+    print("REPLAY shots=%d batches=%d log=%s absent_register_reads=%d absent_register_writes=%d"
+          % (total_shots, len(batches), args.log, absent["reads"], absent["writes"]))
 
 
 if __name__ == "__main__":
