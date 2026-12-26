@@ -563,7 +563,7 @@
                 )
                 // lib.optionalAttrs (a72Accelerator.injectRegisters != [ ]) {
                   INJECT_REGISTERS = lib.concatStringsSep "," a72Accelerator.injectRegisters;
-                };
+                }
                 // lib.optionalAttrs (a72Accelerator.maxGrowablePipelineLatency != 0) {
                   MAX_GROWABLE_PIPELINE_LATENCY = toString a72Accelerator.maxGrowablePipelineLatency;
                 };
