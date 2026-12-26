@@ -1,8 +1,16 @@
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -307,12 +307,26 @@
+@@ -306,13 +306,34 @@
+         valid
      }
  
++    /// One readout word. Out of line: the bench reads each readout word from two sites (lever order).
++    #[cfg(oncore_bench)]
++    #[inline(never)]
++    fn read_readout_word(&mut self, offset: u16) -> Option<u64> {
++        self.read64(offset)
++    }
++
      fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
 -        let Some(low) = self.read64(MMIO_READOUT_LOW) else {
 -            return (CompactObstacle::None, 0);
@@ -15,13 +23,13 @@
 +            (MMIO_READOUT_HIGH, MMIO_READOUT_LOW)
          };
 -        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
-+        let Some(first) = self.read64(first_offset) else {
++        let Some(first) = self.read_readout_word(first_offset) else {
              return (CompactObstacle::None, 0);
          };
 +        let second = if lever != 0 && ((first >> 32) as u8 == 0 || (first >> 40) as u8 != 0) {
 +            0
 +        } else {
-+            let Some(second) = self.read64(second_offset) else {
++            let Some(second) = self.read_readout_word(second_offset) else {
 +                return (CompactObstacle::None, 0);
 +            };
 +            second
@@ -30,7 +38,7 @@
          let grown = if KEEP_ACCUMULATED_GROWTH {
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
-@@ -676,6 +690,49 @@
+@@ -676,6 +697,49 @@
      }
  }
  
@@ -80,7 +88,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -742,6 +799,7 @@
+@@ -742,6 +806,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -88,7 +96,7 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -797,6 +855,7 @@
+@@ -797,6 +862,7 @@
          obstacle_count += 1;
      }
  
@@ -96,7 +104,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +898,7 @@
+@@ -839,6 +905,7 @@
              correction_edges,
          );
      }
@@ -104,7 +112,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +922,7 @@
+@@ -862,6 +929,7 @@
          );
      }
  
@@ -112,7 +120,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,6 +936,7 @@
+@@ -875,6 +943,7 @@
          }
      };
  
@@ -120,7 +128,7 @@
      workspace.primal.reset();
      if KEEP_ACCUMULATED_GROWTH
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
-@@ -888,6 +950,7 @@
+@@ -888,6 +957,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
