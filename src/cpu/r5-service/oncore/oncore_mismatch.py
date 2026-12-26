@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Classify the mismatches of an on-core run from its LOG lines (service.c oncore_log).
 
+  oncore_mismatch.py RUN.log MANIFEST.json SET_DIR --variant plain|offloading [--out OUT.json]
   oncore_mismatch.py RUN.log MANIFEST.json SET_DIR --reference MODEL.bin [--offloading MODEL_OFF.bin] [--out OUT.json]
 
-  MODEL.bin is the hosted model of the run's variant (model-plain or model-offloading); --plain is an alias.
+  --variant reads SET_DIR/model-<variant>.bin (the hosted model output of the set, made by model/model-plain or
+  model/model-offloading on shots.bin). MANIFEST is SET_DIR/batches-<variant>/manifest.json. --reference (alias
+  --plain) takes the file explicitly.
 
 For each logged mismatch (batch, local shot), the R5's correction is checked against:
   - the syndrome: the correction's edges, as parity of endpoints (virtual vertices excluded), reproduce the
@@ -31,17 +34,28 @@ import struct
 import sys
 
 
-def read_model(path):
+def read_model(path, shots=None):
+    """Hosted model output: per shot u16 status, u16 edge count, u16 edges (the output of model/model-*).
+    Refuses a file that is not this format (for example expected-*.bin, which is a CRC table)."""
     with open(path, "rb") as f:
         d = f.read()
     out = []
     off = 0
     while off < len(d):
+        if off + 4 > len(d):
+            raise SystemExit("%s: truncated record %d" % (path, len(out)))
         status, count = struct.unpack_from("<HH", d, off)
         off += 4
+        if status > 16 or off + 2 * count > len(d):
+            raise SystemExit("%s: record %d is not a model record (status %d, %d edges): this is not a model "
+                             "output (use model-<variant>.bin of the set, not expected-*.bin)"
+                             % (path, len(out), status, count))
         edges = list(struct.unpack_from("<%dH" % count, d, off)) if count else []
         off += 2 * count
         out.append((status, edges))
+    if shots is not None and len(out) != shots:
+        raise SystemExit("%s: %d records for a set of %d shots: not a model output for this set"
+                         % (path, len(out), shots))
     return out
 
 
@@ -92,8 +106,10 @@ def main():
     ap.add_argument("log")
     ap.add_argument("manifest")
     ap.add_argument("set_dir")
-    ap.add_argument("--reference", "--plain", dest="reference", required=True,
-                    help="the hosted model whose table the run is checked against (plain or offloading)")
+    ap.add_argument("--variant", choices=["plain", "offloading"],
+                    help="reference = SET_DIR/model-<variant>.bin")
+    ap.add_argument("--reference", "--plain", dest="reference",
+                    help="the hosted model output file the run is checked against (instead of --variant)")
     ap.add_argument("--offloading", help="optional second model, reported for each shot")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
@@ -108,8 +124,15 @@ def main():
             p = dict(x.split("=", 1) for x in line.split() if "=" in x)
             fusion[int(p["index"])] = int(p["correction_weight"])
     weights = [e["w"] for e in graph["weighted_edges"]]
-    plain = read_model(args.reference)
-    off = read_model(args.offloading) if args.offloading else None
+    if args.variant:
+        args.reference = os.path.join(args.set_dir, "model-%s.bin" % args.variant)
+    if not args.reference:
+        raise SystemExit("give --variant plain|offloading or --reference MODEL.bin")
+    if not os.path.exists(args.reference):
+        raise SystemExit("reference model %s is missing (make it with model/model-%s on shots.bin)"
+                         % (args.reference, args.variant or "<variant>"))
+    plain = read_model(args.reference, manifest["total_shots"])
+    off = read_model(args.offloading, manifest["total_shots"]) if args.offloading else None
     defects_path = os.path.join(args.set_dir, "shots.bin")
     specs = {i: b for i, b in enumerate(manifest["batches"])}
 
