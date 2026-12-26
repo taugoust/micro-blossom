@@ -65,6 +65,13 @@ uint16_t microblossom_service_decode(
     uint16_t *edge_count,
     uint16_t *operations);
 
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+/* Decodes the window request in `record` and writes its pauli_frame_xor correction over it.
+ * Returns the correction length, or 0 with the decode status in `status`. */
+size_t microblossom_window_service_respond(cyt_provider *provider, uint8_t *record,
+                                           size_t length, uint16_t *status);
+#endif
+
 size_t microblossom_service_make_response(
     const uint8_t *input,
     size_t input_length,

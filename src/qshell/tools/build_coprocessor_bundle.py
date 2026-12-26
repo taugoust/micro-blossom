@@ -52,6 +52,11 @@ def main() -> None:
     parser.add_argument("--coyote-revision", required=True)
     parser.add_argument("--coyote-nix-revision", required=True)
     parser.add_argument("--implementation-revision", required=True)
+    parser.add_argument(
+        "--window-request-payload-bytes",
+        type=int,
+        help="window service: window requests of this payload size, pauli_frame_xor corrections",
+    )
     args = parser.parse_args()
 
     contract = json.loads(args.template.read_text())
@@ -94,6 +99,28 @@ def main() -> None:
     result_schema = microblossom_schema.SCHEMA_DECODE_RESULT
     request = protocol["request"]
     response = protocol["response"]
+    request_name = f"microblossom-{fixture_id}-decode-request"
+    result_name = f"microblossom-{fixture_id}-decode-result"
+    if args.window_request_payload_bytes is not None:
+        # The window service (service.c, MICROBLOSSOM_WINDOW_SERVICE): window requests in,
+        # pauli_frame_xor commits with at most one frame entry and one residual word out.
+        request_schema = microblossom_schema.SCHEMA_WINDOW_REQUEST
+        result_schema = abi_spec["schemas"]["pauli_frame_xor"]
+        request_name = f"microblossom-{fixture_id}-window-request"
+        result_name = "pauli_frame_xor"
+
+        def shape(payload_bytes: int) -> dict:
+            packet = abi_spec["header_bytes"] + payload_bytes
+            beats = (packet + abi_spec["beat_bytes"] - 1) // abi_spec["beat_bytes"]
+            return {
+                "payloadBytes": payload_bytes,
+                "packetBytes": packet,
+                "beats": beats,
+                "finalBeatBytes": packet - (beats - 1) * abi_spec["beat_bytes"],
+            }
+
+        request = shape(args.window_request_payload_bytes)
+        response = shape(8 + 20 + 12)
 
     contract["service"]["name"] = f"microblossom-{fixture_id}-r5"
     contract["qec"]["code_family"] = fixture["family"]
@@ -101,14 +128,14 @@ def main() -> None:
     contract["syndrome_interface"].update(
         {
             "schema_id": request_schema,
-            "schema_name": f"microblossom-{fixture_id}-decode-request",
+            "schema_name": request_name,
             "max_payload_bytes": request["payloadBytes"],
         }
     )
     contract["correction_interface"].update(
         {
             "schema_id": result_schema,
-            "schema_name": f"microblossom-{fixture_id}-decode-result",
+            "schema_name": result_name,
             "max_payload_bytes": response["payloadBytes"],
         }
     )

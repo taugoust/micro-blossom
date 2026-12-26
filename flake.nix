@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-pl-mover&rev=081b68a1bd87981b0506a9fa12bd6a8996fb4179";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feature/r5-residual-forwarding-shell&rev=6bea66734c7cc7ec0293971e4e5a1b16df6e2065";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # Firmware only: the R5 provider firmware with the PL packet mover (branch
@@ -124,6 +124,9 @@
           qshellHostPackage = qshell.packages.${system}.qshell-host;
           qshellU280Shell = qshell.packages.${system}.qshell-u280-shell;
           qshellV80CoprocessorShell = qshell.packages.${system}.qshell-v80-r5-shell;
+          # The same R5 shell with residual-syndrome forwarding, for the window services.
+          qshellV80CoprocessorResidualForwardingShell =
+            qshell.packages.${system}.qshell-v80-coprocessor-residual-forwarding-shell;
           acceptedR5Qshell = inputs."qshell-r5-accepted";
           acceptedR5Coyote = acceptedR5Qshell.inputs.coyote;
           acceptedR5CoyoteNix = acceptedR5Qshell.inputs."coyote-nix";
@@ -414,6 +417,23 @@
                 license = lib.licenses.mit;
                 platforms = systems;
                 mainProgram = "micro_blossom";
+              };
+            }
+          );
+
+          # Converts an explicit solver initializer (the Stim window graphs) into the
+          # graph format of the RTL generator and the R5 service.
+          microblossomGraphTools = craneLib.buildPackage (
+            hostCommonArgs
+            // {
+              pname = "microblossom-graph-tools";
+              cargoArtifacts = hostCargoArtifacts;
+              cargoExtraArgs = "--locked --bin microblossom_graph_from_initializer";
+              doCheck = false;
+              meta = {
+                description = "MicroBlossom graph conversion tools";
+                license = lib.licenses.mit;
+                platforms = systems;
               };
             }
           );
@@ -1022,7 +1042,12 @@
           graphTiming =
             spec:
             let
-              isCircuitD9 = spec.id == "circuit-level-d9";
+              # Graphs of the d9 size take its pipelined accelerator settings.
+              isCircuitD9 = lib.elem spec.id [
+                "circuit-level-d9"
+                "stim-window-d5"
+                "stim-whole-d5"
+              ];
               injectedRegisters = lib.optionals isCircuitD9 [
                 "execute2"
                 "update"
@@ -1078,7 +1103,7 @@
             pkgs.runCommand "microblossom-${spec.id}-graph-v1"
               {
                 nativeBuildInputs = [
-                  microblossomHost
+                  (if spec ? initializer then microblossomGraphTools else microblossomHost)
                   pkgs.coreutils
                   pkgs.jq
                 ];
@@ -1086,11 +1111,20 @@
               ''
                 fixture="$out/share/microblossom/fixtures/${spec.id}-v1"
                 mkdir -p "$fixture"
-                generate_nix_fixture \
-                  "$fixture/graph.json" \
-                  ${spec.generatorVariant} \
-                  ${toString spec.distance}
-
+                ${
+                  if spec ? initializer then
+                    ''
+                      microblossom_graph_from_initializer ${spec.initializer} "$fixture/graph.json"
+                      cp ${spec.windowTable} "$fixture/window-table.json"
+                    ''
+                  else
+                    ''
+                      generate_nix_fixture \
+                        "$fixture/graph.json" \
+                        ${spec.generatorVariant} \
+                        ${toString spec.distance}
+                    ''
+                }
                 graph_sha256="$(sha256sum "$fixture/graph.json" | cut -d' ' -f1)"
                 vertex_num="$(jq -er '.vertex_num' "$fixture/graph.json")"
                 edge_num="$(jq -er '.weighted_edges | length' "$fixture/graph.json")"
@@ -1664,6 +1698,7 @@
             }:
             let
               spec = graphSpecById specId;
+              windowService = spec ? windowTable;
               effectiveMaxDefects =
                 if maxDefects == null then spec.vertexNum - spec.virtualVertexNum else maxDefects;
               effectiveMaxCorrectionEdges =
@@ -1689,6 +1724,7 @@
                 rustArchiveSha256
                 linkMapOnly
                 rpuDirect
+                windowService
                 ;
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
@@ -1721,6 +1757,22 @@
                 rustService = true;
                 rpuDirect = true;
                 rustArchiveSha256 = "0d545498a2fe9e1311f2ee6e07ff97c13981859e2a2cc0dbeadf80dc9a9a118d";
+              })
+              (mkR5ServiceDefinition {
+                key = "stim-window-d5";
+                specId = "stim-window-d5";
+                outputPrefix = "microblossom-stim-window-d5";
+                runnerBinary = "microblossom_stim_window_d5_coprocessor";
+                rustService = true;
+                rpuDirect = true;
+              })
+              (mkR5ServiceDefinition {
+                key = "stim-whole-d5";
+                specId = "stim-whole-d5";
+                outputPrefix = "microblossom-stim-whole-d5";
+                runnerBinary = "microblossom_stim_whole_d5_coprocessor";
+                rustService = true;
+                rpuDirect = true;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -2114,7 +2166,8 @@
                   "--max-defects ${toString definition.effectiveMaxDefects}"
                   "--max-correction-edges ${toString definition.effectiveMaxCorrectionEdges}"
                 ]
-                ++ lib.optional definition.linkMapOnly "--link-map-only";
+                ++ lib.optional definition.linkMapOnly "--link-map-only"
+                ++ lib.optional definition.windowService "--components";
             in
             pkgs.runCommand "${definition.outputPrefix}-r5-service-contract"
               {
@@ -2157,6 +2210,12 @@
                 test "$(jq -er '.protocol.response.packetBytes' "$contract")" = ${toString definition.responsePacketBytes}
                 test "$(jq -er '.protocol.request.beats' "$contract")" = ${toString definition.requestBeats}
                 test "$(jq -er '.protocol.response.beats' "$contract")" = ${toString definition.responseBeats}
+                ${lib.optionalString definition.windowService ''
+                  python3 ${./src/qshell/tools/build_window_service_table.py} \
+                    --graph ${fixtureRoot}/graph.json \
+                    --window-table ${fixtureRoot}/window-table.json \
+                    --output "$root/microblossom_window_table.h"
+                ''}
                 ${lib.optionalString definition.linkMapOnly ''
                   test "$(jq -er '.buildQualification' "$contract")" = map-only-nondeployable
                 ''}
@@ -2313,6 +2372,11 @@
                     (builtins.toJSON r5PlatformContract)
                   ]
                   ++ lib.optional definition.rpuDirect "microblossom-rpu-direct-v1"
+                  ++ lib.optionals definition.windowService [
+                    "microblossom-window-service-v1"
+                    (builtins.hashFile "sha256" definition.spec.windowTable)
+                    (builtins.hashFile "sha256" ./src/qshell/tools/build_window_service_table.py)
+                  ]
                   ++ [ "provider-flags ${r5ProviderFlags}" ]
                   ++ lib.optionals definition.linkMapOnly [
                     (builtins.hashFile "sha256" ./src/cpu/r5-service/linker.d15-map-only.ld)
@@ -2342,6 +2406,9 @@
                 mkdir -p "$out/coyote/sw/firmware" "$out/metadata"
                 cp -r ${./src/cpu/r5-service}/. "$out/"
                 cp ${contractRoot}/microblossom_graph_contract.h "$out/"
+                ${lib.optionalString definition.windowService ''
+                  cp ${contractRoot}/microblossom_window_table.h "$out/"
+                ''}
                 cp ${contractRoot}/microblossom_graph.rs "$out/metadata/"
                 cp ${contractRoot}/graph-service-contract.json "$out/metadata/"
                 cp -r ${r5ProviderRoot}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
@@ -2366,7 +2433,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  } ${r5ProviderFlags}"
+                  }${lib.optionalString definition.windowService " -DMICROBLOSSOM_WINDOW_SERVICE=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
@@ -2482,6 +2549,36 @@
                 ;
             };
           r5FirmwareEntries = lib.mapAttrs mkR5FirmwareEntry r5ServiceDefinitions;
+          # Hosted window services: the R5 window service with the Rust decoder and the
+          # software accelerator behind a byte pipe (window_peer.c), the decoder of QShell's
+          # windowed-decoding experiment.
+          windowServicePeers = lib.mapAttrs (
+            name: definition:
+            let
+              entry = r5FirmwareEntries.${name};
+            in
+            pkgs.runCommand "${definition.outputPrefix}-window-peer-0.1.0"
+              {
+                nativeBuildInputs = [ pkgs.stdenv.cc ];
+              }
+              ''
+                identity_flags=""
+                for index in $(seq 0 7); do
+                  identity_flags="$identity_flags -DCYT_PROVIDER_IDENTITY_WORD_$index=0"
+                done
+                mkdir -p "$out/bin"
+                cc -std=c11 -O2 -Wall -Wextra -Werror $identity_flags \
+                  -DMICROBLOSSOM_RUST_DECODER_LINKED=1 \
+                  -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
+                  -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_WINDOW_SERVICE=1 \
+                  -I${r5RustServices.${name}}/include \
+                  -I${inputs.coyote-r5-service-provider}/sw/firmware/coprocessor \
+                  -I${entry.source} \
+                  ${entry.source}/service.c ${entry.source}/window_peer.c \
+                  ${r5RustServiceModelLibraries.${name}}/lib/libmicroblossom_r5_service.a \
+                  -lpthread -ldl -lm -o "$out/bin/microblossom-window-peer"
+              ''
+          ) (lib.filterAttrs (_name: definition: definition.windowService) r5ServiceDefinitions);
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
             pkgs.runCommand "microblossom-circuit-level-d15-r5-link-map-experiment"
@@ -2935,6 +3032,16 @@
             let
               service = r5FirmwareEntries.${name};
               inherit (service) spec outputPrefix runnerBinary;
+              shellPackage =
+                if service.windowService then
+                  qshellV80CoprocessorResidualForwardingShell
+                else
+                  qshellV80CoprocessorShell;
+              windowRequestPayloadBytes =
+                let
+                  table = builtins.fromJSON (builtins.readFile spec.windowTable);
+                in
+                8 + 8 * table.bitmap_words;
               baseHwSource = graphMatrix.${spec.id}.hwSource;
               hwSource = pkgs.runCommand "${outputPrefix}-qshell-coprocessor-app-hw-source" { } ''
                 cp -R ${baseHwSource}/. "$out"
@@ -2987,7 +3094,7 @@
                 inherit hwSource;
                 pname = "${outputPrefix}-qshell-v80-coprocessor-app";
                 board = "v80";
-                shellPackage = qshellV80CoprocessorShell;
+                inherit shellPackage;
                 cmakeFlags = [
                   "-DCYT_DIR:PATH=${coyote}"
                   "-DSCLK_F:STRING=333"
@@ -3028,9 +3135,12 @@
                       --qshell-revision ${v80R5QshellRevision} \
                       --coyote-revision ${v80R5CoyoteRevision} \
                       --coyote-nix-revision ${v80R5CoyoteNixRevision} \
-                      --implementation-revision ${implementationRevision}
+                      --implementation-revision ${implementationRevision} ${
+                        lib.optionalString service.windowService
+                          "--window-request-payload-bytes ${toString windowRequestPayloadBytes}"
+                      }
                     ln -s ${application} "$out/packages/application"
-                    ln -s ${qshellV80CoprocessorShell} "$out/packages/shell"
+                    ln -s ${shellPackage} "$out/packages/shell"
                     ln -s ${service.firmware} "$out/packages/firmware"
                     ln -s ${service.graphContract} "$out/packages/graph-contract"
                     ln -s ${microblossomQshellProtocol} "$out/packages/host-protocol"
@@ -3049,7 +3159,7 @@
                     nativeBuildInputs = [ pkgs.jq ];
                     passthru = {
                       coyoteTwoStage = application.coyoteTwoStage;
-                      qshellPackage = qshellV80CoprocessorShell;
+                      qshellPackage = shellPackage;
                       applicationPackage = application;
                       firmwarePackage = service.firmware;
                       graphContractPackage = service.graphContract;
@@ -3104,6 +3214,8 @@
           circuitR5Applications = lib.genAttrs [
             "circuit-level-d3"
             "circuit-level-d9"
+            "stim-window-d5"
+            "stim-whole-d5"
           ] mkCircuitR5ApplicationEntry;
 
           microblossomQshellCoyoteBridge = pkgs.stdenv.mkDerivation {
@@ -3282,6 +3394,11 @@
         {
           default = microblossomHost;
           microblossom-host = microblossomHost;
+          microblossom-graph-tools = microblossomGraphTools;
+          microblossom-stim-window-d5-window-peer = windowServicePeers."stim-window-d5";
+          microblossom-stim-whole-d5-window-peer = windowServicePeers."stim-whole-d5";
+          microblossom-stim-window-d5-r5-service-firmware = r5FirmwareEntries."stim-window-d5".firmware;
+          microblossom-stim-whole-d5-r5-service-firmware = r5FirmwareEntries."stim-whole-d5".firmware;
           microblossom-scala = microblossomScala;
           microblossom-qshell-protocol = microblossomQshellProtocol;
           microblossom-qshell-coyote-bridge = microblossomQshellCoyoteBridge;
@@ -3924,7 +4041,7 @@
               touch "$out"
             '';
           graph-matrix-contract =
-            assert builtins.length graphSpecs == 34;
+            assert builtins.length graphSpecs == 36;
             assert builtins.length (lib.unique (map (spec: spec.id) graphSpecs)) == 34;
             assert graphOutputsPresent;
             pkgs.runCommand "microblossom-graph-matrix-contract" { nativeBuildInputs = [ pkgs.jq ]; } ''

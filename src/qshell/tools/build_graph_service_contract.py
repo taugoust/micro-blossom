@@ -323,6 +323,11 @@ def main() -> None:
     parser.add_argument("--max-defects", type=int)
     parser.add_argument("--max-correction-edges", type=int)
     parser.add_argument(
+        "--components",
+        action="store_true",
+        help="the graph is a disjoint union of components (window graphs), each with a boundary",
+    )
+    parser.add_argument(
         "--link-map-only",
         action="store_true",
         help="emit full-capacity graph data for an offline non-deployable R5 memory link experiment",
@@ -401,19 +406,32 @@ def main() -> None:
         raise ValueError("weighted edge endpoint or positive u8 weight is out of range")
 
     row_offsets, arc_edge_indices = build_csr(vertex_count, weighted_edges)
-    visited = {0}
-    pending = [0]
-    while pending:
-        vertex = pending.pop()
-        for edge_index in arc_edge_indices[
-            row_offsets[vertex] : row_offsets[vertex + 1]
-        ]:
-            edge = weighted_edges[edge_index]
-            neighbor = edge["r"] if edge["l"] == vertex else edge["l"]
-            if neighbor not in visited:
-                visited.add(neighbor)
-                pending.append(neighbor)
-    if len(visited) != vertex_count:
+
+    def component(start: int) -> set[int]:
+        visited = {start}
+        pending = [start]
+        while pending:
+            vertex = pending.pop()
+            for edge_index in arc_edge_indices[
+                row_offsets[vertex] : row_offsets[vertex + 1]
+            ]:
+                edge = weighted_edges[edge_index]
+                neighbor = edge["r"] if edge["l"] == vertex else edge["l"]
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    pending.append(neighbor)
+        return visited
+
+    if args.components:
+        # A defect is matched within its component, so each component needs a
+        # boundary of its own.
+        remaining = set(range(vertex_count))
+        while remaining:
+            members = component(min(remaining))
+            if not members & set(virtual_vertices):
+                raise ValueError("graph component without a virtual vertex")
+            remaining -= members
+    elif len(component(0)) != vertex_count:
         raise ValueError("materializer graph is disconnected")
 
     virtual_set = set(virtual_vertices)
@@ -429,6 +447,13 @@ def main() -> None:
         if (edge["l"] == first_nonvirtual and edge["r"] in virtual_set)
         or (edge["r"] == first_nonvirtual and edge["l"] in virtual_set)
     ]
+    if not boundary_edges and args.components:
+        # Window graphs: the smoke decoder (tests only) is not built for them.
+        boundary_edges = [
+            (edge["w"], index)
+            for index, edge in enumerate(weighted_edges)
+            if (edge["l"] in virtual_set) != (edge["r"] in virtual_set)
+        ][:1]
     if not boundary_edges:
         raise ValueError("first non-virtual vertex has no direct boundary edge")
     smoke_correction_edge = min(boundary_edges)[1]

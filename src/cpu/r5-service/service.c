@@ -21,6 +21,23 @@
 #error "the software accelerator is restricted to hosted service models"
 #endif
 
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+#if !defined(MICROBLOSSOM_RUST_DECODER_LINKED)
+#error "the window service requires the Rust decoder"
+#endif
+#include "microblossom_window_table.h"
+#define WINDOW_REQUEST_PACKET_BYTES \
+    ((size_t)QSHELL_HEADER_BYTES + 8u + 8u * (size_t)MICROBLOSSOM_WINDOW_BITMAP_WORDS)
+#define WINDOW_REQUEST_BEATS \
+    ((WINDOW_REQUEST_PACKET_BYTES + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES)
+/* The longest correction: one frame entry and one residual word (88 bytes). */
+#define WINDOW_RESPONSE_BEATS 2u
+#define WINDOW_FLAG_RESIDUALS UINT16_C(2)
+#define WINDOW_PREFIX_BYTES 8u
+#define WINDOW_ENTRY_BYTES 20u
+#define WINDOW_RESIDUAL_BYTES 12u
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -579,10 +596,16 @@ bool microblossom_service_prepare_response_metadata(
     }
     output->beat_count = 0u;
     clear_packet_bytes(output->beat_id, sizeof(output->beat_id));
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+    if (input == (const void *)0 || input->beat_count != WINDOW_REQUEST_BEATS) {
+        return false;
+    }
+#else
     if (input == (const void *)0 ||
         input->beat_count != MICROBLOSSOM_REQUEST_BEATS) {
         return false;
     }
+#endif
     packet_id = input->beat_id[0];
     if (packet_id >= 64u) {
         return false;
@@ -592,8 +615,13 @@ bool microblossom_service_prepare_response_metadata(
             return false;
         }
     }
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+    output->beat_count = WINDOW_RESPONSE_BEATS;
+    fill_packet_bytes(output->beat_id, packet_id, WINDOW_RESPONSE_BEATS);
+#else
     output->beat_count = MICROBLOSSOM_RESPONSE_BEATS;
     fill_packet_bytes(output->beat_id, packet_id, MICROBLOSSOM_RESPONSE_BEATS);
+#endif
     return true;
 }
 
@@ -917,6 +945,7 @@ static size_t build_response(
  * the response extent. The request header is kept where the response repeats it, and
  * the request bytes after the response payload are cleared. Rejects the same inputs as
  * build_response. */
+#if !defined(MICROBLOSSOM_WINDOW_SERVICE)
 static size_t build_response_in_place(uint8_t *record, size_t record_capacity,
                                       size_t request_length, size_t nonzero_extent,
                                       uint16_t status, const uint16_t *edges,
@@ -955,6 +984,196 @@ static size_t build_response_in_place(uint8_t *record, size_t record_capacity,
     }
     return MICROBLOSSOM_RESPONSE_PACKET_BYTES;
 }
+#endif
+
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+/* Sliding-window decoding service.
+ *
+ * Request (schema MICROBLOSSOM_SCHEMA_WINDOW_REQUEST, END_OF_ROUND): u32 frame
+ * generation | u16 window | u16 flags (bit 1: return residual syndromes), then the
+ * window's detector bitmap from payload word 1, bit i = window detector i. The graph is
+ * the disjoint union of the window graphs; the window table maps each window detector to
+ * its vertex in that window's component (or to none: detectors outside the decoded
+ * component are ignored).
+ *
+ * Correction (pauli_frame_xor, END_OF_ROUND): the request header with class CORRECTION
+ * and endpoints swapped; one frame entry (word 0, X mask = committed observable flip),
+ * and, with residuals requested, one residual word for the next window's request: the
+ * committed edges that cross the commit boundary toggle their far endpoint's bitmap bit.
+ * An edge is committed when the window table says so: an endpoint lies in the commit
+ * region, or the window is final. */
+
+_Static_assert(WINDOW_REQUEST_BEATS <= MICROBLOSSOM_REQUEST_BEATS,
+               "window request exceeds the request storage");
+_Static_assert((QSHELL_HEADER_BYTES + WINDOW_PREFIX_BYTES + WINDOW_ENTRY_BYTES +
+                WINDOW_RESIDUAL_BYTES + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES ==
+                   WINDOW_RESPONSE_BEATS,
+               "window corrections fit their beat bound");
+_Static_assert(MICROBLOSSOM_WINDOW_EDGE_COUNT == MICROBLOSSOM_GRAPH_EDGE_COUNT,
+               "window table and graph disagree");
+
+static uint8_t window_defects[2u * MICROBLOSSOM_MAX_DEFECTS] __attribute__((aligned(4)));
+
+struct window_result {
+    uint32_t generation;
+    bool residuals;
+    uint64_t flip;
+    uint64_t residual_mask;
+};
+
+static uint16_t decode_window_request(cyt_provider *provider, const uint8_t *packet,
+                                      size_t length, uint16_t *edges, uint16_t *edge_count,
+                                      uint16_t *operations, struct window_result *window) {
+    const uint8_t *payload = packet + QSHELL_HEADER_BYTES;
+    uint16_t index;
+    uint16_t flags;
+    uint16_t count = 0u;
+    uint16_t detectors;
+    uint16_t rust_status;
+    size_t bit;
+
+    *edge_count = 0u;
+    *operations = 0u;
+    window->flip = 0u;
+    window->residual_mask = 0u;
+    if (length != WINDOW_REQUEST_PACKET_BYTES ||
+        load32(packet + QSHELL_OFFSET_MAGIC) != QSHELL_MAGIC ||
+        packet[QSHELL_OFFSET_ABI_VERSION] != QSHELL_ABI_VERSION ||
+        packet[QSHELL_OFFSET_RECORD_CLASS] != QSHELL_CLASS_SYNDROME ||
+        load16(packet + QSHELL_OFFSET_FLAGS) != QSHELL_FLAG_END_OF_ROUND ||
+        load16(packet + QSHELL_OFFSET_HEADER_BYTES) != QSHELL_HEADER_BYTES ||
+        load16(packet + QSHELL_OFFSET_RESERVED) != 0u ||
+        load32(packet + QSHELL_OFFSET_PAYLOAD_BYTES) !=
+            WINDOW_REQUEST_PACKET_BYTES - QSHELL_HEADER_BYTES ||
+        load32(packet + QSHELL_OFFSET_SCHEMA_ID) != MICROBLOSSOM_SCHEMA_WINDOW_REQUEST ||
+        load32(packet + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID) == 0u ||
+        load32(packet + QSHELL_OFFSET_ROUTE_VERSION) == 0u ||
+        load32(packet + QSHELL_OFFSET_RECORD_SEQUENCE) != 0u) {
+        return MICROBLOSSOM_DECODE_MALFORMED_RECORD;
+    }
+    window->generation = load32(payload);
+    index = load16(payload + 4u);
+    flags = load16(payload + 6u);
+    if (window->generation == 0u || index >= MICROBLOSSOM_WINDOW_COUNT ||
+        (flags & (uint16_t)~WINDOW_FLAG_RESIDUALS) != 0u) {
+        return MICROBLOSSOM_DECODE_MALFORMED_RECORD;
+    }
+    window->residuals = (flags & WINDOW_FLAG_RESIDUALS) != 0u &&
+                        !microblossom_window_final[index];
+    detectors = microblossom_window_detectors[index];
+    for (bit = 0u; bit < 64u * (size_t)MICROBLOSSOM_WINDOW_BITMAP_WORDS; ++bit) {
+        if ((payload[8u + bit / 8u] & (uint8_t)(1u << (bit % 8u))) == 0u) {
+            continue;
+        }
+        if (bit >= detectors) {
+            return MICROBLOSSOM_DECODE_INVALID_SYNDROME;
+        }
+        {
+            const uint16_t vertex = microblossom_window_vertex_of_detector[index][bit];
+            if (vertex == MICROBLOSSOM_WINDOW_NO_VERTEX) {
+                continue;
+            }
+            store16(window_defects + 2u * count, vertex);
+            ++count;
+        }
+    }
+    if (!rust_service_contract_matches()) {
+        return MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE;
+    }
+    {
+        const struct microblossom_rust_mmio mmio = {
+            .context = provider,
+            .read64 = rust_read64,
+            .write64 = rust_write64,
+        };
+        rust_status = microblossom_rust_service_decode_zeroed(
+            &mmio, window_defects, count, edges, MICROBLOSSOM_MAX_CORRECTION_EDGES,
+            edge_count, operations);
+    }
+    clear_bytes(window_defects, 2u * (size_t)count);
+    if (rust_status != MICROBLOSSOM_DECODE_OK) {
+        return rust_status;
+    }
+    if (*operations > MMIO_POLLS || *edge_count > MICROBLOSSOM_MAX_CORRECTION_EDGES ||
+        (count == 0u) != (*edge_count == 0u)) {
+        return MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE;
+    }
+    for (index = 0u; index < *edge_count; ++index) {
+        const uint16_t edge = edges[index];
+        uint8_t info;
+        if (edge >= MICROBLOSSOM_GRAPH_EDGE_COUNT ||
+            (index != 0u && edge <= edges[index - 1u])) {
+            return MICROBLOSSOM_DECODE_ACCELERATOR_FAILURE;
+        }
+        info = microblossom_window_edge_info[edge];
+        if ((info & MICROBLOSSOM_WINDOW_EDGE_COMMITTED) == 0u) {
+            continue;
+        }
+        if ((info & MICROBLOSSOM_WINDOW_EDGE_OBSERVABLE) != 0u) {
+            window->flip ^= 1u;
+        }
+        if ((info & MICROBLOSSOM_WINDOW_EDGE_RESIDUAL) != 0u) {
+            window->residual_mask ^= UINT64_C(1) << microblossom_window_edge_residual_bit[edge];
+        }
+    }
+    if (!window->residuals) {
+        window->residual_mask = 0u;
+    }
+    return MICROBLOSSOM_DECODE_OK;
+}
+
+/* Writes the correction over the request in `record` and returns its length. */
+static size_t build_window_response_in_place(uint8_t *record, const struct window_result *window) {
+    uint8_t *payload = record + QSHELL_HEADER_BYTES;
+    const uint32_t source = load32(record + QSHELL_OFFSET_SOURCE_ENDPOINT_ID);
+    const uint32_t destination = load32(record + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID);
+    const uint16_t entry_count = window->flip != 0u ? 1u : 0u;
+    const uint16_t residual_count = window->residual_mask != 0u ? 1u : 0u;
+    const size_t residual_offset =
+        WINDOW_PREFIX_BYTES + WINDOW_ENTRY_BYTES * (size_t)entry_count;
+    const size_t payload_bytes = residual_offset + WINDOW_RESIDUAL_BYTES * (size_t)residual_count;
+    size_t index;
+
+    record[QSHELL_OFFSET_RECORD_CLASS] = QSHELL_CLASS_CORRECTION;
+    store32(record + QSHELL_OFFSET_PAYLOAD_BYTES, (uint32_t)payload_bytes);
+    store32(record + QSHELL_OFFSET_SCHEMA_ID, QSHELL_SCHEMA_PAULI_FRAME_XOR);
+    store32(record + QSHELL_OFFSET_SOURCE_ENDPOINT_ID, destination);
+    store32(record + QSHELL_OFFSET_DESTINATION_ENDPOINT_ID, source);
+    clear_bytes(payload, WINDOW_REQUEST_PACKET_BYTES - QSHELL_HEADER_BYTES);
+    store32(payload, window->generation);
+    store16(payload + 4u, entry_count);
+    store16(payload + 6u, residual_count);
+    /* The shell rejects zero masks: a window that does not flip the frame commits with no
+     * entry. Entry 0: word 0, X mask bit 0, Z mask 0. */
+    if (entry_count != 0u) {
+        payload[WINDOW_PREFIX_BYTES + 4u] = 1u;
+    }
+    if (residual_count != 0u) {
+        store32(payload + residual_offset, MICROBLOSSOM_WINDOW_RESIDUAL_WORD);
+        for (index = 0u; index < 8u; ++index) {
+            payload[residual_offset + 4u + index] =
+                (uint8_t)(window->residual_mask >> (8u * index));
+        }
+    }
+    return QSHELL_HEADER_BYTES + payload_bytes;
+}
+
+size_t microblossom_window_service_respond(cyt_provider *provider, uint8_t *record,
+                                           size_t length, uint16_t *status) {
+    struct window_result window;
+    uint16_t edge_count = 0u;
+    uint16_t operations = 0u;
+    *status = decode_window_request(provider, record, length, correction_edges, &edge_count,
+                                    &operations, &window);
+    for (; edge_count != 0u; --edge_count) {
+        correction_edges[edge_count - 1u] = 0u;
+    }
+    if (*status != MICROBLOSSOM_DECODE_OK) {
+        return 0u;
+    }
+    return build_window_response_in_place(record, &window);
+}
+#endif
 
 size_t microblossom_service_make_response(
     const uint8_t *input, size_t input_length, uint8_t *output,
@@ -1232,6 +1451,16 @@ enum microblossom_service_step_result microblossom_service_step(
         marks[3] = service_cycles();
         /* correction_edges is all zero here, and response_packet is zero after the
          * received record (job storage invariant, clear_sent_job_storage). */
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+        (void)request_extent;
+        (void)edge_count;
+        response_length = microblossom_window_service_respond(
+            runtime->provider, response_packet, request_length, &decode_status);
+        /* Corrections are one or two beats long. */
+        response_metadata.beat_count =
+            (uint16_t)((response_length + QSHELL_BEAT_BYTES - 1u) / QSHELL_BEAT_BYTES);
+        marks[4] = service_cycles();
+#else
         decode_status = decode_request(
             runtime->provider, response_packet, request_length, correction_edges,
             MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations, true,
@@ -1240,6 +1469,7 @@ enum microblossom_service_step_result microblossom_service_step(
         response_length = build_response_in_place(
             response_packet, sizeof(response_packet), request_length, request_extent,
             decode_status, correction_edges, edge_count, operations);
+#endif
 
         result = cyt_provider_set_idle(runtime->provider, true);
         if (result != CYT_PROVIDER_OK) {
@@ -1285,12 +1515,19 @@ enum microblossom_service_step_result microblossom_service_step(
         service_timing_record(marks);
         record_status(3u, decode_status, operations,
                       runtime->binding_generation);
+#if defined(MICROBLOSSOM_WINDOW_SERVICE)
+        /* The correction overwrote the request; both lie within the request extent. */
+        sent_response_bytes = request_length > response_length ? request_length : response_length;
+        sent_correction_entries = 0u;
+        sent_clear_pending = true;
+#else
         {
             const uint16_t sent_edges = decode_status == MICROBLOSSOM_DECODE_OK ? edge_count : 0u;
             sent_response_bytes = QSHELL_HEADER_BYTES + RESPONSE_PREFIX_BYTES + 2u * (size_t)sent_edges;
             sent_correction_entries = sent_edges;
             sent_clear_pending = true;
         }
+#endif
         return MICROBLOSSOM_SERVICE_RESPONSE_SENT;
     }
 }
