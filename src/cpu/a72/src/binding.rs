@@ -12,6 +12,7 @@ use embedded_blossom::extern_c::{
 };
 use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const REG_TIMER: u32 = 0;
 pub const REG_HARDWARE_INFO: u32 = 8;
@@ -214,13 +215,34 @@ pub extern "C" fn execute_instruction(instruction: u32, context_id: u16) {
     with_window(|w| w.write32(INSTRUCTION_BASE + 4 * context_id as u32, instruction))
 }
 
+static SHORT_READOUT: AtomicBool = AtomicBool::new(false);
+
+/// Read only the status word of an obstacle readout unless it is a conflict.
+pub fn set_short_readout(enabled: bool) {
+    SHORT_READOUT.store(enabled, Ordering::Relaxed);
+}
+
 #[no_mangle]
 pub extern "C" fn get_single_readout(context_id: u16) -> SingleReadout {
     let base = context_base(context_id);
     with_window(|w| {
         let mut words = [0u32; 4];
-        for (index, word) in words.iter_mut().enumerate() {
-            *word = w.read32(base + CONTEXT_OBSTACLE + 4 * index as u32);
+        if SHORT_READOUT.load(Ordering::Relaxed) {
+            // Every word of the readout returns the same buffered response, so
+            // the status word (conflict valid, max growable, grown) is read
+            // first and the conflict's node, touch and vertex words only when
+            // the response is a conflict.
+            words[3] = w.read32(base + CONTEXT_OBSTACLE + 12);
+            let (conflict_valid, max_growable) = (words[3] as u8, (words[3] >> 8) as u8);
+            if max_growable == 0 && conflict_valid != 0 {
+                for (index, word) in words[..3].iter_mut().enumerate() {
+                    *word = w.read32(base + CONTEXT_OBSTACLE + 4 * index as u32);
+                }
+            }
+        } else {
+            for (index, word) in words.iter_mut().enumerate() {
+                *word = w.read32(base + CONTEXT_OBSTACLE + 4 * index as u32);
+            }
         }
         // clear the accumulated grown value after consuming it
         w.write32(base + CONTEXT_LOAD_TIME, 0);

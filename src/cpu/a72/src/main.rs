@@ -64,6 +64,8 @@ layer fusion (`decode` on an accelerator built with layer fusion and the load-st
                        (default 1000)
   --single-fusion      solve after every round instead of fusing every round that has already
                        arrived
+  --short-readout      read an obstacle readout's status word first and its conflict words only
+                       for a conflict (1 instead of 4 reads when there is no conflict)
   --graph GRAPH.json   decoding graph of the accelerator; `decode` needs it when the accelerator
                        pre-matches defects (offloading) [MICROBLOSSOM_GRAPH]
 ";
@@ -91,6 +93,7 @@ struct Options {
     round_interval_ns: u64,
     arrival_delay_ns: u64,
     multiple_fusion: bool,
+    short_readout: bool,
     graph: Option<String>,
     command: Vec<String>,
 }
@@ -149,6 +152,7 @@ fn parse_options() -> Result<Options, String> {
         round_interval_ns: 1000,
         arrival_delay_ns: 1000,
         multiple_fusion: true,
+        short_readout: false,
         graph: env("MICROBLOSSOM_GRAPH"),
         command: vec![],
     };
@@ -184,6 +188,7 @@ fn parse_options() -> Result<Options, String> {
             "--round-interval-ns" => options.round_interval_ns = parse_integer(&value("--round-interval-ns")?)?,
             "--arrival-delay-ns" => options.arrival_delay_ns = parse_integer(&value("--arrival-delay-ns")?)?,
             "--single-fusion" => options.multiple_fusion = false,
+            "--short-readout" => options.short_readout = true,
             "--graph" => options.graph = Some(value("--graph")?),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             _ => {
@@ -335,6 +340,7 @@ fn run() -> Result<(), String> {
     }
     binding::install(CountingWindow::new(window), options.timer_hz);
     binding::set_readout_base(options.readout_base);
+    binding::set_short_readout(options.short_readout);
     match command.as_slice() {
         ["info"] => {
             let info = binding::get_hardware_info();
