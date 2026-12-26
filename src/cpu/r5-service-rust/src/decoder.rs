@@ -243,8 +243,8 @@ impl CallbackDriver {
         }
     }
 
-    /// Zeroes the accelerator's accumulated growth (offloading): one store of the clear
-    /// register, issued before a reset, so the reset is issued with, and its response writes
+    /// Zeroes the accelerator's accumulated growth: one store of the clear register, issued
+    /// before a reset, so the reset is issued with, and its response writes
     /// back, the cleared value. `counted`: an operation like the others (the preparation,
     /// whose operations a failed preparation reports); otherwise not one of the decode's
     /// operations.
@@ -728,10 +728,11 @@ fn decode_with_workspace(
                 driver.operations as u16,
             );
         }
-        if KEEP_ACCUMULATED_GROWTH {
-            // The accumulator holds whatever earlier decodes left (a reset keeps it).
-            workspace.dual.driver.driver.clear_accumulated_growth(true);
-        }
+        // The accumulator holds whatever earlier decodes left (a reset keeps it): with
+        // offloading their growth, and without it the growth of a find whose readout an
+        // aborted decode never read (a readout would have cleared it). Without this clear, a
+        // plain decode would take that growth as its first find's.
+        workspace.dual.driver.driver.clear_accumulated_growth(true);
         workspace.dual.reset();
         if let Some(status) = workspace.dual.driver.driver.status() {
             return failed_cleanup(workspace, status, correction_edges);
