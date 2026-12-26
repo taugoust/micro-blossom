@@ -187,11 +187,13 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -767,7 +896,19 @@
+@@ -767,7 +896,21 @@
  
      let mut obstacle_count = 0u32;
      loop {
-+        let skip_final = bench_lever() & 8 != 0 && bench_no_growth(&workspace.primal, defect_count);
++        let skip_final = !cfg!(oncore_no_skip_final)
++            && bench_lever() & 8 != 0
++            && bench_no_growth(&workspace.primal, defect_count);
 +        if skip_final && unsafe { MICROBLOSSOM_BENCH_VERIFY } == 0 {
 +            break;
 +        }
@@ -207,7 +209,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -797,6 +938,7 @@
+@@ -797,6 +940,7 @@
          obstacle_count += 1;
      }
  
@@ -215,7 +217,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +981,7 @@
+@@ -839,6 +983,7 @@
              correction_edges,
          );
      }
@@ -223,7 +225,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +1005,7 @@
+@@ -862,6 +1007,7 @@
          );
      }
  
@@ -231,7 +233,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,8 +1019,9 @@
+@@ -875,8 +1021,9 @@
          }
      };
  
@@ -242,7 +244,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -888,6 +1033,7 @@
+@@ -888,6 +1035,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
