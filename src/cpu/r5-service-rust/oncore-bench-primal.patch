@@ -1,6 +1,6 @@
 --- a/src/primal_nodes.rs
 +++ b/src/primal_nodes.rs
-@@ -11,6 +11,60 @@
+@@ -11,6 +11,37 @@
  use core::ops::Range;
  use core::ptr;
  
@@ -34,34 +34,11 @@
 +    }
 +}
 +
-+/// Bench lever 12 (feature 64, set by the decoder from a runtime lever word when the image has the cfg
-+/// oncore_skip_same_speed): `set_speed` does not write a speed the node already holds.
-+pub static mut BENCH_SKIP_SAME_SPEED: bool = false;
-+
-+/// A bench build with a fixed lever: whether its feature bits have feature 64, as a constant; None for a runtime lever,
-+/// and for feature bits with feature 128 (the decoder sets feature 64 for each decode, by its defect count).
-+const BENCH_FIXED_SKIP: Option<bool> = match option_env!("MICROBLOSSOM_ONCORE_FIXED_MASK") {
-+    Some(text) if !text.is_empty() && fixed_mask(text.as_bytes()) & 128 == 0 => {
-+        Some(fixed_mask(text.as_bytes()) & 64 != 0)
-+    }
-+    _ => None,
-+};
-+
-+/// Whether `set_speed` skips a write the node already holds. A fixed build without feature 64 has no such check (the
-+/// constant folds away); a runtime image has it only with the cfg oncore_skip_same_speed.
-+#[inline(always)]
-+fn bench_skip_same_speed() -> bool {
-+    match BENCH_FIXED_SKIP {
-+        Some(skip) => skip,
-+        None => cfg!(oncore_skip_same_speed) && unsafe { BENCH_SKIP_SAME_SPEED },
-+    }
-+}
-+
 +
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -108,6 +162,13 @@
+@@ -108,6 +139,13 @@
      /// may not eventually holding all the defects because of the offloading, i.e., pre-decoding.
      /// This function is supposed to be called multiple times, whenever a node index is reported to the primal.
      pub fn check_node_index(&mut self, node_index: CompactNodeIndex) {
@@ -75,7 +52,7 @@
          if self.is_blossom(node_index) {
              debug_assert!(
                  (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
-@@ -323,16 +384,37 @@
+@@ -323,16 +361,37 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -88,10 +65,10 @@
          grow_state: CompactGrowState,
          dual_module: &mut impl DualInterface,
      ) {
-+        // Bench lever 12 (feature 64): the accelerator already holds this speed for the node (its vertices were set to
-+        // it, and only a set_speed, a set_blossom or an add of the node changes them, each of which leaves this state
-+        // as the node's), so the write is not issued.
-+        if bench_skip_same_speed() && self.get_node(node_index).grow_state == Some(grow_state) {
++        // Bench feature 64: the accelerator already holds this speed for the node (its vertices were set to it, and only
++        // a set_speed, a set_blossom or an add of the node changes them, each of which leaves this state as the node's),
++        // so the write is not issued. The dual module says whether it skips such writes (its instance for the decode).
++        if dual_module.skips_same_speed() && self.get_node(node_index).grow_state == Some(grow_state) {
 +            return;
 +        }
          self.get_node_mut(node_index).grow_state = Some(grow_state);
@@ -113,7 +90,7 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +427,11 @@
+@@ -345,8 +404,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -127,7 +104,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +446,9 @@
+@@ -361,6 +423,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -137,7 +114,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +478,10 @@
+@@ -390,7 +455,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -149,7 +126,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +489,9 @@
+@@ -398,6 +466,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();
@@ -159,3 +136,19 @@
      }
  
      /// allocate a blank blossom
+--- a/src/interface.rs
++++ b/src/interface.rs
+@@ -127,6 +127,13 @@
+ 
+     /// add a defect at given vertex
+     fn add_defect(&mut self, vertex: CompactVertexIndex, node: CompactNodeIndex);
++
++    /// whether set_speed does not write a speed the node already holds (bench feature 64): only the decoder's skipping
++    /// dual module says so
++    #[inline(always)]
++    fn skips_same_speed(&self) -> bool {
++        false
++    }
+ }
+ 
+ impl CompactObstacle {
