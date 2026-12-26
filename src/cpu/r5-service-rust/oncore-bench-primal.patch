@@ -19,7 +19,34 @@
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -108,6 +120,9 @@
+@@ -22,6 +34,10 @@
+     pub count_defects: usize,
+     /// the number of allocated blossoms
+     pub count_blossoms: usize,
++    /// Bench (lever feature 32): the number of defect nodes whose grow state is not `Some(Stay)`, kept by every write
++    /// of a defect node's grow state (set_speed, and the blossom construction that marks its children inside). The
++    /// decoder sets it to the defect count after its one-pass setup (every defect node fresh, growing).
++    pub bench_nonstay_defects: usize,
+ }
+ 
+ /// the primal node is designed to have exactly 8 fields (32 bytes or 8 bytes in total, w/wo u16_index feature).
+@@ -57,6 +73,7 @@
+             first_blossom_child: [OptionCompactNodeIndex::NONE; N],
+             count_defects: 0,
+             count_blossoms: 0,
++            bench_nonstay_defects: 0,
+         }
+     }
+ 
+@@ -85,6 +102,7 @@
+             ptr::addr_of_mut!((*destination).blossom_begin).write(N / 2);
+             ptr::addr_of_mut!((*destination).count_defects).write(0);
+             ptr::addr_of_mut!((*destination).count_blossoms).write(0);
++            ptr::addr_of_mut!((*destination).bench_nonstay_defects).write(0);
+         }
+     }
+ 
+@@ -108,6 +126,9 @@
      /// may not eventually holding all the defects because of the offloading, i.e., pre-decoding.
      /// This function is supposed to be called multiple times, whenever a node index is reported to the primal.
      pub fn check_node_index(&mut self, node_index: CompactNodeIndex) {
@@ -29,7 +56,7 @@
          if self.is_blossom(node_index) {
              debug_assert!(
                  (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
-@@ -323,6 +338,9 @@
+@@ -323,16 +344,42 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -39,10 +66,26 @@
      pub fn set_speed(
          &mut self,
          node_index: CompactNodeIndex,
-@@ -333,6 +351,18 @@
-         dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
-     }
- 
+         grow_state: CompactGrowState,
+         dual_module: &mut impl DualInterface,
+     ) {
+-        self.get_node_mut(node_index).grow_state = Some(grow_state);
+-        dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
++        let is_blossom = self.is_blossom(node_index);
++        let node = self.get_node_mut(node_index);
++        let was_stay = node.grow_state == Some(CompactGrowState::Stay);
++        node.grow_state = Some(grow_state);
++        if !is_blossom {
++            let is_stay = grow_state == CompactGrowState::Stay;
++            if was_stay && !is_stay {
++                self.bench_nonstay_defects += 1;
++            } else if !was_stay && is_stay {
++                self.bench_nonstay_defects -= 1;
++            }
++        }
++        dual_module.set_speed(is_blossom, node_index, grow_state);
++    }
++
 +    /// The deferred stay writes of a match (lever 3), out of line: one copy of the accelerator write path for the
 +    /// match variants. Without the lever the writes stay where they were.
 +    #[inline(never)]
@@ -51,14 +94,14 @@
 +        if let Some(node_2) = node_2 {
 +            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
 +        }
-+    }
-+
+     }
+ 
 +    // Inlined (bench), like set_speed.
 +    #[inline(always)]
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +375,11 @@
+@@ -345,8 +392,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -72,7 +115,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +394,9 @@
+@@ -361,6 +411,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -82,7 +125,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +426,10 @@
+@@ -390,7 +443,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -94,7 +137,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +437,9 @@
+@@ -398,6 +454,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();
@@ -104,3 +147,51 @@
      }
  
      /// allocate a blank blossom
+--- a/src/primal_module_embedded.rs
++++ b/src/primal_module_embedded.rs
+@@ -668,13 +668,20 @@
+         // walk from node_1/2 upwards to the LCA and attach all children to the blossom
+         self.blossom_construction_transfer_two_paths_to_blossom(node_1, node_2, lca, blossom);
+         // connect the two paths in an odd cycle
++        // bench: the defect nodes this construction takes out of `Some(Stay)` (PrimalNodes::bench_nonstay_defects)
++        let bench_blossom_begin = self.nodes.blossom_begin;
++        let mut bench_left_stay = 0usize;
+         let mut iter_1 = node_1;
+         while iter_1 != lca {
++            let is_defect = (iter_1.get() as usize) < bench_blossom_begin;
+             let node = self.nodes.get_node_mut(iter_1);
+             iter_1 = usu!(node.parent);
+             node.sibling = node.parent;
+             node.parent = blossom.option();
+             node.first_child.set_none();
++            if is_defect && node.grow_state == Some(CompactGrowState::Stay) {
++                bench_left_stay += 1;
++            }
+             node.grow_state = None; // mark as inside a blossom
+         }
+         let mut iter_2 = node_2;
+@@ -686,6 +693,7 @@
+         };
+         let mut last_node = node_1.option();
+         loop {
++            let is_defect = (iter_2.get() as usize) < bench_blossom_begin;
+             let node = self.nodes.get_node_mut(iter_2);
+             // reverse the link
+             let current_link = node.link.clone();
+@@ -701,12 +709,16 @@
+             let original_parent = node.parent;
+             node.parent = blossom.option();
+             node.first_child.set_none();
++            if is_defect && node.grow_state == Some(CompactGrowState::Stay) {
++                bench_left_stay += 1;
++            }
+             node.grow_state = None;
+             if iter_2 == lca {
+                 break;
+             }
+             iter_2 = usu!(original_parent);
+         }
++        self.nodes.bench_nonstay_defects += bench_left_stay;
+         dual_module.create_blossom(self, blossom);
+     }
+ 
