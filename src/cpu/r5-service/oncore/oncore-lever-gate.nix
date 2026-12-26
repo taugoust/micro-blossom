@@ -220,6 +220,6 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-fixed13.txt > $out/shape-fixed13.txt
   cmp $out/shape0.txt $out/shape-fixed13.txt
   cp ${fixed13}/service-test.log $out/service-test-fixed13.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11 and 12-13; the fixed lever-10 and lever-13 libraries equal the runtime levers (operation counts included for lever 10); correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11 and 12-13; the fixed lever-10 library equals lever 10 (operation counts included) and the fixed lever-13 library equals lever 13 in edges and trace shape; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''

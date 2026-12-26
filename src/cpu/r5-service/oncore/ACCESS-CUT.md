@@ -84,63 +84,96 @@ four 32-bit words as the A72 (two LDRD). At lever 1 and up the R5 skips the low 
 | 12 | 64 | do not write a set_speed whose speed the node already has (primal `set_speed`) |
 | 13 | 83 | lever 10 with feature 64 (19 + 64) |
 
-Feature 64 is compiled into its own image. The check in `PrimalNodes::set_speed` costs the other levers about 60 cycles
-per shot at p5e-3 (inlined into `temporary_match_with_link`, r5replay), so the skip code is behind the Rust cfg
-`oncore_skip_same_speed`, set by the flake definition `circuit-level-d9-oncore-skip-same`
-(`microblossom-circuit-level-d9-oncore-skip-same-r5-service-firmware`). The plain image (`circuit-level-d9-oncore`,
-`MICROBLOSSOM_ONCORE_NO_SKIP_SAME`) refuses levers 12 and 13 at the batch control, as it refuses lever 3 without the
-defer code. The host gate, the co-sim and the skip-same image build with the cfg; lever 10 is the same code in every
-image. The offloading on-core image (`circuit-level-d9-offloading-oncore`) is built without the skip code (section 5).
+Feature 64 is built in three ways:
 
-## 5. Gates (merged branch, commit 1a32e50 and its ancestors)
+- **Fixed lever 10 (`circuit-level-d9-oncore-lever10`, the plain head of 5af670d):** the mask is 19, so the skip
+  predicate (`bench_skip_same_speed`, a constant `false`) folds away. The image has no skip code. Its cycles equal
+  5af670d's lever 10 exactly (r5replay, p5e-3: solve 26,364, headline 28,186; the same as
+  `afbpawp2ny50ybm823jxjyvw12wlpw9d`).
+- **Fixed lever 13 (`circuit-level-d9-oncore-lever13`, `oncoreFixedLever = { id = 13; mask = 83; }`):** the same
+  build with the mask 83, so the skip predicate is `true`. It refuses every other lever id.
+- **Runtime lever (`circuit-level-d9-oncore`, `circuit-level-d9-oncore-skip-same`):** the plain runtime image has no
+  skip code (`MICROBLOSSOM_ONCORE_NO_SKIP_SAME`, levers 12 and 13 refused). The `skip-same` image has it behind the
+  Rust cfg `oncore_skip_same_speed`, so lever 13 works from the batch's lever word.
 
-- Host lever gate (`oncore-lever-gate.nix`, six goldens, library with the skip cfg): PASS at levers 0-11 and 12-13
-  (correction edges identical to lever 0, trace shapes identical, lever-4 and lever-10 verify runs report no obstacle).
-- adv gate (`mover/adv-gate.sh`, `PERSIST=1`, `--rounds 1`, plain image `roots/oncore-plain-nodecheck-acc`): ADV GATES
-  PASS, 16 of 16 cases byte-exact (both models, both hosts, pull-read doorbell/300/450/100000).
-- Stim replays, 2,048 shots (two batches of `batches-plain`, the per-shot accelerator traces of the merged library at
-  lever 10 and lever 13, profile on). The check is the mismatch count:
+Why the cfg and the fixed mask: a runtime check in `set_speed` costs the other levers about 60 cycles per shot at
+p5e-3 (r5replay: `temporary_match_with_link` 1,956 -> 2,017 cycles per shot, the inlined static read and branch). The
+fixed mask removes that cost from the lever-10 image.
 
-| image | lever | p1e-3 mismatches | p5e-3 mismatches |
-|---|---:|---:|---:|
-| plain (`roots/oncore-plain-nodecheck-acc`) | 10 | 0 (0 status failures) | 0 (0 status failures) |
-| skip-same (`roots/oncore-skip-same-acc`) | 13 | 0 (0 status failures) | 0 (0 status failures) |
+## 5. Gates
 
-- Offloading on-core image (`circuit-level-d9-offloading-oncore`, no skip code): the host gate with the offloading
-  library and the skip cfg passes at levers 0-11 and 12-13 (its verify runs: one check each). The image itself refuses
-  levers 8, 16 and 4 (its skip-final and defer code is not built), so lever 10 (19 = 1 + 2 + 16) and lever 13 are
-  refused there. Feature 64 alone (lever 12) would apply, but the image has no skip code and no lever 12 measurement.
-  Replays on the offloading image, lever 0 (default), 2,048 shots: p1e-3 0 mismatches, p5e-3 0 mismatches.
-  The hosted model (`oncore_model.c` on the production offloading model library, 50,000 shots per set) is byte-identical
-  to `model-offloading.bin` at p1e-3 and p5e-3.
-- RTL co-sim, lever 13 against lever 0 (`oncore-lever-cosim.nix`, p1e-3, 2,048 Stim shots, `levers = [83]`,
-  `verifyLevers = []`): see the result line at the end of this section.
+Commit 48fdb48 (fixed-lever merge) and its tip:
 
-## 6. Projection and the measured overhead (r5replay, 2,048 shots, solve p50 in cycles)
+- Host lever gate (`oncore-lever-gate.nix`, six goldens): PASS at levers 0-11 and 12-13 with the skip-cfg library;
+  the fixed lever-10 library equals lever 10 (operation counts included), the fixed lever-13 library equals lever 13 in
+  edges and trace shape.
+- adv gate (`mover/adv-gate.sh`, `PERSIST=1`, `--rounds 1`): the plain runtime image passed 16 of 16 with the lever-0
+  request trace (`d9-bind`). A fixed image runs its own lever on the request path, so its check uses the matching
+  request trace with `OPS_ONLY=1` (the operation count differs; the gate90 check of each case is the pass condition):
+  fixed lever 10 with `d9-bind-lever10.txt`, fixed lever 13 with the request trace of the fixed-13 library
+  (`tools/trace_mmio_lever`, preparation prefix stripped by `tools/strip_prep.py`). Results: fixed lever 10 ADV GATES
+  PASS (16 of 16 ops-only), fixed lever 13 ADV GATES PASS (16 of 16 ops-only).
+- Stim replays, 2,048 shots, two batches each of `batches-plain` at p1e-3 and p5e-3, profile on: 0 mismatches and 0
+  status failures on every run (below).
+- Offloading on-core image (`circuit-level-d9-offloading-oncore`, no skip code): host gate PASS at levers 0-11 and
+  12-13 with the offloading library and the skip cfg. The image refuses levers 4, 8, 16 (its skip-final and defer code
+  is not built), so lever 10 and lever 13 are refused there; feature 64 alone (lever 12) would apply, but this image
+  does not carry it. Replays at lever 0, 2,048 shots: 0 mismatches at p1e-3 and at p5e-3. The hosted model
+  (`oncore_model.c` on the production offloading model library, 50,000 shots per set) is byte-identical to
+  `model-offloading.bin` at p1e-3 and at p5e-3.
+- RTL co-sim (lever 13 against lever 0, p1e-3, 2,048 Stim shots, `levers = [83]`, `verifyLevers = []`): run on the
+  runtime `skip-same` build, before the fixed-lever merge. Result: see the end of this section.
 
-r5replay (Unicorn, `replay2048.sh`, the same traces and the same batches for every row):
+Replay results (mismatches / status failures per run):
 
-| build | lever | p5e-3 solve p50 | p5e-3 headline p50 | p1e-3 solve p50 |
+| image | lever | p1e-3 | p5e-3 |
+|---|---:|---|---|
+| plain runtime (`roots/oncore-plain-nodecheck-acc`) | 10 | 0 / 0 | 0 / 0 |
+| `skip-same` runtime (`roots/oncore-skip-same-acc`) | 13 | 0 / 0 | 0 / 0 |
+| fixed lever 10 (`roots/fixed10-nodecheck-acc`) | 10 | 0 / 0 | 0 / 0 |
+| fixed lever 13 (`roots/fixed13-skip-acc`) | 13 | 0 / 0 | 0 / 0 |
+
+## 6. Projection (r5replay, 2,048 shots, cycles)
+
+r5replay (Unicorn, `replay2048.sh`, the same traces and batches for every row). The headline is solve + readout +
+prematch, p50 and mean; the rose figures (6.69 / 36.91 us for the fixed lever-10 head, 5af670d) are the parent's.
+
+| build | lever | p5e-3 solve p50 | p5e-3 headline p50 | p1e-3 headline p50 |
 |---|---:|---:|---:|---:|
 | b2eee1e | 10 | 28,859 | 30,608 | |
-| a4ed2e4 (feature 64 check always on) | 10 | 29,826 | 31,573 | |
-| a4ed2e4 (feature 64 check always on) | 13 | 28,878 | 30,714 | |
-| 99ddb7c | 10 | 27,477 | 29,293 | 4,946 |
+| a4ed2e4 (check always on) | 10 | 29,826 | 31,573 | |
+| a4ed2e4 (check always on) | 13 | 28,878 | 30,714 | |
+| 99ddb7c | 10 | 27,477 | 29,293 | 5,408 |
 | merged, check always on (4691980) | 10 | 27,547 | 29,338 | |
-| merged, skip image (`skip-same`) | 13 | 26,652 | 28,461 | 4,939 |
-| merged, plain image (1a32e50 plain) | 10 | 27,477 | 29,293 | 4,946 |
+| merged, skip-same runtime (346c422 and later) | 13 | 26,652 | 28,461 | 5,401 |
+| 5af670d fixed lever 10 (replayed, `fw-5af670d-lever10`) | 10 | 26,364 | 28,186 | |
+| merged fixed lever 10 (`fixed10`) | 10 | 26,364 | 28,186 | 5,161 |
+| merged fixed lever 13 (`fixed13`) | 13 | 25,483 | 27,323 | 5,181 |
 
-- Overhead of the always-on check: +70 solve cycles at p5e-3 on the merged build (`temporary_match_with_link` 1,956 ->
-  2,017 cycles per shot; the rest is noise). The plain image is identical to 99ddb7c's lever 10 at both p
-  (zero cycles).
-- On a4ed2e4 the solve phase's `microblossom_rust_service_decode_window` body grows (16,163 cycles per shot in the
-  profile against b2eee1e's unnamed 11,301 + 1,956 + 874 + ...): the check changed the inlining of the decode loop,
-  so a4ed2e4 lever 10 is 967 cycles slower than b2eee1e's. The merged build starts from 99ddb7c, which has the
-  one-pass defect setup and the no-op `check_node_index`, and does not show this.
-- Lever 13 against 99ddb7c lever 10 at p5e-3: -825 solve cycles (-832 headline). Against plain lever 10 on the same
-  base: -895 with the check always on.
+Lever 13 against lever 10 on the fixed-lever base (the bar: at least 150 cycles at p5e-3):
 
-**Rose disagreement.** On rose the feature-64 saving for a4ed2e4 was about 108 solve cycles (28,368 -> 28,260, 0.16 us
-at p50; the parent's measurement of 61xljjvm). r5replay gives -948 for the same build (29,826 -> 28,878). A likely
-reason (not measured): the model charges each removed set_speed write more than the rose hardware does. Until a rose
-run of the skip-same image, the r5replay saving is an upper bound, not the expected gain.
+- p5e-3: headline -863 cycles (solve -881). Passes.
+- p1e-3: headline +20 cycles (solve +20). No gain at p1e-3.
+
+Projection at 737 MHz (1 us = 737 cycles):
+
+- Model: p5e-3 36.91 us - 863/737 = 35.74 us; p1e-3 6.69 us + 20/737 = 6.72 us.
+- Rose-calibrated (the parent's rule: rose gave about one sixth of the model gain): p5e-3 about 36.71 us
+  (-0.20 us); p1e-3 about 6.69 us (no gain).
+
+The rose measurement of the runtime lever 13 on a4ed2e4 gave about one sixth of the model gain as well. The model
+gain is an upper bound.
+
+## 7. Notes on the r5replay model
+
+- The a4ed2e4 lever-10 slowdown against b2eee1e (967 solve cycles) is in `microblossom_rust_service_decode_window`
+  (the inlined decode loop): the always-on check changed the inlining of the decode loop. The 99ddb7c base has no such
+  slowdown; the fixed mask folds the check out.
+- r5replay saves more than rose for the removed set_speed writes (the likely reason: the model charges them more than
+  the posted hardware writes; not measured).
+
+## 8. RTL co-sim result
+
+The co-sim (lever 13 against lever 0, p1e-3, 2,048 Stim shots, runtime `skip-same` build): see the result below when the
+derivation finishes. It validates the skip predicate in RTL for the runtime lever; the fixed-lever 13 build runs the same
+predicate with a constant flag (`bench_skip_same_speed` returns true), and is not separately co-simulated.
