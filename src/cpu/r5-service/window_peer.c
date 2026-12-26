@@ -16,8 +16,8 @@
  * generated accelerator RTL in Verilator (the Scala MicroBlossomHost over its TCP protocol,
  * as the RTL co-simulation of the R5 decoder does), with the seven-register window mapped
  * to the accelerator's AXI4 map as microblossom_coprocessor_mmio.sv does. The correction
- * reported for the checks still comes from the software accelerator, so every window also
- * compares the RTL's correction with the model's. Inputs: JAVA, MICROBLOSSOM_SCALA_JAR,
+ * reported for the checks comes from the software accelerator, or from the RTL with
+ * MICROBLOSSOM_WINDOW_PEER_EDGES=rtl. Inputs: JAVA, MICROBLOSSOM_SCALA_JAR,
  * MICROBLOSSOM_SIM_WORKDIR, MICROBLOSSOM_JAVA_HEAP, MICROBLOSSOM_RTL_GRAPH (graph.json) and
  * MICROBLOSSOM_RTL_CONFIG (the simulator's named configuration values, one per line). */
 #include "service.h"
@@ -357,14 +357,29 @@ static uint16_t peer_write64(void *context, uint16_t offset, uint64_t value, uin
     return microblossom_rust_software_accelerator_write64(context, offset, value, strobe);
 }
 
-/* The decoder's correction of the window in `record` (a request). */
+static uint16_t peer_rtl_read64(void *context, uint16_t offset, uint64_t *value) {
+    (void)context;
+    return rtl_read64(offset, value) ? 0u : 1u;
+}
+
+static uint16_t peer_rtl_write64(void *context, uint16_t offset, uint64_t value, uint8_t strobe) {
+    (void)context;
+    return rtl_write64(offset, value, strobe) ? 0u : 1u;
+}
+
+/* The decoder's correction of the window in `record` (a request): on the accelerator the
+ * service used (MICROBLOSSOM_WINDOW_PEER_EDGES=rtl) or on the software accelerator. */
 static void write_edges(const uint8_t *record) {
     static uint8_t defects[2u * MICROBLOSSOM_MAX_DEFECTS];
     static uint16_t edges[MICROBLOSSOM_MAX_CORRECTION_EDGES];
     const uint8_t *payload = record + QSHELL_HEADER_BYTES;
     const uint16_t window = (uint16_t)(payload[4] | (payload[5] << 8u));
+    const char *source = getenv("MICROBLOSSOM_WINDOW_PEER_EDGES");
+    const bool rtl = rtl_in != (void *)0 && source != (void *)0 && strcmp(source, "rtl") == 0;
     const struct microblossom_rust_mmio mmio = {
-        .context = accelerator, .read64 = peer_read64, .write64 = peer_write64};
+        .context = accelerator,
+        .read64 = rtl ? peer_rtl_read64 : peer_read64,
+        .write64 = rtl ? peer_rtl_write64 : peer_write64};
     uint16_t count = 0u;
     uint16_t edge_count = 0u;
     uint16_t ops = 0u;
