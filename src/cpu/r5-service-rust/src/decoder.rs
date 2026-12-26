@@ -828,9 +828,8 @@ fn decode_with_workspace(
                 correction_edges,
             );
         }
-        if let Some(status) = workspace.dual.driver.driver.status() {
-            return failed_cleanup(workspace, status, correction_edges);
-        }
+        // A fault in the resolve's writes is kept, and the next find is refused without an
+        // access, so the status check after that find reports it.
         obstacle_count += 1;
     }
 
