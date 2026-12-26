@@ -1455,9 +1455,11 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 /* Lever ids, written by the host. Each id is a set of feature bits (oncore_lever_features): 1 skip the unused low
  * readout word (the high word first), 2 keep the accumulated growth (no clear store per readout), 4 defer the speed
  * writes of a match past its link writes, 8 skip the final readout when no node grows. Ids 1..4 are the single
- * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8); 8 is 1 + 2 (the plain bench default: the
- * output-identical access reduction, see oncore-lever-gate.nix). */
-#define ONCORE_LEVER_MAX 8u
+ * features; 5, 6, 7 combine them (5 = 1 + 8, 6 = 2 + 8, 7 = 4 + 8); 9 is 1 + 2 (the plain bench default: the
+ * output-identical access reduction, see oncore-lever-gate.nix). Id 8 is reserved: it is refused, so no other build's
+ * lever 8 is read as this one. */
+#define ONCORE_LEVER_MAX 9u
+#define ONCORE_LEVER_RESERVED UINT32_C(0xffffffff)
 /* Lever 3 (feature 4, defer the match's speed writes) is compiled out of an image that does not fit ATCM with it. */
 #ifdef MICROBLOSSOM_ONCORE_NO_DEFER
 #define ONCORE_DEFER_BUILT 0u
@@ -1470,7 +1472,8 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #else
 #define ONCORE_SKIP_FINAL_BUILT 1u
 #endif
-static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 3u};
+static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {
+    0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, ONCORE_LEVER_RESERVED, 3u};
 #ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
 #define MICROBLOSSOM_ONCORE_DEFAULT_LEVER ONCORE_LEVER_PRODUCTION
 #endif
@@ -1507,6 +1510,7 @@ static void oncore_run(void) {
     if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
         oncore_bench.lever > ONCORE_LEVER_MAX ||
+        oncore_lever_features[oncore_bench.lever] == ONCORE_LEVER_RESERVED ||
         (ONCORE_DEFER_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 4u) != 0u) ||
         (ONCORE_SKIP_FINAL_BUILT == 0u && (oncore_lever_features[oncore_bench.lever] & 8u) != 0u) ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||

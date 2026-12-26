@@ -5,7 +5,7 @@
 # The d9 service model library is rebuilt with the on-core bench patches (the decoder and the primal lever 3, cfg
 # oncore_bench) and the gate-only model patch (oncore-lever-model.patch: the software accelerator serves the high readout
 # word first, as the RTL does; the production model is unchanged). The service model test is built once for lever 0
-# (the production order) and once per lever id 1..7 (feature bits: service.c oncore_lever_features), and run on the six
+# (the production order) and once per lever id 1..7 and 9 (id 8 is reserved; feature bits: service.c oncore_lever_features), and run on the six
 # goldens with the semantic correction checks. The gate fails unless every lever passes, every golden's correction edges
 # are identical to lever 0's, the readout trace shape is the same (only operation counts differ), and lever 4's skips report
 # no obstacle when the skipped readout is performed (the verify run).
@@ -57,6 +57,7 @@ let
     9
     10
     12
+    null
     3
   ];
   gateWith =
@@ -135,18 +136,18 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever7.txt > $out/shape7.txt
   cmp $out/shape0.txt $out/shape7.txt
   cp ${gate 7}/service-test.log $out/service-test-lever7.log
-  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 8}/service-test.log > $out/edges-lever8.txt
-  cmp $out/edges-lever0.txt $out/edges-lever8.txt
-  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 8}/service-test.log > $out/trace-lever8.txt
-  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever8.txt > $out/shape8.txt
-  cmp $out/shape0.txt $out/shape8.txt
-  cp ${gate 8}/service-test.log $out/service-test-lever8.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 9}/service-test.log > $out/edges-lever9.txt
+  cmp $out/edges-lever0.txt $out/edges-lever9.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 9}/service-test.log > $out/trace-lever9.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever9.txt > $out/shape9.txt
+  cmp $out/shape0.txt $out/shape9.txt
+  cp ${gate 9}/service-test.log $out/service-test-lever9.log
   cp ${trace}/service-test.log $out/mmio-trace-lever0.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_SKIP' ${verify4}/service-test.log > $out/skip-verify-lever4.txt
   cat $out/skip-verify-lever4.txt
   grep -q 'violations=0$' $out/skip-verify-lever4.txt
   grep -q 'checks=[1-9]' $out/skip-verify-lever4.txt
   cp ${verify4}/service-test.log $out/service-test-verify-lever4.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-8; correction edges identical to lever 0; trace shapes identical; lever-4 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-7 and 9 (id 8 reserved); correction edges identical to lever 0; trace shapes identical; lever-4 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''
