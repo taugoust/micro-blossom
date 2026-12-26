@@ -215,7 +215,7 @@
      index = 0;
      while index < defect_count {
          // The defects were checked above (each below VERTEX_COUNT), and a defect's node is its
-@@ -803,8 +941,31 @@
+@@ -803,8 +941,33 @@
      prepare_defect_nodes(&mut workspace.primal, defect_count);
  
      let mut obstacle_count = 0u32;
@@ -229,8 +229,10 @@
 +                return failed_cleanup(workspace, status, correction_edges);
 +            }
 +            // Mask 16 skips only the readout reads and keeps the clear that the readout issues (lever 4, mask 8,
-+            // skips both: the shot 157 difference).
-+            if workspace.dual.driver.driver.lever & 16 != 0 {
++            // skips both: the shot 157 difference). A readout that keeps the growth (feature 2) issues no clear,
++            // and the skipped readout grows nothing (no node grows), so the accumulator and the driver's
++            // growth state are those the readout would have left.
++            if workspace.dual.driver.driver.lever & 16 != 0 && !workspace.dual.driver.driver.keeps_growth() {
 +                workspace.dual.driver.driver.clear_grown_posted();
 +            }
 +            break;
@@ -247,7 +249,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -833,6 +994,7 @@
+@@ -833,6 +996,7 @@
          obstacle_count += 1;
      }
  
@@ -255,7 +257,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -875,6 +1037,7 @@
+@@ -875,6 +1039,7 @@
              correction_edges,
          );
      }
@@ -263,7 +265,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -898,6 +1061,7 @@
+@@ -898,6 +1063,7 @@
          );
      }
  
@@ -271,7 +273,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -911,8 +1075,9 @@
+@@ -911,8 +1077,9 @@
          }
      };
  
@@ -282,7 +284,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -924,6 +1089,7 @@
+@@ -924,6 +1091,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
