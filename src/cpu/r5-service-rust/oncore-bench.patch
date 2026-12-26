@@ -25,7 +25,21 @@
          self.fault = None;
          self.maximum_growth = None;
          self.grown_total = 0;
-@@ -336,14 +340,33 @@
+@@ -273,6 +277,13 @@
+         }
+     }
+ 
++    /// The clear that a non-keep readout issues after its reads (lever mask 16 keeps it when it skips the reads).
++    fn clear_grown_posted(&mut self) {
++        if self.fault.is_none() {
++            let _ = self.write64(MMIO_CLEAR_GROWN, 0, 0x03);
++        }
++    }
++
+     /// Zeroes the accelerator's accumulated growth: one store of the clear register, issued
+     /// before a reset, so the reset is issued with, and its response writes
+     /// back, the cleared value. `counted`: an operation like the others (the preparation,
+@@ -336,14 +347,33 @@
          valid
      }
  
@@ -63,7 +77,7 @@
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
              // budget of every find stays above the largest edge weight.
-@@ -499,7 +522,7 @@
+@@ -499,7 +529,7 @@
          }
          // The accelerator subtracts the accumulated growth from the register for each find, so
          // the register holds the limit plus the growth already accumulated.
@@ -72,7 +86,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -718,6 +741,107 @@
+@@ -718,6 +748,107 @@
      }
  }
  
@@ -121,7 +135,7 @@
 +
 +/// Lever feature bits (the firmware maps each lever id to these): 1 reads the high readout word first (low only
 +/// where used), 2 keeps the accumulated growth (no clear store per readout, the offloading protocol), 4 defers the
-+/// speed writes of a match past its link writes (primal_nodes), 8 skips the final readout when no node grows. MICROBLOSSOM_BENCH_VERIFY (co-sim only) runs that readout anyway and counts
++/// speed writes of a match past its link writes (primal_nodes), 8 skips the final readout when no node grows, 16 skips only that readout's reads and keeps its clear. MICROBLOSSOM_BENCH_VERIFY (co-sim only) runs that readout anyway and counts
 +/// the skip points where it would not have reported "no obstacle" (MICROBLOSSOM_BENCH_SKIP_VIOLATIONS).
 +#[no_mangle]
 +pub static mut MICROBLOSSOM_BENCH_VERIFY: u32 = 0;
@@ -180,7 +194,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -757,6 +881,12 @@
+@@ -757,6 +888,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -193,7 +207,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -785,6 +915,7 @@
+@@ -785,6 +922,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -201,11 +215,11 @@
      index = 0;
      while index < defect_count {
          // The defects were checked above (each below VERTEX_COUNT), and a defect's node is its
-@@ -803,8 +934,26 @@
+@@ -803,8 +941,31 @@
      prepare_defect_nodes(&mut workspace.primal, defect_count);
  
      let mut obstacle_count = 0u32;
-+    let skip_final_lever = !cfg!(oncore_no_skip_final) && workspace.dual.driver.driver.lever & 8 != 0;
++    let skip_final_lever = !cfg!(oncore_no_skip_final) && workspace.dual.driver.driver.lever & (8 | 16) != 0;
      loop {
 +        let skip_final = skip_final_lever
 +            && bench_no_growth(&workspace.primal, defect_count);
@@ -213,6 +227,11 @@
 +            // The loop ends without a find here, so a fault from the last resolve is reported here.
 +            if let Some(status) = workspace.dual.driver.driver.status() {
 +                return failed_cleanup(workspace, status, correction_edges);
++            }
++            // Mask 16 skips only the readout reads and keeps the clear that the readout issues (lever 4, mask 8,
++            // skips both: the shot 157 difference).
++            if workspace.dual.driver.driver.lever & 16 != 0 {
++                workspace.dual.driver.driver.clear_grown_posted();
 +            }
 +            break;
 +        }
@@ -228,7 +247,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -833,6 +982,7 @@
+@@ -833,6 +994,7 @@
          obstacle_count += 1;
      }
  
@@ -236,7 +255,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -875,6 +1025,7 @@
+@@ -875,6 +1037,7 @@
              correction_edges,
          );
      }
@@ -244,7 +263,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -898,6 +1049,7 @@
+@@ -898,6 +1061,7 @@
          );
      }
  
@@ -252,7 +271,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -911,8 +1063,9 @@
+@@ -911,8 +1075,9 @@
          }
      };
  
@@ -263,7 +282,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -924,6 +1077,7 @@
+@@ -924,6 +1089,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
