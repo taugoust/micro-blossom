@@ -12,11 +12,22 @@
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -333,6 +338,15 @@
+@@ -323,6 +328,9 @@
+         usu!(self.get_node(node_index).grow_state)
+     }
+ 
++    // Inlined (bench): the call, its register saves and returns cost more than the few instructions of a
++    // speed write.
++    #[inline(always)]
+     pub fn set_speed(
+         &mut self,
+         node_index: CompactNodeIndex,
+@@ -333,6 +341,16 @@
          dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
      }
  
-+    /// The stay writes of a match, out of line: one copy of the accelerator write path for the match variants.
++    /// The deferred stay writes of a match (lever 3), out of line: one copy of the accelerator write path for the
++    /// match variants. Without the lever the writes stay where they were.
 +    #[inline(never)]
 +    fn bench_stay(&mut self, dual_module: &mut impl DualInterface, node_1: CompactNodeIndex, node_2: Option<CompactNodeIndex>) {
 +        self.set_speed(node_1, CompactGrowState::Stay, dual_module);
@@ -28,7 +39,7 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +359,10 @@
+@@ -345,8 +363,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -36,12 +47,13 @@
 -        self.set_speed(node_2, CompactGrowState::Stay, dual_module);
 +        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
-+            self.bench_stay(dual_module, node_1, Some(node_2));
++            self.set_speed(node_1, CompactGrowState::Stay, dual_module);
++            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
 +        }
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +377,9 @@
+@@ -361,6 +382,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -51,19 +63,19 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +409,10 @@
+@@ -390,7 +414,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node, CompactGrowState::Stay, dual_module);
 +        let defer = !cfg!(oncore_no_defer) && unsafe { BENCH_DEFER_SPEED };
 +        if !defer {
-+            self.bench_stay(dual_module, node, None);
++            self.set_speed(node, CompactGrowState::Stay, dual_module);
 +        }
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +420,9 @@
+@@ -398,6 +425,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();
