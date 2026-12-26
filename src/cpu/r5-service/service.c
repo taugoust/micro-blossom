@@ -1466,7 +1466,7 @@ static void oncore_run(void) {
         uint32_t crc;
         uint32_t start;
         uint32_t end;
-        uint32_t *row = oncore_bench.results[i];
+        volatile uint32_t *row = oncore_bench.results[i];
         const uint32_t *stamps = MICROBLOSSOM_BENCH_STAMPS;
         uint32_t k;
 

@@ -2537,13 +2537,12 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  } ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
                 ]
                 ++ lib.optional definition.rpuDirect "RPU_DIRECT=1"
-                ++ lib.optional definition.oncoreBench "EXTRA_CFLAGS=-DMICROBLOSSOM_ONCORE_BENCH=1"
                 ++ lib.optional r5ProviderHasResume "PROVIDER_RESUME_EPOCH_SLVERR=1";
                 # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
                 extraAttrs = {

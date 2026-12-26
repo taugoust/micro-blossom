@@ -1,0 +1,65 @@
+# Streams the shot batches of an on-core decode run through the Cortex-R5 #0 debug target, without
+# halting the core. Each batch: wait for the core to be idle or done, download the batch file into the
+# OCM bench buffer (dow -data), write the control words, set go = 1, poll state until 2 (done) or 3
+# (refused), then read the control counters and the per-shot results. One line per batch on stdout:
+#   BATCH <index> state=<s> shots=<n> mismatches=<m> status_failures=<f> first_bad=<i> probe=<p>
+#         probe_back=<q> pmu_start=<a> pmu_end=<b> words=<w0>,<w1>,...
+# Placeholders: @CHANNEL@ (JTAG channel serial), @BENCH@ (oncore_bench address), @SHOTS@ (oncore_shots
+# address), @RESULT_WORDS@ (words per shot in results), @POLL_MS@ (poll interval), @BATCHES@ (list of
+# {file shots shot_bytes expected_offset} entries).
+if {[catch {
+ connect -url tcp:127.0.0.1:3123
+ for {set i 0} {$i < 40} {incr i} {
+  set m {}
+  foreach t [targets -target-properties] {
+   if {[dict exists $t jtag_cable_serial] && [dict get $t jtag_cable_serial] eq "@CHANNEL@" && [dict get $t name] eq "Cortex-R5 #0"} {lappend m $t}
+  }
+  if {[llength $m] == 1} break
+  after 250
+ }
+ if {[llength $m] != 1} {error "Cortex-R5 #0: [llength $m] matches"}
+ targets [dict get [lindex $m 0] target_id]
+
+ set bench @BENCH@
+ set shots_base @SHOTS@
+ set results [expr {$bench + 64}]
+ set words_per_shot @RESULT_WORDS@
+ # control word offsets (bytes): go 4, state 8, shots 12, shot_bytes 16, expected_offset 20,
+ # mismatches 24, status_failures 28, first_bad 32, probe 36, probe_back 40, pmu_start 44, pmu_end 48
+ set index 0
+ foreach item {@BATCHES@} {
+  lassign $item file shots shot_bytes expected_offset
+  set st 0
+  for {set k 0} {$k < 200000} {incr k} {
+   set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
+   if {$st == 0 || $st == 2} break
+   if {$st == 3} break
+   if {@POLL_MS@ > 0} { after @POLL_MS@ }
+  }
+  if {$st != 0 && $st != 2} {
+   puts "BATCH $index state=$st shots=$shots mismatches=-1 status_failures=-1 first_bad=-1 probe=0 probe_back=-2 pmu_start=0 pmu_end=0 words="
+   break
+  }
+  dow -data $file $shots_base
+  mwr -force [expr {$bench + 12}] $shots
+  mwr -force [expr {$bench + 16}] $shot_bytes
+  mwr -force [expr {$bench + 20}] $expected_offset
+  set probe [expr {0x5a000000 + $index}]
+  mwr -force [expr {$bench + 36}] $probe
+  mwr -force [expr {$bench + 4}] 1
+  set st 0
+  for {set k 0} {$k < 200000} {incr k} {
+   set st [lindex [mrd -force -value [expr {$bench + 8}] 1] 0]
+   if {$st == 2 || $st == 3} break
+   if {@POLL_MS@ > 0} { after @POLL_MS@ }
+  }
+  set ctl [mrd -force -value $bench 16]
+  set words [mrd -force -value $results [expr {$shots * $words_per_shot}]]
+  puts -nonewline "BATCH $index state=$st shots=$shots"
+  puts " mismatches=[lindex $ctl 6] status_failures=[lindex $ctl 7] first_bad=[lindex $ctl 8] probe=$probe probe_back=[lindex $ctl 10] pmu_start=[lindex $ctl 11] pmu_end=[lindex $ctl 12] words=[join $words ,]"
+  incr index
+  if {$st != 2} break
+ }
+ disconnect
+} detail]} {puts stderr $detail; exit 1}
+exit 0
