@@ -17,13 +17,23 @@ pub const BLOB_BYTES: usize = PEER_OFFSET + 2 * graph::ARC_COUNT;
 
 // On the R5 the blob is placed by the link script (`.correction_table`), which keeps it
 // out of the TCM sections that hold code, graph tables and the decoder workspace.
+// Halfword-aligned, so that a 16-bit entry at an even offset is one load (the R5's caches are
+// off, so every load from the OCM is a separate round trip). Not more: the section stays
+// exactly the table's bytes.
+#[repr(C, align(2))]
+struct Blob([u8; BLOB_BYTES]);
+
+const _: () = assert!(core::mem::size_of::<Blob>() == BLOB_BYTES);
+
 #[cfg_attr(target_os = "none", link_section = ".correction_table")]
-static BLOB: [u8; BLOB_BYTES] = *include_bytes!(env!("MICROBLOSSOM_R5_CORRECTION_TABLE"));
+static BLOB: Blob = Blob(*include_bytes!(env!("MICROBLOSSOM_R5_CORRECTION_TABLE")));
+
+const _: () = assert!(PEER_OFFSET % 2 == 0);
 
 /// Row of a non-virtual vertex, or `None` when the vertex has no row.
 pub fn source_row(source: usize) -> Option<usize> {
-    let low = *BLOB.get(2 * source)?;
-    let high = *BLOB.get(2 * source + 1)?;
+    let low = *BLOB.0.get(2 * source)?;
+    let high = *BLOB.0.get(2 * source + 1)?;
     let rank = u16::from_le_bytes([low, high]);
     if rank == NO_ROW {
         None
@@ -37,14 +47,15 @@ pub fn arc_peer(arc: usize) -> Option<u16> {
     if arc >= graph::ARC_COUNT {
         return None;
     }
-    let low = *BLOB.get(PEER_OFFSET + 2 * arc)?;
-    let high = *BLOB.get(PEER_OFFSET + 2 * arc + 1)?;
-    Some(u16::from_le_bytes([low, high]))
+    let offset = PEER_OFFSET + 2 * arc;
+    // In bounds (BLOB_BYTES = PEER_OFFSET + 2 * ARC_COUNT) and even, so aligned.
+    let entry = unsafe { BLOB.0.as_ptr().add(offset).cast::<u16>().read() };
+    Some(u16::from_le(entry))
 }
 
 /// Position of the predecessor arc of `vertex` in its CSR row, within the tree of `row`.
 pub fn predecessor_slot(row: usize, vertex: usize) -> Option<u8> {
-    let byte = *BLOB.get(RANK_BYTES + row * ROW_BYTES + vertex / 2)?;
+    let byte = *BLOB.0.get(RANK_BYTES + row * ROW_BYTES + vertex / 2)?;
     Some((byte >> (4 * (vertex & 1))) & 0xf)
 }
 

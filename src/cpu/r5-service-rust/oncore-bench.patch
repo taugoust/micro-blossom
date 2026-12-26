@@ -170,16 +170,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -728,7 +856,7 @@
-                 driver.operations as u16,
-             );
-         }
--        if KEEP_ACCUMULATED_GROWTH {
-+        if keep_growth() {
-             // The accumulator holds whatever earlier decodes left (a reset keeps it).
-             workspace.dual.driver.driver.clear_accumulated_growth(true);
-         }
-@@ -742,6 +870,7 @@
+@@ -743,6 +871,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -187,7 +178,7 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -767,7 +896,21 @@
+@@ -768,7 +897,21 @@
  
      let mut obstacle_count = 0u32;
      loop {
@@ -209,7 +200,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -797,6 +940,7 @@
+@@ -798,6 +941,7 @@
          obstacle_count += 1;
      }
  
@@ -217,7 +208,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +983,7 @@
+@@ -840,6 +984,7 @@
              correction_edges,
          );
      }
@@ -225,7 +216,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +1007,7 @@
+@@ -863,6 +1008,7 @@
          );
      }
  
@@ -233,7 +224,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,8 +1021,9 @@
+@@ -876,8 +1022,9 @@
          }
      };
  
@@ -244,7 +235,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -888,6 +1035,7 @@
+@@ -889,6 +1036,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
