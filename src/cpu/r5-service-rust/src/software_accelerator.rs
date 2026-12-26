@@ -5,6 +5,7 @@ use micro_blossom::dual_module_comb::{DualCombConfig, DualModuleCombDriver};
 use micro_blossom::resources::MicroBlossomSingle;
 use micro_blossom_nostd::dual_driver_tracked::DualTrackedDriver;
 use micro_blossom_nostd::dual_module_stackless::DualStacklessDriver;
+use micro_blossom_nostd::instruction::Instruction32;
 use micro_blossom_nostd::interface::CompactObstacle;
 use micro_blossom_nostd::util::{
     CompactGrowState, CompactNodeIndex, CompactNodeNum, CompactVertexIndex, CompactWeight,
@@ -17,6 +18,11 @@ const HARDWARE_FLAGS: u16 = (1 << 0)
     | (1 << 5)
     | if cfg!(feature = "offloading") {
         1 << 1
+    } else {
+        0
+    }
+    | if cfg!(feature = "readout-push") {
+        1 << 7
     } else {
         0
     };
@@ -69,6 +75,9 @@ pub(crate) struct SoftwareAccelerator {
     accumulated_growth: u16,
     pending_readout: Option<(u64, u64)>,
     pub(crate) stuck_growth: bool,
+    /// readout push: the sequence of the next record written to the mailbox (never 0)
+    #[cfg(feature = "readout-push")]
+    record_sequence: u64,
 }
 
 impl SoftwareAccelerator {
@@ -90,7 +99,30 @@ impl SoftwareAccelerator {
             accumulated_growth: 0,
             pending_readout: None,
             stuck_growth: false,
+            #[cfg(feature = "readout-push")]
+            record_sequence: 1,
         }
+    }
+
+    /// Readout push: a FindObstacle write runs the find now and writes its readout to the mailbox
+    /// as a record (low, high, sequence, check), as the model and the RTL do.
+    #[cfg(feature = "readout-push")]
+    fn find_record(&mut self) -> Result<(), ()> {
+        let readout = self.encode_readout()?;
+        self.pending_readout = Some(readout);
+        let mailbox = crate::decoder::readout_mailbox();
+        if mailbox != 0 {
+            let sequence = self.record_sequence;
+            self.record_sequence += 1;
+            let check = readout.0
+                ^ readout.1
+                ^ sequence
+                ^ crate::decoder::READOUT_RECORD_CHECK_KEY;
+            for (index, word) in [readout.0, readout.1, sequence, check].into_iter().enumerate() {
+                unsafe { std::ptr::write_volatile((mailbox + 8 * index) as *mut u64, word) };
+            }
+        }
+        Ok(())
     }
 
     fn encode_readout(&mut self) -> Result<(u64, u64), ()> {
@@ -190,6 +222,12 @@ impl SoftwareAccelerator {
                 let instruction = value as u32;
                 // an instruction invalidates the readout of the last find
                 self.pending_readout = None;
+                #[cfg(feature = "readout-push")]
+                {
+                    if instruction == Instruction32::find_obstacle().0 {
+                        return self.find_record();
+                    }
+                }
                 if instruction == 0x24 {
                     DualStacklessDriver::reset(&mut self.driver);
                     self.pending_readout = None;
@@ -369,4 +407,57 @@ pub unsafe extern "C" fn microblossom_rust_software_accelerator_edge(
         weight.write(edge.weight() as u16);
     }
     0
+}
+
+#[cfg(all(test, feature = "readout-push"))]
+mod readout_push_tests {
+    use super::*;
+
+    /// Issues the defects as add-defect instructions: the defect at index `node` is `vertex`.
+    fn add_defects(accelerator: &mut SoftwareAccelerator, defects: &[u16]) {
+        for (node, &vertex) in defects.iter().enumerate() {
+            let instruction = 2u64 | ((vertex as u64) << 17) | ((node as u64) << 2);
+            accelerator
+                .write64(0x010, instruction, 0xff)
+                .expect("add defect");
+        }
+    }
+
+    /// A FindObstacle write writes the record the readout registers report: low, high, a sequence
+    /// that starts at 1 and counts up, and the check word.
+    #[test]
+    fn find_writes_the_record_that_the_readout_registers_report() {
+        let _guard = crate::decoder::READOUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut mailbox = Box::new([0u64; 4]);
+        let address = mailbox.as_mut_ptr() as usize;
+        crate::decoder::set_readout_mailbox(address);
+        let find = Instruction32::find_obstacle().0 as u64;
+        for (index, case) in crate::callback_oracle::corpus().iter().enumerate() {
+            let mut record_side = SoftwareAccelerator::new();
+            let mut readout_side = SoftwareAccelerator::new();
+            add_defects(&mut record_side, case.defects);
+            add_defects(&mut readout_side, case.defects);
+            for expected_sequence in 1..=2u64 {
+                record_side.write64(0x010, find, 0xff).expect("find");
+                let low = readout_side.read64(0x028).expect("low readout");
+                let high = readout_side.read64(0x030).expect("high readout");
+                let words: Vec<u64> = (0..4)
+                    .map(|index| unsafe {
+                        std::ptr::read_volatile((address + 8 * index) as *const u64)
+                    })
+                    .collect();
+                assert_eq!(words[0], low, "case {index}: low word");
+                assert_eq!(words[1], high, "case {index}: high word");
+                assert_eq!(words[2], expected_sequence, "case {index}: sequence");
+                assert_eq!(
+                    words[3],
+                    low ^ high ^ expected_sequence ^ crate::decoder::READOUT_RECORD_CHECK_KEY,
+                    "case {index}: check word"
+                );
+            }
+        }
+        crate::decoder::set_readout_mailbox(0);
+    }
 }

@@ -872,6 +872,7 @@ fn offloading_recovers_the_accelerator_pre_matchings() {
 #[cfg(feature = "readout-push")]
 #[test]
 fn readout_push_model_matches_corpus() {
+    let _guard = crate::decoder::READOUT_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut mailbox = Box::new([0u64; 4]);
     crate::decoder::set_readout_mailbox(mailbox.as_mut_ptr() as usize);
     let initializer = initializer();

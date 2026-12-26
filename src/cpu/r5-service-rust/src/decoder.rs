@@ -92,6 +92,9 @@ const READOUT_RECORD_POLLS: u32 = 1 << 20;
 compile_error!("the readout push is not built with offloading");
 #[cfg(feature = "readout-push")]
 static READOUT_MAILBOX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The readout-push tests share the process-wide mailbox; each holds this lock while it uses one.
+#[cfg(all(test, feature = "readout-push"))]
+pub(crate) static READOUT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Sets the 32-byte, 8-byte aligned mailbox the readout records are read from. The platform
 /// sets it when the accelerator is bound; the co-simulation sets it to a host buffer.
