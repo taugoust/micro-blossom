@@ -1459,8 +1459,9 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
  * and keep its clear (with feature 2 there is no clear to keep); 9 is 1 + 2 (the output-identical access reduction,
  * see oncore-lever-gate.nix); 10 is 1 + 2 + 16 (the plain bench default); 11 is 10 + 32 (the final-readout
  * skip check starts once half the defects are resolved); 12 is 64 (do not write a set_speed whose speed the node
- * already holds, see the primal's set_speed); 13 is 10 + 64 (the plain bench default with that write skipped). */
-#define ONCORE_LEVER_MAX 13u
+ * already holds, see the primal's set_speed); 13 is 10 + 64 (the plain bench default with that write skipped); 14 is
+ * 10 + 64 + 128 (lever 13 for a decode of at least 13 defects, lever 10 below: feature 128 is decided per decode). */
+#define ONCORE_LEVER_MAX 14u
 #define ONCORE_LEVER_RESERVED UINT32_C(0xffffffff)
 /* Lever 3 (feature 4, defer the match's speed writes) is compiled out of an image that does not fit ATCM with it. */
 #ifdef MICROBLOSSOM_ONCORE_NO_DEFER
@@ -1474,7 +1475,7 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #else
 #define ONCORE_SKIP_FINAL_BUILT 1u
 #endif
-/* Levers 12 and 13 (feature 64, skip a set_speed the node already holds) need the skip code of the image (Rust cfg
+/* Levers 12 to 14 (feature 64, skip a set_speed the node already holds) need the skip code of the image (Rust cfg
  * oncore_skip_same_speed); the plain image does not have it and refuses them. */
 #ifdef MICROBLOSSOM_ONCORE_NO_SKIP_SAME
 #define ONCORE_SKIP_SAME_BUILT 0u
@@ -1482,7 +1483,7 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #define ONCORE_SKIP_SAME_BUILT 1u
 #endif
 static const uint32_t oncore_lever_features[ONCORE_LEVER_MAX + 1u] = {
-    0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 16u, 3u, 19u, 51u, 64u, 83u};
+    0u, 1u, 2u, 4u, 8u, 9u, 10u, 12u, 16u, 3u, 19u, 51u, 64u, 83u, 211u};
 #ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
 #define MICROBLOSSOM_ONCORE_DEFAULT_LEVER ONCORE_LEVER_PRODUCTION
 #endif

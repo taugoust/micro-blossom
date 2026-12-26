@@ -45,7 +45,7 @@ let
       patch -d ../blossom-nostd -p1 < ${../../r5-service-rust/oncore-bench-primal.patch}
       patch -p1 < ${./oncore-lever-model.patch}
     '';
-    # The skip code of lever 12 and 13 (cfg oncore_skip_same_speed) is in this library: the levers 12 and 13 need it.
+    # The skip code of levers 12 to 14 (cfg oncore_skip_same_speed) is in this library: they need it.
     RUSTFLAGS = "--cfg oncore_bench --cfg oncore_skip_same_speed " + old.RUSTFLAGS;
   });
   # lever id -> feature bits (service.c oncore_lever_features). Bits: 1 skip-low, 2 keep-growth, 4 defer, 8 skip-final.
@@ -64,6 +64,7 @@ let
     51
     64
     83
+    211
   ];
   # The fixed-lever build's library (MICROBLOSSOM_ONCORE_FIXED_MASK: the lever-10 bits are a constant).
   benchFixed = bench.overrideAttrs (old: {
@@ -107,6 +108,12 @@ let
     MICROBLOSSOM_ONCORE_FIXED_MASK = "83";
   });
   fixed13 = gateWithLibrary benchFixed13 "oncore-lever-gate-fixed13" 83 "";
+  # The fixed-lever library at lever 14's bits (19 | 64 | 128: the skip as a per-decode decision by defect count).
+  benchFixed14 = bench.overrideAttrs (old: {
+    pname = "${prefix}-oncore-lever14-model-library";
+    MICROBLOSSOM_ONCORE_FIXED_MASK = "211";
+  });
+  fixed14 = gateWithLibrary benchFixed14 "oncore-lever-gate-fixed14" 211 "";
   # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
   trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
 in
@@ -194,6 +201,12 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever13.txt > $out/shape13.txt
   cmp $out/shape0.txt $out/shape13.txt
   cp ${gate 13}/service-test.log $out/service-test-lever13.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 14}/service-test.log > $out/edges-lever14.txt
+  cmp $out/edges-lever0.txt $out/edges-lever14.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 14}/service-test.log > $out/trace-lever14.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever14.txt > $out/shape14.txt
+  cmp $out/shape0.txt $out/shape14.txt
+  cp ${gate 14}/service-test.log $out/service-test-lever14.log
   cp ${trace}/service-test.log $out/mmio-trace-lever0.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_SKIP' ${verify4}/service-test.log > $out/skip-verify-lever4.txt
   cat $out/skip-verify-lever4.txt
@@ -220,6 +233,11 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-fixed13.txt > $out/shape-fixed13.txt
   cmp $out/shape0.txt $out/shape-fixed13.txt
   cp ${fixed13}/service-test.log $out/service-test-fixed13.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11 and 12-13; the fixed lever-10 library equals lever 10 (operation counts included) and the fixed lever-13 library equals lever 13 in edges and trace shape; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${fixed14}/service-test.log > $out/edges-fixed14.txt
+  cmp $out/edges-lever0.txt $out/edges-fixed14.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${fixed14}/service-test.log > $out/trace-fixed14.txt
+  cmp $out/trace-lever14.txt $out/trace-fixed14.txt
+  cp ${fixed14}/service-test.log $out/service-test-fixed14.log
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-11 and 12-14; the fixed lever-10 library equals lever 10 (operation counts included), the fixed lever-13 library equals lever 13 in edges and trace shape, and the fixed lever-14 library equals lever 14 (operation counts included); correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''

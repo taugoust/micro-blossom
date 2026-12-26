@@ -1948,6 +1948,23 @@
                   mask = 83;
                 };
               })
+              # Lever 14 built in (feature bits 211 = 83 | 128): feature 64 applies to a decode of at least 13 defects and
+              # lever 10 runs below that, the decision made per decode from its defect count. The skip code is in the image.
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d9-oncore-lever14";
+                specId = "circuit-level-d9";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-oncore-lever14";
+                runnerBinary = "microblossom_circuit_d9_coprocessor";
+                rustService = true;
+                oncoreBench = true;
+                oncoreSkipSame = true;
+                oncoreDefaultLever = 14;
+                oncoreFixedLever = {
+                  id = 14;
+                  mask = 211;
+                };
+              })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
                 specId = "circuit-level-d15";
@@ -3746,6 +3763,8 @@
             r5FirmwareEntries."circuit-level-d9-oncore-lever10".firmware;
           "microblossom-circuit-level-d9-oncore-lever13-r5-service-firmware" =
             r5FirmwareEntries."circuit-level-d9-oncore-lever13".firmware;
+          "microblossom-circuit-level-d9-oncore-lever14-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-oncore-lever14".firmware;
         }
         // coyoteDriverPackages
       );
