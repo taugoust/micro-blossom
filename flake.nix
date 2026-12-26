@@ -1806,8 +1806,7 @@
               # Firmware and application MMIO ABI identity: the graph, plus the
               # accelerator variant whose hardware flags the firmware accepts.
               abiId = if acceleratorVariant == null then spec.id else "${spec.id}-${acceleratorVariant}";
-              cargoFeatures =
-                lib.optional offloading "offloading" ++ lib.optional oncoreBench "bench";
+              cargoFeatures = lib.optional offloading "offloading";
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
               legacyCompatible = maxDefects != null || maxCorrectionEdges != null;
@@ -1953,7 +1952,9 @@
               # The on-core bench (feature bench) adds the phase stamps and the feature; the production
               # archive is built from the unpatched source, so its pinned archive hash stays the same.
               postPatch = lib.optionalString definition.oncoreBench ''
-                patch -p1 < ${./src/cpu/r5-service-rust/oncore-bench.patch}
+                if grep -q 'fn decode_with_workspace' src/decoder.rs 2>/dev/null; then
+                  patch -p1 < ${./src/cpu/r5-service-rust/oncore-bench.patch}
+                fi
               '';
               nativeBuildInputs = [
                 r5CoyoteTools.armr5
@@ -1970,6 +1971,7 @@
               MICROBLOSSOM_R5_GRAPH_MODULE = graphModule;
               MICROBLOSSOM_R5_CORRECTION_TABLE = r5CorrectionTableBlob name definition;
               RUSTFLAGS = lib.concatStringsSep " " [
+                (lib.optionalString definition.oncoreBench "--cfg oncore_bench")
                 "-C target-cpu=cortex-r5"
                 "-C force-unwind-tables=no"
                 "-C relocation-model=static"

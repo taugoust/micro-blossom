@@ -1,30 +1,16 @@
-diff --git a/Cargo.toml b/Cargo.toml
-index c674875..3ab8449 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -14,6 +14,7 @@ crate-type = ["staticlib"]
- [features]
- default = []
- offloading = []
-+bench = []
- service-model = ["dep:fusion-blossom", "dep:micro-blossom"]
- 
- [dependencies]
-diff --git a/src/decoder.rs b/src/decoder.rs
-index 98392ee..b609922 100644
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -676,6 +676,32 @@ unsafe fn initialized_workspace() -> &'static mut ServiceWorkspace {
+@@ -676,6 +676,32 @@
      }
  }
  
 +/// Phase stamps of the last decode (feature `bench`): the PMU cycle counter at
 +/// the phase boundaries of `decode_with_workspace`, read by the C bench.
-+#[cfg(feature = "bench")]
++#[cfg(oncore_bench)]
 +#[no_mangle]
 +pub static mut MICROBLOSSOM_BENCH_STAMPS: [u32; 6] = [0; 6];
 +
-+#[cfg(feature = "bench")]
++#[cfg(oncore_bench)]
 +macro_rules! bench_stamp {
 +    ($index:expr) => {{
 +        let value: u32;
@@ -39,7 +25,7 @@ index 98392ee..b609922 100644
 +    }};
 +}
 +
-+#[cfg(not(feature = "bench"))]
++#[cfg(not(oncore_bench))]
 +macro_rules! bench_stamp {
 +    ($index:expr) => {{}};
 +}
@@ -47,7 +33,7 @@ index 98392ee..b609922 100644
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -742,6 +768,7 @@ fn decode_with_workspace(
+@@ -742,6 +768,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -55,7 +41,7 @@ index 98392ee..b609922 100644
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -797,6 +824,7 @@ fn decode_with_workspace(
+@@ -797,6 +824,7 @@
          obstacle_count += 1;
      }
  
@@ -63,7 +49,7 @@ index 98392ee..b609922 100644
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +867,7 @@ fn decode_with_workspace(
+@@ -839,6 +867,7 @@
              correction_edges,
          );
      }
@@ -71,7 +57,7 @@ index 98392ee..b609922 100644
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +891,7 @@ fn decode_with_workspace(
+@@ -862,6 +891,7 @@
          );
      }
  
@@ -79,7 +65,7 @@ index 98392ee..b609922 100644
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,6 +905,7 @@ fn decode_with_workspace(
+@@ -875,6 +905,7 @@
          }
      };
  
@@ -87,7 +73,7 @@ index 98392ee..b609922 100644
      workspace.primal.reset();
      if KEEP_ACCUMULATED_GROWTH
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
-@@ -888,6 +919,7 @@ fn decode_with_workspace(
+@@ -888,6 +919,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
