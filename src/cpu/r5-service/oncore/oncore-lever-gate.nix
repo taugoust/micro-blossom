@@ -17,7 +17,8 @@ let
   prefix = "microblossom-circuit-level-d9";
   source = packages."${prefix}-r5-service-source";
   contractRoot = "${packages."${prefix}-r5-service-contract"}/share/microblossom/r5-service/circuit-level-d9-v1";
-  rustArchive = packages."${prefix}-r5-rust-service";
+  # The service header of the Rust archive: the same file the archive installs (no archive build is needed here).
+  rustHeaders = ../../r5-service-rust/include;
   bench = (packages."${prefix}-r5-rust-service-model-library").overrideAttrs (old: {
     pname = "${prefix}-oncore-lever-model-library";
     postPatch = (old.postPatch or "") + ''
@@ -36,7 +37,7 @@ let
       cc -std=c11 -Wall -Wextra -Werror $identity_flags \
         -DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
         -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} \
-        -I${rustArchive}/include \
+        -I${rustHeaders} \
         -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
         ${source}/service.c ${source}/service_test.c \
         ${bench}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm -o service-test
