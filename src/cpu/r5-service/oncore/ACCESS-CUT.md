@@ -95,10 +95,17 @@ The default lever is still 10 (`MICROBLOSSOM_ONCORE_DEFAULT_LEVER`); select 13 t
 - Firmware replays (`replay_shots`, two 1,024-shot batches per set, the firmware's own accelerator stream checked
   against the trace): 0 mismatches, 0 status failures, for the lever-10 default firmware and the lever-13 default
   firmware, at both p. The lever-10 default firmware also runs lever 13 when the batch selects it (the host lever word).
-- adv gate (`adv-gate-trace.sh`, PERSIST=1, the request path on the six goldens, lever 0 trace): PASS on both the
-  lever-10 deliverable firmware and the lever-13 default test firmware. The request path always runs the production
+- adv gate (`adv-gate-trace.sh`, PERSIST=1, the request path on the six goldens, lever 0 trace, with the
+  preparation prefix kept only on the first non-empty case, as `replay_shots` does): PASS on both the lever-10
+  deliverable firmware and the lever-13 default test firmware. The unstripped trace failed on the preparation
+  prefix (a trace-format mismatch, not a firmware fault); the stripped trace is the one that passed. The request path always runs the production
   access order (it does not read the batch lever), so this gate covers the request path, not lever 13.
-- RTL co-sim (`oncore-lever-cosim.nix`, levers 0, 64 and 83 on the first 2,048 shots of p1e-3): see the report.
+- RTL co-sim (`oncore-lever-cosim.nix`, p1e-3, levers 0, 64 and 83, 2,354 decodes each: the 2,048-shot set plus
+  the corpus and random cases): every run has `mismatches=0`, `violations=0` and `RTL_PARITY identical`
+  (`MICROBLOSSOM_BENCH_COSIM lever=0|64|83`). The derivation still fails at the `compare-levers` step: that step read
+  the 306-decode base run as lever 0 instead of the 2,354-decode lever-0 run (the known mis-comparison). So the
+  per-syndrome equality of levers 64 and 83 to lever 0 on RTL is NOT verified by the derivation; the software model
+  equality (section 5, trace check) and the firmware replays cover the same decodes at the replay level.
 
 ## 6. Projection (r5prof model, cycles at 737 MHz)
 
