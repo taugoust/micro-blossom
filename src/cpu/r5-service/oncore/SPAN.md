@@ -37,6 +37,9 @@ reports flags 0x2B, which has IS_64_BUS (bit 5) and SUPPORT_OFFLOADING (bit 1): 
 
 ## R5 span (a7db502 decode path, `src/cpu/r5-service-rust/src/decoder.rs` and `src/cpu/r5-service/service.c`)
 
+Line numbers of `decoder.rs` are of the bench archive's file: the production file with
+`src/cpu/r5-service-rust/oncore-bench.patch` applied (the stamps are not in the production source).
+
 The bench calls the same entry as `decode_request` (`service.c:969`,
 `microblossom_rust_service_decode_window`, RPU direct window) with the defects already in the record.
 
