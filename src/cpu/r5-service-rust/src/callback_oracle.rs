@@ -10,6 +10,8 @@ use micro_blossom_nostd::interface::CompactObstacle;
 use micro_blossom_nostd::util::{
     CompactGrowState, CompactNodeIndex, CompactNodeNum, CompactVertexIndex, CompactWeight,
 };
+#[cfg(feature = "readout-push")]
+use micro_blossom_nostd::instruction::Instruction32;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 
@@ -164,6 +166,9 @@ pub(crate) struct SoftwareAccelerator {
     aperture: BTreeSet<u16>,
     /// growth reported over the model's lifetime, clears and resets included
     total_growth: u64,
+    /// readout push: the sequence of the next record the model writes to the mailbox (never 0)
+    #[cfg(feature = "readout-push")]
+    record_sequence: u64,
 }
 
 impl SoftwareAccelerator {
@@ -191,6 +196,8 @@ impl SoftwareAccelerator {
             stuck_growth: false,
             aperture: BTreeSet::new(),
             total_growth: 0,
+            #[cfg(feature = "readout-push")]
+            record_sequence: 1,
         }
     }
 
@@ -297,6 +304,24 @@ impl SoftwareAccelerator {
         }
     }
 
+    /// Readout push: a FindObstacle write runs the find now, as the RTL's find does, and writes its
+    /// readout to the mailbox as a record (low, high, sequence, check). The sequence counts from 1.
+    #[cfg(feature = "readout-push")]
+    fn find_record(&mut self) -> Result<(), ()> {
+        let readout = self.encode_readout()?;
+        self.pending_readout = Some(readout);
+        let mailbox = crate::decoder::readout_mailbox();
+        if mailbox != 0 {
+            let sequence = self.record_sequence;
+            self.record_sequence += 1;
+            let check = readout.0 ^ readout.1 ^ sequence ^ crate::decoder::READOUT_RECORD_CHECK_KEY;
+            for (index, word) in [readout.0, readout.1, sequence, check].into_iter().enumerate() {
+                unsafe { std::ptr::write_volatile((mailbox + 8 * index) as *mut u64, word) };
+            }
+        }
+        Ok(())
+    }
+
     fn write64(&mut self, offset: u16, value: u64, strobe: u8) -> Result<(), ()> {
         self.begin_callback(offset)?;
         match offset {
@@ -304,6 +329,12 @@ impl SoftwareAccelerator {
                 let instruction = value as u32;
                 // an instruction invalidates the readout of the last find
                 self.pending_readout = None;
+                #[cfg(feature = "readout-push")]
+                {
+                    if instruction == Instruction32::find_obstacle().0 {
+                        return self.find_record();
+                    }
+                }
                 if instruction == 0x24 {
                     self.last_pre_matching = self.driver.pre_matching_edges();
                     DualStacklessDriver::reset(&mut self.driver);

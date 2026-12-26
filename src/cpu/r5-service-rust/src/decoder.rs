@@ -84,7 +84,7 @@ const MMIO_READOUT_HIGH: u16 = 0x030;
 #[cfg(feature = "readout-push")]
 const READOUT_RECORD_SEQUENCE_OFFSET: usize = 16;
 #[cfg(feature = "readout-push")]
-const READOUT_RECORD_CHECK_KEY: u64 = 0x9e37_79b9_7f4a_7c15;
+pub(crate) const READOUT_RECORD_CHECK_KEY: u64 = 0x9e37_79b9_7f4a_7c15;
 /// Bound on the polls of one record; a record that never arrives is an accelerator failure.
 #[cfg(feature = "readout-push")]
 const READOUT_RECORD_POLLS: u32 = 1 << 20;
@@ -98,6 +98,12 @@ static READOUT_MAILBOX: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 #[cfg(feature = "readout-push")]
 pub(crate) fn set_readout_mailbox(address: usize) {
     READOUT_MAILBOX.store(address, Ordering::Release);
+}
+
+/// The mailbox set by `set_readout_mailbox`, 0 when unset. The software accelerator writes its records there.
+#[cfg(feature = "readout-push")]
+pub(crate) fn readout_mailbox() -> usize {
+    READOUT_MAILBOX.load(Ordering::Acquire)
 }
 
 const MAX_PRIMAL_OBSTACLES: u32 = MAX_MMIO_OPERATIONS;
