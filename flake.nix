@@ -3849,10 +3849,10 @@
                   + lib.optionalString service.offloading " -DMICROBLOSSOM_OFFLOADING=1"
                 else
                   "-DMICROBLOSSOM_TEST_SMOKE_DECODER=1";
-              # The trace counts include the preparation's accesses; with offloading these
-              # include the clear of the accumulated growth before the preparing reset.
+              # The trace counts include the preparation's accesses, among them the clear of
+              # the accumulated growth before the preparing reset.
               singletonTrace =
-                if service.offloading then "operations=5 reads=4 writes=5" else "operations=10 reads=6 writes=7";
+                if service.offloading then "operations=5 reads=4 writes=5" else "operations=10 reads=6 writes=8";
               decoderLibrary =
                 if service.rustService then
                   "${rustModelLibrary}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm"
