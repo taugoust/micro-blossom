@@ -16,11 +16,12 @@
   system ? builtins.currentSystem,
   stimShots,
   stimLimit ? "1000",
-  # the lever runs after the base (lever 0): bitmask values, see the bench decoder patch
+  # the lever runs after the base (lever 0): feature bits (1 skip-low, 2 keep-growth, 4 defer, 8 skip-final)
   levers ? [
     1
     2
     4
+    8
   ],
 }:
 let
@@ -46,22 +47,23 @@ base.overrideAttrs (old: {
   nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
   postPatch = (old.postPatch or "") + ''
     patch -p1 < ${../../r5-service-rust/oncore-bench.patch}
+    patch -d ../blossom-nostd -p1 < ${../../r5-service-rust/oncore-bench-primal.patch}
     patch -p1 < ${./oncore-lever-cosim.patch}
   '';
   RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
-  checkPhaseCargoCommand =
-    old.checkPhaseCargoCommand
+  checkPhase =
+    old.checkPhase
     + ''
 
       # The lever runs. The base run above is lever 0 with the production decode; its environment is kept.
       export MICROBLOSSOM_R5_COSIM_SHOTS=${shotsFile} MICROBLOSSOM_R5_COSIM_SHOT_LIMIT=${stimLimit}
       ${pkgs.lib.concatMapStringsSep "\n" leverRun levers}
-      export MICROBLOSSOM_BENCH_HOST_LEVER=4 MICROBLOSSOM_BENCH_VERIFY=1
-      export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-lever4-verify"
-      cargo test --profile release --locked --lib rtl_cosim -- --ignored --nocapture 2>&1 | tee cosim-lever4-verify.log
-      grep -E '^MICROBLOSSOM_R5_COSIM .* mismatches=0 ' cosim-lever4-verify.log >/dev/null
-      grep -E '^MICROBLOSSOM_BENCH_COSIM lever=4 verify=1 checks=[1-9][0-9]* violations=0 ' cosim-lever4-verify.log >/dev/null
-      python3 ${./compare-levers.py} "$TMPDIR" ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}") levers} cosim-lever4-verify | tee compare.txt
+      export MICROBLOSSOM_BENCH_HOST_LEVER=8 MICROBLOSSOM_BENCH_VERIFY=1
+      export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-lever8-verify"
+      cargo test --profile release --locked --lib rtl_cosim -- --ignored --nocapture 2>&1 | tee cosim-lever8-verify.log
+      grep -E '^MICROBLOSSOM_R5_COSIM .* mismatches=0 ' cosim-lever8-verify.log >/dev/null
+      grep -E '^MICROBLOSSOM_BENCH_COSIM lever=8 verify=1 checks=[1-9][0-9]* violations=0 ' cosim-lever8-verify.log >/dev/null
+      python3 ${./compare-levers.py} "$TMPDIR" ${pkgs.lib.concatMapStringsSep " " (l: "cosim-lever${toString l}") levers} cosim-lever8-verify | tee compare.txt
     '';
   installPhaseCommand = (old.installPhaseCommand or "") + ''
     for d in "$TMPDIR"/cosim-lever*; do cp -R "$d" "$out/"; done

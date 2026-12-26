@@ -1,14 +1,14 @@
-# Offline gate of the on-core bench readout lever: the six d9 goldens through the software accelerator model.
+# Offline gate of the on-core bench levers: the six d9 goldens through the software accelerator model.
 #
 #   nix build --impure --file ./oncore-lever-gate.nix --argstr repo <worktree> --out-link <root>
 #
-# The d9 service model library is rebuilt with the on-core bench patch (the lever code, cfg oncore_bench) and
-# the gate-only model patch (oncore-lever-model.patch: the software accelerator serves the high readout word
-# first, as the RTL does; the production model is unchanged). The service model test is built once for lever 0
-# (the production readout order) and once for lever 1 (the lever), and run on the six goldens with the semantic
-# correction checks. The gate fails unless both pass, every golden's correction edges are identical between the
-# two levers (edges_sum, a position-weighted checksum of the output), and the lever changes only the operation
-# counts. The output directory holds both logs and the per-golden operation counts.
+# The d9 service model library is rebuilt with the on-core bench patches (the decoder and the primal lever 3, cfg
+# oncore_bench) and the gate-only model patch (oncore-lever-model.patch: the software accelerator serves the high readout
+# word first, as the RTL does; the production model is unchanged). The service model test is built once for lever 0
+# (the production order) and once per lever id 1..7 (feature bits: service.c oncore_lever_features), and run on the six
+# goldens with the semantic correction checks. The gate fails unless every lever passes, every golden's correction edges
+# are identical to lever 0's, the readout trace shape is the same (only operation counts differ), and lever 4's skips report
+# no obstacle when the skipped readout is performed (the verify run).
 {
   repo,
   system ? builtins.currentSystem,
@@ -42,12 +42,24 @@ let
     pname = "${prefix}-oncore-lever-model-library";
     postPatch = (old.postPatch or "") + ''
       patch -p1 < ${../../r5-service-rust/oncore-bench.patch}
+      patch -d ../blossom-nostd -p1 < ${../../r5-service-rust/oncore-bench-primal.patch}
       patch -p1 < ${./oncore-lever-model.patch}
     '';
     RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
   });
+  # lever id -> feature bits (service.c oncore_lever_features). Bits: 1 skip-low, 2 keep-growth, 4 defer, 8 skip-final.
+  features = [
+    0
+    1
+    2
+    4
+    8
+    9
+    10
+    12
+  ];
   gateWith =
-    name: lever: extra:
+    name: mask: extra:
     pkgs.runCommand name { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
       identity_flags=""
       for index in $(seq 0 7); do
@@ -55,25 +67,24 @@ let
       done
       cc -std=c11 -Wall -Wextra -Werror $identity_flags \
         -DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
-        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever}${offloadingFlags} ${extra} \
+        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString mask}${offloadingFlags} ${extra} \
         -I${rustHeaders} \
         -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
         ${source}/service.c ${source}/service_test.c \
         ${bench}/lib/libmicroblossom_r5_service.a -lpthread -ldl -lm -o service-test
       ./service-test > service-test.log
-      grep -F 'MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=${toString lever}' service-test.log >/dev/null
+      grep -F 'MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=${toString mask}' service-test.log >/dev/null
       test "$(grep -c '^MICROBLOSSOM_BENCH_HOST_EDGES' service-test.log)" = 6
       test "$(grep -c '^MICROBLOSSOM_R5_PRODUCTION_TRACE' service-test.log)" = 6
       mkdir -p $out
       cp service-test.log $out/
     '';
-  gate = lever: gateWith "oncore-lever-gate-lever${toString lever}" lever "";
+  # the lever id's run (id 0 is the production decode)
+  gate = id: gateWith "oncore-lever-gate-lever${toString id}" (builtins.elemAt features id) "";
   # Lever 4 verify: the skipped readout is performed and must report no obstacle (MICROBLOSSOM_BENCH_VERIFY).
-  verify4 = gateWith "oncore-lever-verify-lever4" 4 "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
+  verify4 = gateWith "oncore-lever-verify-lever4" (builtins.elemAt features 4) "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
   # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
   trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
-  # The levers compared with lever 0: the bitmask values (1 skip-low, 2 keep-growth, 4 skip-final, combinations).
-  levers = [ 1 2 4 5 6 7 ];
 in
 pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
   mkdir -p $out
@@ -93,6 +104,12 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever2.txt > $out/shape2.txt
   cmp $out/shape0.txt $out/shape2.txt
   cp ${gate 2}/service-test.log $out/service-test-lever2.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 3}/service-test.log > $out/edges-lever3.txt
+  cmp $out/edges-lever0.txt $out/edges-lever3.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 3}/service-test.log > $out/trace-lever3.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever3.txt > $out/shape3.txt
+  cmp $out/shape0.txt $out/shape3.txt
+  cp ${gate 3}/service-test.log $out/service-test-lever3.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 4}/service-test.log > $out/edges-lever4.txt
   cmp $out/edges-lever0.txt $out/edges-lever4.txt
   grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 4}/service-test.log > $out/trace-lever4.txt
@@ -123,5 +140,6 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   grep -q 'violations=0$' $out/skip-verify-lever4.txt
   grep -q 'checks=[1-9]' $out/skip-verify-lever4.txt
   cp ${verify4}/service-test.log $out/service-test-verify-lever4.log
-  echo "GATE PASS: six goldens pass at levers 0 and ${toString (builtins.length levers)} other values; correction edges identical to lever 0; lever 4 skip points report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-7; correction edges identical to lever 0; trace shapes identical; lever-4 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
+''

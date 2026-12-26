@@ -1,6 +1,6 @@
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -306,13 +306,34 @@
+@@ -306,14 +306,35 @@
          valid
      }
  
@@ -17,7 +17,7 @@
 +        // Lever 0 reads the low word then the high word (the production order). Lever 1 reads the high word, and
 +        // the low word only when the conflict branch below uses it (conflict_valid set and no growth limit).
 +        let lever = bench_lever();
-+        let (first_offset, second_offset) = if lever == 0 {
++        let (first_offset, second_offset) = if lever & 1 == 0 {
 +            (MMIO_READOUT_LOW, MMIO_READOUT_HIGH)
 +        } else {
 +            (MMIO_READOUT_HIGH, MMIO_READOUT_LOW)
@@ -26,7 +26,8 @@
 +        let Some(first) = self.read_readout_word(first_offset) else {
              return (CompactObstacle::None, 0);
          };
-+        let second = if lever != 0 && ((first >> 32) as u8 == 0 || (first >> 40) as u8 != 0) {
+-        let grown = if KEEP_ACCUMULATED_GROWTH {
++        let second = if lever & 1 != 0 && ((first >> 32) as u8 == 0 || (first >> 40) as u8 != 0) {
 +            0
 +        } else {
 +            let Some(second) = self.read_readout_word(second_offset) else {
@@ -34,11 +35,21 @@
 +            };
 +            second
 +        };
-+        let (low, high) = if lever == 0 { (first, second) } else { (second, first) };
-         let grown = if KEEP_ACCUMULATED_GROWTH {
++        let (low, high) = if lever & 1 == 0 { (first, second) } else { (second, first) };
++        let grown = if keep_growth() {
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
-@@ -676,6 +697,49 @@
+             // budget of every find stays above the largest edge weight.
+@@ -469,7 +490,7 @@
+         }
+         // The accelerator subtracts the accumulated growth from the register for each find, so
+         // the register holds the limit plus the growth already accumulated.
+-        let register = if !KEEP_ACCUMULATED_GROWTH {
++        let register = if !keep_growth() {
+             maximum_growth as u16
+         } else if maximum_growth == CompactWeight::MAX {
+             UNBOUNDED_MAXIMUM_GROWTH
+@@ -676,6 +697,95 @@
      }
  }
  
@@ -85,10 +96,78 @@
 +    0
 +}
 +
++/// Lever feature bits (the firmware maps each lever id to these): 1 reads the high readout word first (low only
++/// where used), 2 keeps the accumulated growth (no clear store per readout, the offloading protocol), 4 defers the
++/// speed writes of a match past its link writes (primal_nodes), 8 skips the final readout when no node grows. MICROBLOSSOM_BENCH_VERIFY (co-sim only) runs that readout anyway and counts
++/// the skip points where it would not have reported "no obstacle" (MICROBLOSSOM_BENCH_SKIP_VIOLATIONS).
++#[no_mangle]
++pub static mut MICROBLOSSOM_BENCH_VERIFY: u32 = 0;
++#[no_mangle]
++pub static mut MICROBLOSSOM_BENCH_SKIP_CHECKS: u32 = 0;
++#[no_mangle]
++pub static mut MICROBLOSSOM_BENCH_SKIP_VIOLATIONS: u32 = 0;
++/// Whether the previous decode kept the accumulated growth (its accumulator may then be non-zero).
++static mut BENCH_KEPT_LAST: bool = false;
++
++fn keep_growth() -> bool {
++    KEEP_ACCUMULATED_GROWTH || bench_lever() & 2 != 0
++}
++
++/// True when no node grows or shrinks: no growth, so the readout cannot report an obstacle (checked by the co-sim).
++fn bench_no_growth(primal: &Primal, defect_count: usize) -> bool {
++    let mut node = 0usize;
++    while node < defect_count {
++        if growing(primal, node) {
++            return false;
++        }
++        node += 1;
++    }
++    let mut blossom = 0usize;
++    while blossom < primal.nodes.count_blossoms {
++        if growing(primal, graph::DEFECT_NODE_CAPACITY + blossom) {
++            return false;
++        }
++        blossom += 1;
++    }
++    true
++}
++
++fn growing(primal: &Primal, node: usize) -> bool {
++    match compact_node(node as u16) {
++        Some(index) => matches!(
++            primal.nodes.get_node(index).grow_state,
++            Some(CompactGrowState::Grow) | Some(CompactGrowState::Shrink)
++        ),
++        None => false,
++    }
++}
++
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -742,6 +806,7 @@
+@@ -715,6 +825,12 @@
+     driver.begin(aperture);
+     workspace.primal.reset();
+     workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
++    unsafe { micro_blossom_nostd::primal_nodes::BENCH_DEFER_SPEED = bench_lever() & 4 != 0 };
++    let keep_now = keep_growth();
++    if !keep_now && unsafe { BENCH_KEPT_LAST } {
++        workspace.dual.driver.driver.clear_accumulated_growth(false);
++    }
++    unsafe { BENCH_KEPT_LAST = keep_now };
+     if workspace.prepared != Some(key) {
+         // Verify the accelerator and reset it, once per accelerator: every decode ends
+         // with a reset, so a prepared accelerator is reset when the next decode starts.
+@@ -728,7 +844,7 @@
+                 driver.operations as u16,
+             );
+         }
+-        if KEEP_ACCUMULATED_GROWTH {
++        if keep_growth() {
+             // The accumulator holds whatever earlier decodes left (a reset keeps it).
+             workspace.dual.driver.driver.clear_accumulated_growth(true);
+         }
+@@ -742,6 +858,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -96,7 +175,27 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -797,6 +862,7 @@
+@@ -767,7 +884,19 @@
+ 
+     let mut obstacle_count = 0u32;
+     loop {
++        let skip_final = bench_lever() & 8 != 0 && bench_no_growth(&workspace.primal, defect_count);
++        if skip_final && unsafe { MICROBLOSSOM_BENCH_VERIFY } == 0 {
++            break;
++        }
+         let (obstacle, _) = workspace.dual.find_obstacle();
++        if skip_final {
++            unsafe {
++                MICROBLOSSOM_BENCH_SKIP_CHECKS += 1;
++                if !obstacle.is_none() {
++                    MICROBLOSSOM_BENCH_SKIP_VIOLATIONS += 1;
++                }
++            }
++        }
+         if let Some(status) = workspace.dual.driver.driver.status() {
+             return failed_cleanup(workspace, status, correction_edges);
+         }
+@@ -797,6 +926,7 @@
          obstacle_count += 1;
      }
  
@@ -104,7 +203,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +905,7 @@
+@@ -839,6 +969,7 @@
              correction_edges,
          );
      }
@@ -112,7 +211,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +929,7 @@
+@@ -862,6 +993,7 @@
          );
      }
  
@@ -120,15 +219,18 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,6 +943,7 @@
+@@ -875,8 +1007,9 @@
          }
      };
  
 +    bench_stamp!(4);
      workspace.primal.reset();
-     if KEEP_ACCUMULATED_GROWTH
+-    if KEEP_ACCUMULATED_GROWTH
++    if keep_growth()
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
-@@ -888,6 +957,7 @@
+     {
+         // The total this decode read last carries into the next one (a reset keeps it).
+@@ -888,6 +1021,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }

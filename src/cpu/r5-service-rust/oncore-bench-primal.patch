@@ -1,0 +1,61 @@
+--- a/src/primal_nodes.rs
++++ b/src/primal_nodes.rs
+@@ -11,6 +11,11 @@
+ use core::ops::Range;
+ use core::ptr;
+ 
++/// Bench lever 3 (set by the decoder from the lever): the speed writes of a match are issued after the match's link
++/// writes, so the accelerator's write is followed by less of the decoder's own work before the next readout. The
++/// writes are the same and the accelerator sees the same order of accelerator writes.
++pub static mut BENCH_DEFER_SPEED: bool = false;
++
+ pub struct PrimalNodes<const N: usize> {
+     /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
+     pub buffer: [Option<PrimalNode>; N],
+@@ -345,8 +350,11 @@
+     ) {
+         debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
+         debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
+-        self.set_speed(node_1, CompactGrowState::Stay, dual_module);
+-        self.set_speed(node_2, CompactGrowState::Stay, dual_module);
++        let defer = unsafe { BENCH_DEFER_SPEED };
++        if !defer {
++            self.set_speed(node_1, CompactGrowState::Stay, dual_module);
++            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
++        }
+         let primal_node_1 = self.get_node_mut(node_1);
+         primal_node_1.remove_from_alternating_tree();
+         primal_node_1.sibling = node_2.option();
+@@ -361,6 +369,10 @@
+         primal_node_2.link.through = vertex_2.option();
+         primal_node_2.link.peer_touch = touch_1.option();
+         primal_node_2.link.peer_through = vertex_1.option();
++        if defer {
++            self.set_speed(node_1, CompactGrowState::Stay, dual_module);
++            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
++        }
+     }
+ 
+     pub fn temporary_match_with_link(
+@@ -390,7 +402,10 @@
+         virtual_vertex: CompactVertexIndex,
+     ) {
+         debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
+-        self.set_speed(node, CompactGrowState::Stay, dual_module);
++        let defer = unsafe { BENCH_DEFER_SPEED };
++        if !defer {
++            self.set_speed(node, CompactGrowState::Stay, dual_module);
++        }
+         let primal_node = self.get_node_mut(node);
+         primal_node.remove_from_alternating_tree();
+         primal_node.sibling.set_none();
+@@ -398,6 +413,9 @@
+         primal_node.link.through = vertex.option();
+         primal_node.link.peer_touch.set_none();
+         primal_node.link.peer_through = virtual_vertex.option();
++        if defer {
++            self.set_speed(node, CompactGrowState::Stay, dual_module);
++        }
+     }
+ 
+     /// allocate a blank blossom

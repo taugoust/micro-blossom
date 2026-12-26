@@ -1971,6 +1971,7 @@
               postPatch = lib.optionalString definition.oncoreBench ''
                 if grep -q 'fn decode_with_workspace' src/decoder.rs 2>/dev/null; then
                   patch -p1 < ${./src/cpu/r5-service-rust/oncore-bench.patch}
+                  patch -d ../blossom-nostd -p1 < ${./src/cpu/r5-service-rust/oncore-bench-primal.patch}
                 fi
               '';
               nativeBuildInputs = [
