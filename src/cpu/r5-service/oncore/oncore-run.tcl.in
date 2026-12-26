@@ -50,6 +50,9 @@ if {[catch {
   return -1
  }
 
+ # Before go = 1 the host clears probe_back (0 is never a token): a token echoed by an earlier run (the smoke gate
+ # uses the same token for its index 0) would otherwise pass with the earlier run's DONE state, and the results
+ # would be read before this run decodes them.
  # After go = 1: wait until the core echoes this run's token and reports done (2) or refused (3). Returns the
  # state, or -1 on timeout.
  proc core_done {bench token} {
@@ -71,6 +74,7 @@ if {[catch {
   mwr -force $mode_word 1
   mwr -force $variant_word $v
   mwr -force [expr {$bench + 52}] 0
+  mwr -force [expr {$bench + 40}] 0
   mwr -force [expr {$bench + 36}] $token
   mwr -force [expr {$bench + 4}] 1
   set st [core_done $bench $token]
@@ -97,6 +101,7 @@ if {[catch {
     mwr -force [expr {$bench + 52}] 1
     mwr -force [expr {$bench + 60}] $lever
     set probe [expr {0x5a000000 + $index}]
+    mwr -force [expr {$bench + 40}] 0
     mwr -force [expr {$bench + 36}] $probe
     mwr -force [expr {$bench + 4}] 1
     set st [core_done $bench $probe]

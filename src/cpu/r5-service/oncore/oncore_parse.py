@@ -50,6 +50,8 @@ PHASES = [
 # words per shot, in the order the firmware writes them (service.c, ONCORE_R_*)
 WORD_FIELDS = ["pre", "solve", "readout", "prematch", "materialize", "reset", "total", "ops"]
 NO_BAD = 0xFFFFFFFF
+# the host's fill pattern of an unwritten record (see the batch check of unwritten records)
+UNWRITTEN_RECORD = [0xFFFFFFFF, 15] * (len(WORD_FIELDS) // 2)
 LOG_CAPACITY = 64  # ONCORE_LOG_ENTRIES in service.c
 
 
@@ -203,6 +205,16 @@ def main_single():
             classes_total.update(classes)
         if len(words) != shots * len(WORD_FIELDS):
             problems.append("%d result words, expected %d" % (len(words), shots * len(WORD_FIELDS)))
+        else:
+            # A record the core never wrote still holds the host's fill pattern. The firmware reports no decoded count, so
+            # the decoded shots are the records that were written: they must be all the batch's shots (expected-status
+            # shots excepted: their records are not timed).
+            width = len(WORD_FIELDS)
+            unwritten = [k for k in range(shots)
+                         if k not in set(exp_local) and words[k * width:(k + 1) * width] == UNWRITTEN_RECORD]
+            if unwritten:
+                problems.append("%d of %d shots not decoded (records unwritten, first shot %d): the core did not run "
+                                "this batch" % (len(unwritten), shots, unwritten[0]))
         if problems:
             errors.append("batch %d: %s" % (index, "; ".join(problems)))
             continue
