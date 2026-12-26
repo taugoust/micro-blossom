@@ -20,8 +20,12 @@ let
   coyoteProvider = flake.inputs."coyote-r5-service-provider";
   source = pkgs.runCommand "oncore-lever-gate-source" { } ''
     mkdir -p "$out/coyote/sw/firmware"
-    cp ${../service.c} ${../service.h} ${../service_test.c} ${../microblossom_schema.h} \
-      ${../qshell_abi_generated.h} ${../../r5-service-rust/include/microblossom_rust_service.h} "$out/"
+    cp ${../service.c} "$out/service.c"
+    cp ${../service.h} "$out/service.h"
+    cp ${../service_test.c} "$out/service_test.c"
+    cp ${../microblossom_schema.h} "$out/microblossom_schema.h"
+    cp ${../qshell_abi_generated.h} "$out/qshell_abi_generated.h"
+    cp ${../../r5-service-rust/include/microblossom_rust_service.h} "$out/microblossom_rust_service.h"
     cp -r ${coyoteProvider}/sw/firmware/coprocessor "$out/coyote/sw/firmware/"
   '';
   contractRoot = "${packages."${prefix}-r5-service-contract"}/share/microblossom/r5-service/circuit-level-d9-v1";
