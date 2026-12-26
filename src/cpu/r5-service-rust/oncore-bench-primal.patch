@@ -1,6 +1,6 @@
 --- a/src/primal_nodes.rs
 +++ b/src/primal_nodes.rs
-@@ -11,6 +11,12 @@
+@@ -11,6 +11,37 @@
  use core::ops::Range;
  use core::ptr;
  
@@ -9,11 +9,36 @@
 +/// writes are the same and in the same order; only the decoder's local state writes move around them.
 +pub static mut BENCH_DEFER_SPEED: bool = false;
 +
++/// A bench build with a fixed lever: whether its feature bits (MICROBLOSSOM_ONCORE_FIXED_MASK at build time) defer the
++/// speed writes (feature 4), as a constant; None for a runtime lever (BENCH_DEFER_SPEED).
++const BENCH_FIXED_DEFER: Option<bool> = match option_env!("MICROBLOSSOM_ONCORE_FIXED_MASK") {
++    Some(text) if !text.is_empty() => Some(fixed_mask(text.as_bytes()) & 4 != 0),
++    _ => None,
++};
++
++const fn fixed_mask(bytes: &[u8]) -> u32 {
++    let mut value = 0u32;
++    let mut index = 0;
++    while index < bytes.len() {
++        value = value * 10 + (bytes[index] - b'0') as u32;
++        index += 1;
++    }
++    value
++}
++
++#[inline(always)]
++fn bench_defer_speed() -> bool {
++    match BENCH_FIXED_DEFER {
++        Some(defer) => defer,
++        None => unsafe { BENCH_DEFER_SPEED },
++    }
++}
++
 +
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -108,6 +114,13 @@
+@@ -108,6 +139,13 @@
      /// may not eventually holding all the defects because of the offloading, i.e., pre-decoding.
      /// This function is supposed to be called multiple times, whenever a node index is reported to the primal.
      pub fn check_node_index(&mut self, node_index: CompactNodeIndex) {
@@ -27,7 +52,7 @@
          if self.is_blossom(node_index) {
              debug_assert!(
                  (node_index.get() as usize - self.blossom_begin) < self.count_blossoms,
-@@ -323,6 +336,9 @@
+@@ -323,6 +361,9 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -37,7 +62,7 @@
      pub fn set_speed(
          &mut self,
          node_index: CompactNodeIndex,
-@@ -333,6 +349,18 @@
+@@ -333,6 +374,18 @@
          dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
      }
  
@@ -56,13 +81,13 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +373,11 @@
+@@ -345,8 +398,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node_1, CompactGrowState::Stay, dual_module);
 -        self.set_speed(node_2, CompactGrowState::Stay, dual_module);
-+        let defer = !cfg!(oncore_no_defer) && !cfg!(oncore_lever10) && unsafe { BENCH_DEFER_SPEED };
++        let defer = !cfg!(oncore_no_defer) && bench_defer_speed();
 +        if !defer {
 +            self.set_speed(node_1, CompactGrowState::Stay, dual_module);
 +            self.set_speed(node_2, CompactGrowState::Stay, dual_module);
@@ -70,7 +95,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +392,9 @@
+@@ -361,6 +417,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -80,19 +105,19 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +424,10 @@
+@@ -390,7 +449,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
 -        self.set_speed(node, CompactGrowState::Stay, dual_module);
-+        let defer = !cfg!(oncore_no_defer) && !cfg!(oncore_lever10) && unsafe { BENCH_DEFER_SPEED };
++        let defer = !cfg!(oncore_no_defer) && bench_defer_speed();
 +        if !defer {
 +            self.set_speed(node, CompactGrowState::Stay, dual_module);
 +        }
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +435,9 @@
+@@ -398,6 +460,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();

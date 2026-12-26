@@ -62,10 +62,10 @@ let
     19
     51
   ];
-  # The fixed-lever build's library (cfg oncore_lever10: the lever-10 bits are a constant).
+  # The fixed-lever build's library (MICROBLOSSOM_ONCORE_FIXED_MASK: the lever-10 bits are a constant).
   benchFixed = bench.overrideAttrs (old: {
     pname = "${prefix}-oncore-lever10-model-library";
-    RUSTFLAGS = "--cfg oncore_lever10 " + old.RUSTFLAGS;
+    MICROBLOSSOM_ONCORE_FIXED_MASK = "19";
   });
   gateWith = gateWithLibrary bench;
   gateWithLibrary =
