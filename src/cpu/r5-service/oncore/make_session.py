@@ -32,8 +32,9 @@ ONC_LIB=${ONC_LIB:-@LIB@}
 [ "${R5_DEBUG:-0}" = 1 ] && [ -n "${R5_FW_OVERRIDE_DIR:-}" ] \
   || fail ONCORE "the bench firmware loads only through the DEBUG override (R5_DEBUG=1, R5_FW_OVERRIDE_DIR)"
 ONC_FW=$R5_FW_OVERRIDE_DIR
-ONC_SET=${ONCORE_SET:?ONCORE_SET: a default-format set directory (shots.bin, expected.bin)}
-[ -s "$ONC_SET/shots.bin" ] && [ -s "$ONC_SET/expected.bin" ] || fail ONCORE "$ONC_SET has no shots.bin/expected.bin"
+ONC_SET=${ONCORE_SET:?ONCORE_SET: a set directory (shots.bin, expected-<variant>.bin, failures-<variant>.json)}
+ONCORE_VARIANT=${ONCORE_VARIANT:?ONCORE_VARIANT: plain or offloading (selects the expected file of the set)}
+[ -s "$ONC_SET/shots.bin" ] && [ -s "$ONC_SET/expected-$ONCORE_VARIANT.bin" ] || fail ONCORE "$ONC_SET has no shots.bin/expected-$ONCORE_VARIANT.bin"
 ONC_MAP=$ONC_FW/firmware/r5.map
 [ -s "$ONC_MAP" ] || fail ONCORE "bench firmware link map missing: $ONC_MAP"
 read -r ONC_BENCH ONC_SHOTS < <("$PY" -I "$ONC_LIB/oncore_addrs.py" "$ONC_MAP") \
@@ -46,9 +47,9 @@ if [ "$DRY" = 0 ]; then
   cp "$RUN/receipts/provider.json" "$ONC/bind/provider.json" 2>/dev/null || true
   result ONCORE_BIND PASS "bound, healthy, fault=0; receipt in oncore/bind/bind.log"
 fi
-"$PY" -I "$ONC_LIB/oncore_pack.py" batches --set "$ONC_SET" --max-shots "${ONCORE_BATCH_SHOTS:-1024}" \
+"$PY" -I "$ONC_LIB/oncore_pack.py" batches --set "$ONC_SET" --variant "$ONCORE_VARIANT" --max-shots "${ONCORE_BATCH_SHOTS:-1024}" \
   --max-bytes 98304 --out "$ONC/batches" > "$ONC/pack.log" 2>&1 || fail ONCORE "batch packing failed (oncore/pack.log)"
-"$PY" -I "$ONC_LIB/oncore_pack.py" smoke --set "$ONC_SET" --shots "${ONCORE_SMOKE_SHOTS:-6}" --out "$ONC/smoke" \
+"$PY" -I "$ONC_LIB/oncore_pack.py" smoke --set "$ONC_SET" --variant "$ONCORE_VARIANT" --shots "${ONCORE_SMOKE_SHOTS:-6}" --out "$ONC/smoke" \
   > "$ONC/smoke.pack.log" 2>&1 || fail ONCORE "smoke packing failed (oncore/smoke.pack.log)"
 SMOKE_LIST=$("$PY" -I "$ONC_LIB/oncore_pack.py" tcllist --manifest "$ONC/smoke/manifest.json" --dir "$ONC/smoke") \
   || fail ONCORE "smoke manifest unreadable"
@@ -129,6 +130,16 @@ def main():
     if text.count(marker) != 1:
         sys.exit("HERE line not found in the mover session head")
     text = text.replace(marker, "HERE=" + args.home + "   # mover session directory (artifacts, lib, runs)\n")
+    # the mover's acceptance rule requires its decode and latency stages, which this session replaces:
+    # for the bench, acceptance is the oncore gates (bind, smoke, timed batches) and the restore
+    accept_old = ("grep -q '^ROUTE_CONFIG PASS' \"$RESULTS\" && grep -q '^DECODE PASS' \"$RESULTS\" \\\n"
+                  "        && grep -Eq '^H2C_OVER_500 (PASS|INFO .* below the boundary, control only)' \"$RESULTS\" && grep -q '^R5_LATENCY_PHASE PASS' \"$RESULTS\" \\\n")
+    accept_new = ("grep -q '^ROUTE_CONFIG PASS' \"$RESULTS\" && grep -q '^ONCORE_BIND PASS' \"$RESULTS\" \\\n"
+                  "        && grep -q '^ONCORE_SMOKE PASS' \"$RESULTS\" && grep -q '^ONCORE PASS' \"$RESULTS\" \\\n")
+    if text.count(accept_old) == 1:
+        text = text.replace(accept_old, accept_new)
+    else:
+        sys.exit("acceptance condition of the mover session not found")
     # the DRY_RUN summary must not read as a bench result
     old = 'result DRY_RUN PASS "offline chain, decodes and latency phase through the stand-in passed; hardware commands in commands.txt ($(wc -l < "$COMMANDS") lines)"'
     if text.count(old) == 1:

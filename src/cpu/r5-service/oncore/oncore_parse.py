@@ -3,14 +3,20 @@
 
   oncore_parse.py RUN.log MANIFEST.json OUT.json [--mhz 737]
 
-Per batch, the run fails if: the batch is missing or returned the wrong number of shots, its state is not
-done (2), its probe word did not read back (OCM write check), its result words are short, or the firmware
-counted a mismatch (CRC of a correction) or a non-OK decode status. A failing batch is named by index.
+Per batch the run fails unless: the batch is in the manifest with the right shot count; its state is done (2);
+its OCM probe read back (write check); the result words are complete; and the firmware's mismatch and
+status counters equal the expected-status shots of the manifest (expected_failures), with first_bad the first
+of them. An expected-status shot (an accelerator status that the expected table records, e.g. status 4) is
+counted, not a mismatch. Any other mismatch or status fails its batch, which is named.
 
-Statistics over all decodes (nearest rank, as the A72 bench):
-  per phase: p50, p99, max in PMU cycles and at --mhz;
-  ops: accelerator operations per decode (64-bit window reads and writes), p50, mean, p99, max.
-The headline phase is headline_solve_readout_prematch (the A72-matching span, README section 1).
+Empty shots (no defects; ops == 0): the decoder returns before its first stamp, so the firmware's `pre` word
+is not a measurement (it is the stamp value minus the call start, which wraps). The parser sets `pre` to 0 for
+ops == 0 shots and checks the empty count against the manifest. The firmware is not changed.
+
+Groups: all decoded shots, non-empty shots only, and the empty fraction. Timing statistics exclude the
+expected-status shots (counted in expected_status). Percentiles are nearest rank (as the A72 bench).
+Phase names: pre, solve, readout, prematch, materialize, reset, total; headline_solve_readout_prematch is the
+A72-matching span (README section 1). Accelerator ops per decode: 64-bit window operations (p50, mean, p99, max).
 """
 
 import argparse
@@ -34,6 +40,7 @@ PHASES = [
 
 # words per shot, in the order the firmware writes them (service.c, ONCORE_R_*)
 WORD_FIELDS = ["pre", "solve", "readout", "prematch", "materialize", "reset", "total", "ops"]
+NO_BAD = 0xFFFFFFFF
 
 
 def percentile(sorted_values, percent):
@@ -49,6 +56,30 @@ def parse_batch_line(line):
     return fields, words
 
 
+def stats_of(rows, mhz):
+    out = {}
+    for name, parts in PHASES:
+        values = sorted(sum(r[p] for p in parts) for r in rows)
+        out[name] = {
+            "p50_cycles": percentile(values, 50),
+            "p99_cycles": percentile(values, 99),
+            "max_cycles": values[-1] if values else 0,
+            "p50_ns": round(percentile(values, 50) * 1000.0 / mhz),
+            "p99_ns": round(percentile(values, 99) * 1000.0 / mhz),
+            "max_ns": round((values[-1] if values else 0) * 1000.0 / mhz),
+            "samples": len(values),
+        }
+    ops = sorted(r["ops"] for r in rows)
+    out["accelerator_ops_per_decode"] = {
+        "samples": len(ops),
+        "p50": percentile(ops, 50),
+        "mean": round(sum(ops) / len(ops), 3) if ops else 0,
+        "p99": percentile(ops, 99),
+        "max": ops[-1] if ops else 0,
+    }
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
@@ -61,9 +92,12 @@ def main():
         manifest = json.load(f)
     specs = {i: b for i, b in enumerate(manifest["batches"])}
     errors = []
-    rows = []
+    rows_all = []       # decoded shots with a timing (includes empty shots), expected-status shots excluded
+    expected_status = 0
+    expected_status_list = []
+    empty_seen = 0
+    shots_seen = 0
     seen = set()
-    shots_total = 0
     with open(args.log) as f:
         lines = [line for line in f if line.startswith("BATCH ")]
     for line in lines:
@@ -85,73 +119,90 @@ def main():
         if probe != probe_back:
             problems.append("probe word did not read back (wrote %#x, read %#x): OCM write check failed"
                             % (probe, probe_back & 0xFFFFFFFF))
+        exp_local = spec.get("expected_failures", [])
         mismatches = int(fields.get("mismatches", "-1"))
         status_failures = int(fields.get("status_failures", "-1"))
-        if mismatches != 0:
-            problems.append("%d shots differ from the expected correction CRC (first %s)"
-                            % (mismatches, fields.get("first_bad")))
-        if status_failures != 0:
-            problems.append("%d shots returned a non-OK decode status" % status_failures)
+        first_bad = int(fields.get("first_bad", str(NO_BAD)))
+        if mismatches != len(exp_local) or status_failures != len(exp_local):
+            problems.append("%d mismatches and %d status failures, expected status shots %d"
+                            % (mismatches, status_failures, len(exp_local)))
+        elif exp_local and first_bad != exp_local[0]:
+            problems.append("first bad shot %d, expected status shot %d" % (first_bad, exp_local[0]))
+        elif not exp_local and first_bad != NO_BAD:
+            problems.append("first bad shot %d with no expected status" % first_bad)
         if len(words) != shots * len(WORD_FIELDS):
             problems.append("%d result words, expected %d" % (len(words), shots * len(WORD_FIELDS)))
         if problems:
             errors.append("batch %d: %s" % (index, "; ".join(problems)))
             continue
-        shots_total += shots
+        shots_seen += shots
+        exp_set = set(exp_local)
         for k in range(shots):
             rec = dict(zip(WORD_FIELDS, words[k * len(WORD_FIELDS):(k + 1) * len(WORD_FIELDS)]))
+            if k in exp_set:
+                expected_status += 1
+                expected_status_list.append(spec["first_shot"] + k)
+                continue
+            if rec["ops"] == 0:
+                rec["pre"] = 0  # empty shot: no stamp was taken (see the module docstring)
+                empty_seen += 1
             rec["batch"] = index
             rec["shot"] = spec["first_shot"] + k
-            rows.append(rec)
+            rows_all.append(rec)
 
     missing = sorted(set(specs) - seen)
     if missing:
         errors.append("batches not in the log: %s" % missing)
-    if shots_total != manifest["total_shots"] and not errors:
-        errors.append("decoded %d shots of %d" % (shots_total, manifest["total_shots"]))
+    expected_empty = manifest.get("empty_shots")
+    empty_rows = [r for r in rows_all if r["ops"] == 0]
+    if not errors and expected_empty is not None and expected_empty != empty_seen:
+        errors.append("empty shots %d, manifest %d" % (empty_seen, expected_empty))
+    if not errors and shots_seen != manifest["total_shots"]:
+        errors.append("decoded %d shots of %d" % (shots_seen, manifest["total_shots"]))
 
-    stats = {}
-    for name, parts in PHASES:
-        values = sorted(sum(r[p] for p in parts) for r in rows)
-        stats[name] = {
-            "samples": len(values),
-            "p50_cycles": percentile(values, 50),
-            "p99_cycles": percentile(values, 99),
-            "max_cycles": values[-1] if values else 0,
-            "p50_ns": round(percentile(values, 50) * 1000.0 / args.mhz),
-            "p99_ns": round(percentile(values, 99) * 1000.0 / args.mhz),
-            "max_ns": round((values[-1] if values else 0) * 1000.0 / args.mhz),
-        }
-    ops = sorted(r["ops"] for r in rows)
-    ops_stats = {
-        "samples": len(ops),
-        "p50": percentile(ops, 50),
-        "mean": round(sum(ops) / len(ops), 3) if ops else 0,
-        "p99": percentile(ops, 99),
-        "max": ops[-1] if ops else 0,
-    }
+    nonempty = [r for r in rows_all if r["ops"] != 0]
+    n_all = len(rows_all)
+    n_empty = len(empty_rows)
     out = {
-        "shots": shots_total,
         "mhz": args.mhz,
         "ok": not errors,
         "errors": errors,
-        "phases": stats,
-        "accelerator_ops_per_decode": ops_stats,
+        "shots_total": manifest["total_shots"],
+        "shots_decoded": shots_seen,
+        "expected_status_shots": expected_status,
+        "expected_status_list": expected_status_list,
+        "columns": {
+            "all": {"shots": n_all, **stats_of(rows_all, args.mhz)},
+            "nonempty": {"shots": len(nonempty), **stats_of(nonempty, args.mhz)},
+        },
+        "empty": {"shots": n_empty, "fraction": round(n_empty / n_all, 6) if n_all else 0},
     }
     with open(args.out, "w") as f:
         json.dump(out, f, indent=1)
-    for name, s in stats.items():
-        print("%-34s n=%d p50=%d p99=%d max=%d cycles  (%d / %d / %d ns)" % (
-            name, s["samples"], s["p50_cycles"], s["p99_cycles"], s["max_cycles"],
-            s["p50_ns"], s["p99_ns"], s["max_ns"]))
-    print("accelerator ops per decode: n=%d p50=%d mean=%.3f p99=%d max=%d"
-          % (ops_stats["samples"], ops_stats["p50"], ops_stats["mean"], ops_stats["p99"], ops_stats["max"]))
-    print("shots=%d" % shots_total)
+    lines_out = []
+    lines_out.append("shots total=%d decoded=%d expected_status=%d empty=%d (fraction %.4f)"
+                     % (manifest["total_shots"], shots_seen, expected_status, n_empty,
+                        out["empty"]["fraction"]))
+    for group in ("all", "nonempty"):
+        g = out["columns"][group]
+        d = g["headline_solve_readout_prematch"]
+        lines_out.append("[%s] n=%d decode span p50=%d p99=%d max=%d cycles (%d / %d / %d ns)"
+                         % (group, g["shots"], d["p50_cycles"], d["p99_cycles"], d["max_cycles"],
+                            d["p50_ns"], d["p99_ns"], d["max_ns"]))
+        for name, _ in PHASES[:7]:
+            s = g[name]
+            lines_out.append("    %-12s p50=%d p99=%d max=%d cycles" % (name, s["p50_cycles"], s["p99_cycles"],
+                                                                        s["max_cycles"]))
+        o = g["accelerator_ops_per_decode"]
+        lines_out.append("    accelerator ops per decode: p50=%d mean=%.3f p99=%d max=%d"
+                         % (o["p50"], o["mean"], o["p99"], o["max"]))
+    for line in lines_out:
+        print(line)
     for e in errors:
         print("ERROR " + e)
     if errors:
         sys.exit(1)
-    print("PASS byte-exact in every batch, probe read back in every batch")
+    print("PASS byte-exact in every batch (expected-status shots counted), probe read back in every batch")
 
 
 if __name__ == "__main__":
