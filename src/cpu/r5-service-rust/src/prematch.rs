@@ -67,11 +67,6 @@ pub struct CompletionWorkspace {
     best_depth: usize,
     best_weight: u32,
     steps: u32,
-    /// for a component of two members: the first arc of the lower member that leads to
-    /// the other (no earlier arc does), where the two-member solve starts
-    pair_arc: usize,
-    /// whether no vertex has two arcs to the same peer; fixed by the graph
-    simple: bool,
     /// per vertex: its defect index in the decode that last named it; valid only
     /// when the current syndrome has that vertex at that index, so it is never cleared
     slot: [u16; graph::VERTEX_COUNT],
@@ -95,8 +90,6 @@ impl CompletionWorkspace {
             best_depth: 0,
             best_weight: u32::MAX,
             steps: 0,
-            pair_arc: 0,
-            simple: false,
             slot: [0; graph::VERTEX_COUNT],
             boundary_edge: [NO_EDGE; graph::VERTEX_COUNT],
             reach: [(UNBOUNDED, UNBOUNDED); graph::VERTEX_COUNT],
@@ -118,19 +111,11 @@ impl CompletionWorkspace {
         }
     }
 
-    /// Builds `boundary_edge`, `reach` and `simple` once.
-    #[inline(always)]
+    /// Builds `boundary_edge` and `reach` once.
     fn prepare_boundary(&mut self) -> Result<(), CompletionError> {
         if self.boundary_ready {
             return Ok(());
         }
-        self.build_boundary()
-    }
-
-    /// The tables `prepare_boundary` builds; out of line, so a decode pays only the check.
-    #[cold]
-    #[inline(never)]
-    fn build_boundary(&mut self) -> Result<(), CompletionError> {
         let mut vertex = 0usize;
         while vertex < graph::VERTEX_COUNT {
             let mut best: Option<(u32, u16, u16)> = None;
@@ -156,18 +141,6 @@ impl CompletionWorkspace {
             };
             self.reach[vertex] = (byte(below), byte(above));
             vertex += 1;
-        }
-        self.simple = true;
-        for vertex in 0..graph::VERTEX_COUNT as u16 {
-            let range = arc_range(vertex)?;
-            for first in range.clone() {
-                let peer = arc_peer(first)?;
-                for second in first + 1..range.end {
-                    if arc_peer(second)? == peer {
-                        self.simple = false;
-                    }
-                }
-            }
         }
         self.boundary_ready = true;
         Ok(())
@@ -304,17 +277,6 @@ pub fn complete(
     matching: &mut [MatchingEndpoint],
     count: &mut usize,
 ) -> Result<usize, CompletionError> {
-    complete_with(workspace, defects, matching, count, collect_component)
-}
-
-/// `complete`, with the component collector given (the reference collector in tests).
-fn complete_with(
-    workspace: &mut CompletionWorkspace,
-    defects: &[u16],
-    matching: &mut [MatchingEndpoint],
-    count: &mut usize,
-    collect: fn(&mut CompletionWorkspace, &[u16], usize) -> Result<(), CompletionError>,
-) -> Result<usize, CompletionError> {
     if defects.len() > graph::MAX_DEFECTS || *count > matching.len() {
         return Err(CompletionError::InvalidMatching);
     }
@@ -365,7 +327,7 @@ fn complete_with(
             start += 1;
             continue;
         }
-        collect(workspace, defects, start)?;
+        collect_component(workspace, defects, start)?;
         solve_component(workspace, defects)?;
         emit_component(workspace, defects, matching, count)?;
         start += 1;
@@ -374,12 +336,7 @@ fn complete_with(
 }
 
 /// Collects the component of uncovered defects connected to `start` by
-/// direct edges; marks its members covered. `start` is the lowest uncovered defect.
-///
-/// A member's neighbours lie within its index reach, so only the uncovered defects
-/// there (few) are tested for an arc from the member, each by a scan of its arcs that
-/// stops at the first one. The members are sorted at the end, so the order they are
-/// found in does not matter: the component is the one `collect_component_by_arcs` finds.
+/// direct edges; marks its members covered.
 fn collect_component(
     workspace: &mut CompletionWorkspace,
     defects: &[u16],
@@ -388,74 +345,6 @@ fn collect_component(
     workspace.members[0] = start as u16;
     workspace.member_count = 1;
     workspace.cover(start);
-    let mut cursor = 0usize;
-    while cursor < workspace.member_count {
-        let member = workspace.members[cursor] as usize;
-        let vertex = defects[member];
-        let arcs = arc_range(vertex)?;
-        let (below, above) = workspace.reach[vertex as usize];
-        let low = if below == UNBOUNDED { 0 } else { vertex.saturating_sub(below as u16) };
-        let high = if above == UNBOUNDED { u16::MAX } else { vertex.saturating_add(above as u16) };
-        let mut index = member;
-        while index > 0 && defects[index - 1] >= low {
-            index -= 1;
-            if !workspace.is_covered(index) {
-                workspace.join_if_adjacent(arcs.clone(), defects[index], index)?;
-            }
-        }
-        let mut index = member + 1;
-        while index < defects.len() && defects[index] <= high {
-            if !workspace.is_covered(index) {
-                let first_arc = workspace.join_if_adjacent(arcs.clone(), defects[index], index)?;
-                if cursor == 0 && workspace.member_count == 2 {
-                    if let Some(arc_index) = first_arc {
-                        workspace.pair_arc = arc_index;
-                    }
-                }
-            }
-            index += 1;
-        }
-        cursor += 1;
-    }
-    workspace.members[..workspace.member_count].sort_unstable();
-    Ok(())
-}
-
-impl CompletionWorkspace {
-    /// Adds the uncovered defect `defect` (at `peer`) to the component if one of `arcs`
-    /// leads to it; returns that first arc.
-    fn join_if_adjacent(
-        &mut self,
-        arcs: core::ops::Range<usize>,
-        peer: u16,
-        defect: usize,
-    ) -> Result<Option<usize>, CompletionError> {
-        for arc_index in arcs {
-            if arc_peer(arc_index)? == peer {
-                if self.member_count == MAX_COMPONENT {
-                    return Err(CompletionError::ComponentTooLarge);
-                }
-                self.members[self.member_count] = defect as u16;
-                self.member_count += 1;
-                self.cover(defect);
-                return Ok(Some(arc_index));
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// The reference collector: every arc of every member, in adjacency order.
-#[cfg(test)]
-fn collect_component_by_arcs(
-    workspace: &mut CompletionWorkspace,
-    defects: &[u16],
-    start: usize,
-) -> Result<(), CompletionError> {
-    workspace.members[0] = start as u16;
-    workspace.member_count = 1;
-    workspace.cover(start);
-    workspace.pair_arc = arc_range(defects[start])?.start;
     let mut cursor = 0usize;
     while cursor < workspace.member_count {
         let member = workspace.members[cursor] as usize;
@@ -515,11 +404,7 @@ fn solve_component(
             workspace.best_depth = 2;
             workspace.best_weight = first_weight + second_weight;
         }
-        // No arc of `first` before `pair_arc` leads to `second`; in a graph without
-        // parallel arcs no later one does either.
-        let arcs = arc_range(first)?;
-        let end = if workspace.simple { (workspace.pair_arc + 1).min(arcs.end) } else { arcs.end };
-        for arc_index in workspace.pair_arc.max(arcs.start)..end {
+        for arc_index in arc_range(first)? {
             if arc_peer(arc_index)? != second {
                 continue;
             }
@@ -625,127 +510,3 @@ fn emit_component(
 
 const _: () = assert!(MAX_COMPONENT < 32);
 const _: () = assert!(MAX_COMPONENT < NO_PEER as usize);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::boxed::Box;
-    use std::vec;
-    use std::vec::Vec;
-
-    fn workspace(reference: bool) -> Box<CompletionWorkspace> {
-        let mut workspace = Box::new(CompletionWorkspace::new());
-        workspace.prepare_boundary().unwrap();
-        if reference {
-            // the reference scans every arc of a two-member component's lower member
-            workspace.simple = false;
-        }
-        workspace
-    }
-
-    /// Syndromes of a few edge errors near each other (each error after the first is an
-    /// edge of a vertex an earlier one touched, or anywhere), with a few of their defects
-    /// already matched, as the primal matching leaves them.
-    fn cases(count: usize, seed: u64) -> Vec<(Vec<u16>, Vec<MatchingEndpoint>)> {
-        let mut state = seed | 1;
-        let mut next = move |bound: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as usize % bound.max(1)
-        };
-        (0..count)
-            .map(|_| {
-                let mut parity = vec![false; graph::VERTEX_COUNT];
-                let mut touched: Vec<u16> = Vec::new();
-                for _ in 0..1 + next(8) {
-                    let edge = if touched.is_empty() || next(4) == 0 {
-                        graph::WEIGHTED_EDGES[next(graph::WEIGHTED_EDGES.len())]
-                    } else {
-                        let vertex = touched[next(touched.len())];
-                        let arcs = arc_range(vertex).unwrap();
-                        let arc_index = arcs.start + next(arcs.len());
-                        graph::WEIGHTED_EDGES[graph::CSR_EDGE_INDICES[arc_index] as usize]
-                    };
-                    for vertex in [edge.left(), edge.right()] {
-                        parity[vertex as usize] ^= true;
-                        touched.push(vertex);
-                    }
-                }
-                let mut defects: Vec<u16> = (0..graph::VERTEX_COUNT as u16)
-                    .filter(|&vertex| parity[vertex as usize] && !graph::is_virtual(vertex))
-                    .collect();
-                defects.truncate(graph::MAX_DEFECTS);
-                let mut free: Vec<u16> = (0..defects.len() as u16).collect();
-                let mut matching = Vec::new();
-                while free.len() >= 2 && next(4) == 0 {
-                    let a = free.swap_remove(next(free.len()));
-                    if next(2) == 0 {
-                        matching.push(MatchingEndpoint::virtual_vertex(a, 0));
-                    } else {
-                        let b = free.swap_remove(next(free.len()));
-                        matching.push(MatchingEndpoint::peer(a, b));
-                    }
-                }
-                (defects, matching)
-            })
-            .collect()
-    }
-
-    /// The reach-based collector gives the reference collector's completions, errors
-    /// included, on one workspace reused across decodes as the decoder does.
-    #[test]
-    fn collect_by_reach_matches_collect_by_arcs() {
-        let (mut fast, mut reference) = (workspace(false), workspace(true));
-        let (mut with_peer, mut with_peers, mut failed) = (0usize, 0usize, 0usize);
-        for (defects, primal) in cases(20_000, 0x0c0f_fee5) {
-            let mut fast_matching = [MatchingEndpoint::peer(0, 0); graph::MAX_DEFECTS];
-            let mut reference_matching = fast_matching;
-            fast_matching[..primal.len()].copy_from_slice(&primal);
-            reference_matching[..primal.len()].copy_from_slice(&primal);
-            let (mut fast_count, mut reference_count) = (primal.len(), primal.len());
-            let fast_result = complete(&mut fast, &defects, &mut fast_matching, &mut fast_count);
-            let reference_result = complete_with(
-                &mut reference,
-                &defects,
-                &mut reference_matching,
-                &mut reference_count,
-                collect_component_by_arcs,
-            );
-            assert_eq!(fast_result, reference_result, "{defects:?} {primal:?}");
-            assert_eq!(fast_count, reference_count, "{defects:?} {primal:?}");
-            assert_eq!(
-                fast_matching[..fast_count],
-                reference_matching[..reference_count],
-                "{defects:?} {primal:?}"
-            );
-            let appended = &fast_matching[primal.len()..fast_count];
-            let peers = appended
-                .iter()
-                .filter(|endpoint| endpoint.target_kind == crate::materializer::MATCH_TARGET_PEER_NODE)
-                .count();
-            if peers > 0 {
-                with_peer += 1;
-            }
-            if peers > 1 {
-                with_peers += 1;
-            }
-            if fast_result.is_err() {
-                failed += 1;
-            }
-        }
-        std::println!(
-            "MICROBLOSSOM_R5_PREMATCH_COLLECT_PASS graph={} with_peer={with_peer} \
-             with_peers={with_peers} failed={failed}",
-            graph::GRAPH_ID
-        );
-        // the cases exercise direct pairs, several per completion (failures depend on the graph)
-        assert!(with_peer > 1000 && with_peers > 100);
-    }
-
-    #[test]
-    fn the_graph_has_no_parallel_arcs() {
-        // the two-member solve stops at its pair arc only on such a graph
-        assert!(workspace(false).simple);
-    }
-}
