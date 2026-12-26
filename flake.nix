@@ -1887,6 +1887,24 @@
                 oncoreNoSkipFinal = true;
               })
               (mkR5ServiceDefinition {
+                key = "circuit-level-d9-offloading-oncore-lever0";
+                specId = "circuit-level-d9";
+                acceleratorVariant = "offloading";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-offloading-oncore-lever0";
+                runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
+                rustService = true;
+                oncoreBench = true;
+                oncoreProbe = false;
+                oncoreNoDefer = true;
+                oncoreNoSkipFinal = true;
+                # The offloading bench's default (lever 0, the production decode) built in: every lever test folds.
+                oncoreFixedLever = {
+                  id = 0;
+                  mask = 0;
+                };
+              })
+              (mkR5ServiceDefinition {
                 key = "circuit-level-d9-oncore";
                 specId = "circuit-level-d9";
                 rpuDirect = true;
@@ -3709,6 +3727,8 @@
             r5FirmwareEntries."circuit-level-d9-oncore".firmware;
           "microblossom-circuit-level-d9-oncore-lever10-r5-service-firmware" =
             r5FirmwareEntries."circuit-level-d9-oncore-lever10".firmware;
+          "microblossom-circuit-level-d9-offloading-oncore-lever0-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-offloading-oncore-lever0".firmware;
         }
         // coyoteDriverPackages
       );
