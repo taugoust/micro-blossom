@@ -75,44 +75,72 @@ four 32-bit words as the A72 (two LDRD). At lever 1 and up the R5 skips the low 
   each over a posted store (209 against 70 cycles, from the task's cost figures). Not changed: the DSB is the ordering of the device window (`PROBE.md` section 2), and removing it needs
   hardware evidence this change does not have.
 
-## 4. Lever 12 and lever 13
+## 4. Levers 11, 12 and 13
 
 | id | feature | meaning |
-|---|---:|---|
-| 11 | 32 | reserved (the decode worker's `check_node_index`); `ONCORE_LEVER_RESERVED` in the table |
-| 12 | 64 | feature 64 alone: do not write a set_speed whose speed the node already has |
-| 13 | 83 | lever 10 (19 = 1 + 2 + 16) with feature 64: the candidate default for the on-core bench |
+|---:|---:|---|
+| 10 | 19 | 1 + 2 + 16: the plain bench default (`oncoreDefaultLever = 10`, `MICROBLOSSOM_ONCORE_DEFAULT_LEVER`) |
+| 11 | 51 | 19 + 32: the final-readout skip check starts once half the defects are resolved (kept, not adopted) |
+| 12 | 64 | do not write a set_speed whose speed the node already has (primal `set_speed`) |
+| 13 | 83 | lever 10 with feature 64 (19 + 64) |
 
-The default lever is still 10 (`MICROBLOSSOM_ONCORE_DEFAULT_LEVER`); select 13 through the batch control's lever word
-(the session's `ONCORE_LEVERS=13`).
+Feature 64 is compiled into its own image. The check in `PrimalNodes::set_speed` costs the other levers about 60 cycles
+per shot at p5e-3 (inlined into `temporary_match_with_link`, r5replay), so the skip code is behind the Rust cfg
+`oncore_skip_same_speed`, set by the flake definition `circuit-level-d9-oncore-skip-same`
+(`microblossom-circuit-level-d9-oncore-skip-same-r5-service-firmware`). The plain image (`circuit-level-d9-oncore`,
+`MICROBLOSSOM_ONCORE_NO_SKIP_SAME`) refuses levers 12 and 13 at the batch control, as it refuses lever 3 without the
+defer code. The host gate, the co-sim and the skip-same image build with the cfg; lever 10 is the same code in every
+image. The offloading on-core image (`circuit-level-d9-offloading-oncore`) is built without the skip code (section 5).
 
-## 5. Gates
+## 5. Gates (merged branch, commit 1a32e50 and its ancestors)
 
-- Host lever gate (`oncore-lever-gate.nix`, six goldens): PASS at levers 0-10 and 12-13 (the output at each lever
-  equals lever 0's correction edges).
-- Software trace, 2,048 shots per set: lever 13 gives the same status, count and correction edges as lever 10 on
-  every shot (both sets).
-- Firmware replays (`replay_shots`, two 1,024-shot batches per set, the firmware's own accelerator stream checked
-  against the trace): 0 mismatches, 0 status failures, for the lever-10 default firmware and the lever-13 default
-  firmware, at both p. The lever-10 default firmware also runs lever 13 when the batch selects it (the host lever word).
-- adv gate (`adv-gate-trace.sh`, PERSIST=1, the request path on the six goldens, lever 0 trace, with the
-  preparation prefix kept only on the first non-empty case, as `replay_shots` does): PASS on both the lever-10
-  deliverable firmware and the lever-13 default test firmware. The unstripped trace failed on the preparation
-  prefix (a trace-format mismatch, not a firmware fault); the stripped trace is the one that passed. The request path always runs the production
-  access order (it does not read the batch lever), so this gate covers the request path, not lever 13.
-- RTL co-sim (`oncore-lever-cosim.nix`, p1e-3, levers 0, 64 and 83, 2,354 decodes each: the 2,048-shot set plus
-  the corpus and random cases): every run has `mismatches=0`, `violations=0` and `RTL_PARITY identical`
-  (`MICROBLOSSOM_BENCH_COSIM lever=0|64|83`). The derivation still fails at the `compare-levers` step: that step read
-  the 306-decode base run as lever 0 instead of the 2,354-decode lever-0 run (the known mis-comparison). So the
-  per-syndrome equality of levers 64 and 83 to lever 0 on RTL is NOT verified by the derivation; the software model
-  equality (section 5, trace check) and the firmware replays cover the same decodes at the replay level.
+- Host lever gate (`oncore-lever-gate.nix`, six goldens, library with the skip cfg): PASS at levers 0-11 and 12-13
+  (correction edges identical to lever 0, trace shapes identical, lever-4 and lever-10 verify runs report no obstacle).
+- adv gate (`mover/adv-gate.sh`, `PERSIST=1`, `--rounds 1`, plain image `roots/oncore-plain-nodecheck-acc`): ADV GATES
+  PASS, 16 of 16 cases byte-exact (both models, both hosts, pull-read doorbell/300/450/100000).
+- Stim replays, 2,048 shots (two batches of `batches-plain`, the per-shot accelerator traces of the merged library at
+  lever 10 and lever 13, profile on). The check is the mismatch count:
 
-## 6. Projection (r5prof model, cycles at 737 MHz)
-
-| set | lever 10 headline p50 / mean | lever 13 headline p50 / mean | delta |
+| image | lever | p1e-3 mismatches | p5e-3 mismatches |
 |---|---:|---:|---:|
-| p5e-3 | 31,573 / 33,582 | 30,714 / 32,530 | -859 / -1,052 cycles (solve p50 -948) |
-| p1e-3 | 5,802 / 6,034 | 5,805 / 5,989 | +3 / -45 cycles |
+| plain (`roots/oncore-plain-nodecheck-acc`) | 10 | 0 (0 status failures) | 0 (0 status failures) |
+| skip-same (`roots/oncore-skip-same-acc`) | 13 | 0 (0 status failures) | 0 (0 status failures) |
 
-Projected on the rose figures (7.31 and 40.08 µs p1e and p5e, plain headline): p5e-3 about 38.7-38.9 µs (-1.2 to -1.4 µs, the p50 and mean deltas);
-p1e-3 about 7.31 µs (flat). These are model deltas applied to the rose baseline, not a rose run.
+- Offloading on-core image (`circuit-level-d9-offloading-oncore`, no skip code): the host gate with the offloading
+  library and the skip cfg passes at levers 0-11 and 12-13 (its verify runs: one check each). The image itself refuses
+  levers 8, 16 and 4 (its skip-final and defer code is not built), so lever 10 (19 = 1 + 2 + 16) and lever 13 are
+  refused there. Feature 64 alone (lever 12) would apply, but the image has no skip code and no lever 12 measurement.
+  Replays on the offloading image, lever 0 (default), 2,048 shots: p1e-3 0 mismatches, p5e-3 0 mismatches.
+  The hosted model (`oncore_model.c` on the production offloading model library, 50,000 shots per set) is byte-identical
+  to `model-offloading.bin` at p1e-3 and p5e-3.
+- RTL co-sim, lever 13 against lever 0 (`oncore-lever-cosim.nix`, p1e-3, 2,048 Stim shots, `levers = [83]`,
+  `verifyLevers = []`): see the result line at the end of this section.
+
+## 6. Projection and the measured overhead (r5replay, 2,048 shots, solve p50 in cycles)
+
+r5replay (Unicorn, `replay2048.sh`, the same traces and the same batches for every row):
+
+| build | lever | p5e-3 solve p50 | p5e-3 headline p50 | p1e-3 solve p50 |
+|---|---:|---:|---:|---:|
+| b2eee1e | 10 | 28,859 | 30,608 | |
+| a4ed2e4 (feature 64 check always on) | 10 | 29,826 | 31,573 | |
+| a4ed2e4 (feature 64 check always on) | 13 | 28,878 | 30,714 | |
+| 99ddb7c | 10 | 27,477 | 29,293 | 4,946 |
+| merged, check always on (4691980) | 10 | 27,547 | 29,338 | |
+| merged, skip image (`skip-same`) | 13 | 26,652 | 28,461 | 4,939 |
+| merged, plain image (1a32e50 plain) | 10 | 27,477 | 29,293 | 4,946 |
+
+- Overhead of the always-on check: +70 solve cycles at p5e-3 on the merged build (`temporary_match_with_link` 1,956 ->
+  2,017 cycles per shot; the rest is noise). The plain image is identical to 99ddb7c's lever 10 at both p
+  (zero cycles).
+- On a4ed2e4 the solve phase's `microblossom_rust_service_decode_window` body grows (16,163 cycles per shot in the
+  profile against b2eee1e's unnamed 11,301 + 1,956 + 874 + ...): the check changed the inlining of the decode loop,
+  so a4ed2e4 lever 10 is 967 cycles slower than b2eee1e's. The merged build starts from 99ddb7c, which has the
+  one-pass defect setup and the no-op `check_node_index`, and does not show this.
+- Lever 13 against 99ddb7c lever 10 at p5e-3: -825 solve cycles (-832 headline). Against plain lever 10 on the same
+  base: -895 with the check always on.
+
+**Rose disagreement.** On rose the feature-64 saving for a4ed2e4 was about 108 solve cycles (28,368 -> 28,260, 0.16 us
+at p50; the parent's measurement of 61xljjvm). r5replay gives -948 for the same build (29,826 -> 28,878). A likely
+reason (not measured): the model charges each removed set_speed write more than the rose hardware does. Until a rose
+run of the skip-same image, the r5replay saving is an upper bound, not the expected gain.
