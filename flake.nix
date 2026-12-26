@@ -3640,6 +3640,10 @@
         // graphMatrixPackages
         // graphVariantPackages
         // circuitR5Packages
+        // {
+          "microblossom-circuit-level-d9-offloading-oncore-r5-service-firmware" =
+            r5FirmwareEntries."circuit-level-d9-offloading-oncore".firmware;
+        }
         // coyoteDriverPackages
       );
 
@@ -4591,8 +4595,6 @@
             self.packages.${system}.microblossom-circuit-level-d9-offloading-r5-rust-materializer-test;
           r5-service-firmware-circuit-d3-offloading = (r5ServiceByName "circuit-d3-offloading").firmware;
           r5-service-firmware-circuit-d9-offloading = (r5ServiceByName "circuit-d9-offloading").firmware;
-          microblossom-circuit-level-d9-offloading-oncore-r5-service-firmware =
-            r5FirmwareEntries."circuit-level-d9-offloading-oncore".firmware;
           r5-rtl-cosim-circuit-d3-offloading =
             self.packages.${system}.microblossom-circuit-level-d3-offloading-r5-rtl-cosim;
           r5-service-firmware = (r5ServiceByName "legacy-d3").firmware;
