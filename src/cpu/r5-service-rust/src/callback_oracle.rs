@@ -23,6 +23,11 @@ const HARDWARE_FLAGS: u16 = (1 << 0)
         1 << 1
     } else {
         0
+    }
+    | if cfg!(feature = "readout-push") {
+        1 << 7
+    } else {
+        0
     };
 const CALLBACK_FAILURE: u16 = 1;
 
@@ -830,4 +835,21 @@ fn offloading_recovers_the_accelerator_pre_matchings() {
         graph::GRAPH_ID,
         syndromes.len()
     );
+}
+
+/// Readout push: the software model writes each find's record to the mailbox, and the decoder
+/// reads it back. Run with a real mailbox, as the co-simulation does.
+#[cfg(feature = "readout-push")]
+#[test]
+fn readout_push_model_matches_corpus() {
+    let mut mailbox = Box::new([0u64; 4]);
+    crate::decoder::set_readout_mailbox(mailbox.as_mut_ptr() as usize);
+    let initializer = initializer();
+    for case in corpus() {
+        let mut accelerator = SoftwareAccelerator::new();
+        let (status, corrections, _operations) = decode(&mut accelerator, case.defects);
+        assert_eq!(status, MICROBLOSSOM_DECODE_OK, "{}", case.name);
+        assert_semantic_correction(&initializer, case, &corrections);
+    }
+    crate::decoder::set_readout_mailbox(0);
 }
