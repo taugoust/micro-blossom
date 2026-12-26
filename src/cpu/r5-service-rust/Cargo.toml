@@ -14,7 +14,6 @@ crate-type = ["staticlib"]
 [features]
 default = []
 offloading = []
-bench = []
 service-model = ["dep:fusion-blossom", "dep:micro-blossom"]
 
 [dependencies]

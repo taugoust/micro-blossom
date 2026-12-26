@@ -676,32 +676,6 @@ unsafe fn initialized_workspace() -> &'static mut ServiceWorkspace {
     }
 }
 
-/// Phase stamps of the last decode (feature `bench`): the PMU cycle counter at
-/// the phase boundaries of `decode_with_workspace`, read by the C bench.
-#[cfg(feature = "bench")]
-#[no_mangle]
-pub static mut MICROBLOSSOM_BENCH_STAMPS: [u32; 6] = [0; 6];
-
-#[cfg(feature = "bench")]
-macro_rules! bench_stamp {
-    ($index:expr) => {{
-        let value: u32;
-        unsafe {
-            core::arch::asm!(
-                "mrc p15, 0, {0}, c9, c13, 0",
-                out(reg) value,
-                options(nomem, nostack, preserves_flags)
-            );
-            (*core::ptr::addr_of_mut!(MICROBLOSSOM_BENCH_STAMPS))[$index] = value;
-        }
-    }};
-}
-
-#[cfg(not(feature = "bench"))]
-macro_rules! bench_stamp {
-    ($index:expr) => {{}};
-}
-
 fn decode_with_workspace(
     workspace: &mut ServiceWorkspace,
     aperture: Aperture,
@@ -768,7 +742,6 @@ fn decode_with_workspace(
         workspace.dual.driver.blossom_tracker.clear();
     }
 
-    bench_stamp!(0);
     index = 0;
     while index < defect_count {
         let Some(vertex) = compact_vertex(workspace.defects[index]) else {
@@ -824,7 +797,6 @@ fn decode_with_workspace(
         obstacle_count += 1;
     }
 
-    bench_stamp!(1);
     let mut matching_count = 0usize;
     let mut matching_invalid = false;
     workspace
@@ -867,7 +839,6 @@ fn decode_with_workspace(
             correction_edges,
         );
     }
-    bench_stamp!(2);
     #[cfg(feature = "offloading")]
     {
         let primal_count = matching_count;
@@ -891,7 +862,6 @@ fn decode_with_workspace(
         );
     }
 
-    bench_stamp!(3);
     let materialization = materialize_validated_correction(
         &mut workspace.materializer,
         &workspace.defects[..defect_count],
@@ -905,7 +875,6 @@ fn decode_with_workspace(
         }
     };
 
-    bench_stamp!(4);
     workspace.primal.reset();
     if KEEP_ACCUMULATED_GROWTH
         && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
@@ -919,7 +888,6 @@ fn decode_with_workspace(
         clear_edges(correction_edges);
         return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
     }
-    bench_stamp!(5);
     outcome(
         MICROBLOSSOM_DECODE_OK,
         edge_count,

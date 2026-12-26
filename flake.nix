@@ -1950,6 +1950,11 @@
               postUnpack = ''
                 sourceRoot="$sourceRoot/src/cpu/r5-service-rust"
               '';
+              # The on-core bench (feature bench) adds the phase stamps and the feature; the production
+              # archive is built from the unpatched source, so its pinned archive hash stays the same.
+              postPatch = lib.optionalString definition.oncoreBench ''
+                patch -p1 < ${./src/cpu/r5-service-rust/oncore-bench.patch}
+              '';
               nativeBuildInputs = [
                 r5CoyoteTools.armr5
                 pkgs.jq
