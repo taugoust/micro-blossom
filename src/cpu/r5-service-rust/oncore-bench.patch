@@ -49,7 +49,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -676,6 +697,95 @@
+@@ -676,6 +697,105 @@
      }
  }
  
@@ -113,11 +113,12 @@
 +    KEEP_ACCUMULATED_GROWTH || bench_lever() & 2 != 0
 +}
 +
-+/// True when no node grows or shrinks: no growth, so the readout cannot report an obstacle (checked by the co-sim).
++/// True when no defect is matched-and-staying and no blossom grows or shrinks. A defect without a primal node is still
++/// growing in the accelerator (primal nodes are created when a conflict names the node), so it blocks the skip.
 +fn bench_no_growth(primal: &Primal, defect_count: usize) -> bool {
 +    let mut node = 0usize;
 +    while node < defect_count {
-+        if growing(primal, node) {
++        if !staying(primal, node) {
 +            return false;
 +        }
 +        node += 1;
@@ -132,20 +133,29 @@
 +    true
 +}
 +
++fn staying(primal: &Primal, node: usize) -> bool {
++    match compact_node(node as u16) {
++        Some(index) if primal.nodes.has_node(index) => {
++            matches!(primal.nodes.get_node(index).grow_state, Some(CompactGrowState::Stay))
++        }
++        _ => false,
++    }
++}
++
 +fn growing(primal: &Primal, node: usize) -> bool {
 +    match compact_node(node as u16) {
-+        Some(index) => matches!(
++        Some(index) if primal.nodes.has_node(index) => matches!(
 +            primal.nodes.get_node(index).grow_state,
 +            Some(CompactGrowState::Grow) | Some(CompactGrowState::Shrink)
 +        ),
-+        None => false,
++        _ => false,
 +    }
 +}
 +
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -715,6 +825,12 @@
+@@ -715,6 +835,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -158,7 +168,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -728,7 +844,7 @@
+@@ -728,7 +854,7 @@
                  driver.operations as u16,
              );
          }
@@ -167,7 +177,7 @@
              // The accumulator holds whatever earlier decodes left (a reset keeps it).
              workspace.dual.driver.driver.clear_accumulated_growth(true);
          }
-@@ -742,6 +858,7 @@
+@@ -742,6 +868,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -175,7 +185,7 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -767,7 +884,19 @@
+@@ -767,7 +894,19 @@
  
      let mut obstacle_count = 0u32;
      loop {
@@ -195,7 +205,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -797,6 +926,7 @@
+@@ -797,6 +936,7 @@
          obstacle_count += 1;
      }
  
@@ -203,7 +213,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +969,7 @@
+@@ -839,6 +979,7 @@
              correction_edges,
          );
      }
@@ -211,7 +221,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +993,7 @@
+@@ -862,6 +1003,7 @@
          );
      }
  
@@ -219,7 +229,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,8 +1007,9 @@
+@@ -875,8 +1017,9 @@
          }
      };
  
@@ -230,7 +240,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -888,6 +1021,7 @@
+@@ -888,6 +1031,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
