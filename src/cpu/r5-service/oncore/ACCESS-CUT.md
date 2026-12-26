@@ -121,8 +121,7 @@ Commit 48fdb48 (fixed-lever merge) and its tip:
   does not carry it. Replays at lever 0, 2,048 shots: 0 mismatches at p1e-3 and at p5e-3. The hosted model
   (`oncore_model.c` on the production offloading model library, 50,000 shots per set) is byte-identical to
   `model-offloading.bin` at p1e-3 and at p5e-3.
-- RTL co-sim (lever 13 against lever 0, p1e-3, 2,048 Stim shots, `levers = [83]`, `verifyLevers = []`): run on the
-  runtime `skip-same` build, before the fixed-lever merge. Result: see the end of this section.
+- RTL co-sim (lever 13 against lever 0, p1e-3, 2,048 Stim shots): 2,354 identical, 0 differ (section 8).
 
 Replay results (mismatches / status failures per run):
 
@@ -174,6 +173,17 @@ gain is an upper bound.
 
 ## 8. RTL co-sim result
 
-The co-sim (lever 13 against lever 0, p1e-3, 2,048 Stim shots, runtime `skip-same` build): see the result below when the
-derivation finishes. It validates the skip predicate in RTL for the runtime lever; the fixed-lever 13 build runs the same
-predicate with a constant flag (`bench_skip_same_speed` returns true), and is not separately co-simulated.
+Lever 13 (feature 83) against lever 0, p1e-3, 2,048 Stim shots, through the Verilator RTL (`MicroBlossomBus.v`, RTL
+parity identical, verilator 5.014). Built on the runtime `skip-same` image (the cfg `oncore_skip_same_speed`), commit
+346c422 family; the fixed-lever 13 image (`fixed13`) was not co-simulated.
+
+- Lever 0: decodes 2,354, mismatches 0, reads 24,470, writes 48,971, operations 64,553.
+- Lever 83: decodes 2,354, mismatches 0, reads 20,093, writes 38,262, operations 49,467.
+- Compare (`compare-levers.py`, defects, status and corrections against lever 0): 2,354 identical, 0 differ. Exit 0
+  (`CO-SIM LEVER COMPARE PASS`).
+- Operations fall by 15,086 (-23%); reads by 4,377; writes by 10,709.
+
+The compare output is rooted as `roots/rtl-cosim-lever83-vs-0-p1e-compare.txt` (with the full build log,
+`roots/rtl-cosim-lever83-vs-0-p1e-build.log`). The derivation's output does not hold the lever runs: its install phase
+did not copy `cosim-lever*` and `compare.txt` into `$out` (the output holds the lever-0 base only, 306 decodes). The
+result above is from the build log. Fixing the install copy in `oncore-lever-cosim.nix` needs a rebuild (about 1.5 h).
