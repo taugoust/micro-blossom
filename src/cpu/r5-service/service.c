@@ -1406,8 +1406,8 @@ struct oncore_block {
     uint32_t probe_back;       /* core: copy of probe, written by the core (OCM write check) */
     uint32_t pmu_start;        /* core: PMU cycle counter at the start of the batch */
     uint32_t pmu_end;          /* core: PMU cycle counter at the end of the batch */
-    uint32_t mode;             /* host: ONCORE_MODE_BATCH decodes the batch; ONCORE_MODE_PROBE runs the access probe */
-    uint32_t variant;          /* host (probe): window attribute variant, ONCORE_PROBE_VARIANT_* */
+    uint32_t log_enable;       /* host: 1 keeps the first mismatches of a batch in oncore_log */
+    uint32_t log_count;        /* core: entries of oncore_log written by the batch */
     uint32_t lever;            /* host (batch): a lever id, 0 is the production decode (oncore_lever_features) */
     uint32_t results[ONCORE_BATCH_SHOTS][ONCORE_RESULT_WORDS];
 };
@@ -1417,12 +1417,34 @@ struct oncore_block {
  * read-only table among allocated sections outside TCM. oncore_run refuses to run if the region does
  * not fit below the OCM end. */
 #define ONCORE_SHOT_OFFSET UINT32_C(0xc000)
+/* Mismatch log: the first ONCORE_LOG_ENTRIES mismatched shots of a batch (when log_enable is set): the shot
+ * index, the observed CRC, edge count, status, operations, and the first ONCORE_LOG_EDGES correction edges. */
+#define ONCORE_LOG_ENTRIES 64u
+#define ONCORE_LOG_EDGES 32u
+#define ONCORE_LOG_OFFSET UINT32_C(0x8100)
+struct oncore_log_entry {
+    uint32_t shot;
+    uint32_t crc;
+    uint32_t edge_count;
+    uint32_t status;
+    uint32_t operations;
+    uint16_t edges[ONCORE_LOG_EDGES];
+};
 extern char __correction_table_end[];
 static inline uintptr_t oncore_base_address(void) {
     return ((uintptr_t)__correction_table_end + UINT32_C(0xfff)) & ~(uintptr_t)UINT32_C(0xfff);
 }
 #define oncore_bench (*(volatile struct oncore_block *)oncore_base_address())
 #define oncore_shots ((uint8_t *)(oncore_base_address() + ONCORE_SHOT_OFFSET))
+#define oncore_log ((volatile struct oncore_log_entry *)(oncore_base_address() + ONCORE_LOG_OFFSET))
+/* The probe's mode and variant words, after the results (bench + 0x8040): the batch path does not use them. */
+#define ONCORE_EXT_OFFSET UINT32_C(0x8040)
+struct oncore_ext_block {
+    uint32_t mode;             /* host: ONCORE_MODE_BATCH decodes the batch; ONCORE_MODE_PROBE runs the access probe */
+    uint32_t variant;          /* host (probe): window attribute variant, ONCORE_PROBE_VARIANT_* */
+    uint32_t reserved[6];
+};
+#define oncore_ext (*(volatile struct oncore_ext_block *)(oncore_base_address() + ONCORE_EXT_OFFSET))
 
 extern uint32_t MICROBLOSSOM_BENCH_STAMPS[6];
 extern uint32_t MICROBLOSSOM_BENCH_LEVER;
@@ -1489,6 +1511,7 @@ static void oncore_run(void) {
     }
 
     MICROBLOSSOM_BENCH_LEVER = oncore_lever_features[oncore_bench.lever];
+    oncore_bench.log_count = 0u;
     oncore_bench.pmu_start = service_cycles();
     for (i = 0u; i < shots; ++i) {
         const uint8_t *shot = oncore_shots + 4u + offset;
@@ -1525,9 +1548,6 @@ static void oncore_run(void) {
         crc = oncore_crc32_update(UINT32_C(0xffffffff), (const uint8_t *)&edge_count, 2u);
         crc = oncore_crc32_update(crc, (const uint8_t *)correction_edges, 2u * (size_t)edge_count);
         crc = ~crc;
-        for (k = 0u; k < (uint32_t)edge_count; ++k) {
-            correction_edges[k] = 0u;
-        }
         if (status != MICROBLOSSOM_DECODE_OK) {
             ++status_failures;
             if (first_bad == ONCORE_NO_BAD_SHOT) {
@@ -1539,6 +1559,22 @@ static void oncore_run(void) {
             if (first_bad == ONCORE_NO_BAD_SHOT) {
                 first_bad = i;
             }
+            if (oncore_bench.log_enable != 0u && oncore_bench.log_count < ONCORE_LOG_ENTRIES) {
+                volatile struct oncore_log_entry *entry = &oncore_log[oncore_bench.log_count];
+                uint32_t j;
+                entry->shot = i;
+                entry->crc = crc;
+                entry->edge_count = edge_count;
+                entry->status = status;
+                entry->operations = operations;
+                for (j = 0u; j < ONCORE_LOG_EDGES && j < (uint32_t)edge_count; ++j) {
+                    entry->edges[j] = correction_edges[j];
+                }
+                ++oncore_bench.log_count;
+            }
+        }
+        for (k = 0u; k < (uint32_t)edge_count; ++k) {
+            correction_edges[k] = 0u;
         }
         row[ONCORE_R_PRE] = stamps[0] - start;
         row[ONCORE_R_SOLVE] = stamps[1] - stamps[0];
@@ -1571,7 +1607,7 @@ static void oncore_run(void) {
  * store to 0x018 would also write there). The attribute variants set the MPU region that covers the window
  * (ONCORE_PROBE_REGION, 8 KiB at RPU_DIRECT_BASE) for the run only; SCTLR and the region are restored after. */
 #define ONCORE_PROBE_MAGIC UINT32_C(0x50524f42)
-#define ONCORE_PROBE_OFFSET UINT32_C(0x8040)
+#define ONCORE_PROBE_OFFSET UINT32_C(0x9600)
 #define ONCORE_PROBE_CASES 16u
 #define ONCORE_PROBE_REPS 8u
 #define ONCORE_PROBE_PER_REP 32u
@@ -1781,7 +1817,7 @@ static uint32_t oncore_probe_attributes(uint32_t variant) {
 }
 
 static void oncore_probe_run(void) {
-    const uint32_t variant = oncore_bench.variant;
+    const uint32_t variant = oncore_ext.variant;
     const uint32_t sctlr_before = probe_read_sctlr();
     uint32_t mpu_regions = 0u;
     uint32_t status = 0u;
@@ -1810,7 +1846,7 @@ static void oncore_probe_run(void) {
     }
     if (variant >= ONCORE_PROBE_VARIANTS || (variant != 0u && mpu_regions <= ONCORE_PROBE_REGION)) {
         oncore_probe.status = 1u;
-        oncore_bench.mode = ONCORE_MODE_BATCH;
+        oncore_ext.mode = ONCORE_MODE_BATCH;
         oncore_refuse();
         return;
     }
@@ -1839,7 +1875,7 @@ static void oncore_probe_run(void) {
     oncore_probe.sctlr_after = probe_read_sctlr();
     oncore_probe.status = status;
     /* Back to the batch path: a later go without a mode write decodes, and the service loop resumes. */
-    oncore_bench.mode = ONCORE_MODE_BATCH;
+    oncore_ext.mode = ONCORE_MODE_BATCH;
     oncore_bench.state = ONCORE_STATE_DONE;
     oncore_bench.go = 0u;
 }
@@ -1983,16 +2019,17 @@ enum microblossom_service_step_result microblossom_service_step(
         oncore_bench.go = 0u;
         oncore_bench.state = ONCORE_STATE_IDLE;
         oncore_bench.lever = MICROBLOSSOM_ONCORE_DEFAULT_LEVER;
+        oncore_ext.mode = ONCORE_MODE_BATCH;
         oncore_bench.magic = ONCORE_MAGIC;
     }
     if (oncore_bench.go == 1u) {
-        if (oncore_bench.mode == ONCORE_MODE_PROBE) {
+        if (oncore_ext.mode == ONCORE_MODE_PROBE) {
 #if defined(MICROBLOSSOM_ONCORE_NO_PROBE)
             oncore_refuse();
 #else
             oncore_probe_run();
 #endif
-        } else if (oncore_bench.mode == ONCORE_MODE_BATCH) {
+        } else if (oncore_ext.mode == ONCORE_MODE_BATCH) {
             oncore_run();
         } else {
             oncore_refuse();
