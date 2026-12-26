@@ -1,6 +1,20 @@
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -306,14 +306,35 @@
+@@ -248,6 +248,13 @@
+     /// back, the cleared value. `counted`: an operation like the others (the preparation,
+     /// whose operations a failed preparation reports); otherwise not one of the decode's
+     /// operations.
++    /// The clear that a non-keep readout issues after its reads (lever mask 16 keeps it when it skips the reads).
++    fn clear_grown_posted(&mut self) {
++        if self.fault.is_none() {
++            let _ = self.write64(MMIO_CLEAR_GROWN, 0, 0x03);
++        }
++    }
++
+     fn clear_accumulated_growth(&mut self, counted: bool) {
+         if counted {
+             if self.write64(MMIO_CLEAR_GROWN, 0, 0x03) {
+@@ -306,14 +313,35 @@
          valid
      }
  
@@ -40,7 +54,7 @@
              // The accumulator is not cleared by a readout: this find's growth is its change since
              // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
              // budget of every find stays above the largest edge weight.
-@@ -469,7 +490,7 @@
+@@ -469,7 +497,7 @@
          }
          // The accelerator subtracts the accumulated growth from the register for each find, so
          // the register holds the limit plus the growth already accumulated.
@@ -49,7 +63,7 @@
              maximum_growth as u16
          } else if maximum_growth == CompactWeight::MAX {
              UNBOUNDED_MAXIMUM_GROWTH
-@@ -676,6 +697,107 @@
+@@ -676,6 +704,107 @@
      }
  }
  
@@ -157,7 +171,7 @@
  fn decode_with_workspace(
      workspace: &mut ServiceWorkspace,
      aperture: Aperture,
-@@ -715,6 +837,12 @@
+@@ -715,6 +844,12 @@
      driver.begin(aperture);
      workspace.primal.reset();
      workspace.primal.nodes.blossom_begin = graph::DEFECT_NODE_CAPACITY;
@@ -170,7 +184,7 @@
      if workspace.prepared != Some(key) {
          // Verify the accelerator and reset it, once per accelerator: every decode ends
          // with a reset, so a prepared accelerator is reset when the next decode starts.
-@@ -728,7 +856,7 @@
+@@ -728,7 +863,7 @@
                  driver.operations as u16,
              );
          }
@@ -179,7 +193,7 @@
              // The accumulator holds whatever earlier decodes left (a reset keeps it).
              workspace.dual.driver.driver.clear_accumulated_growth(true);
          }
-@@ -742,6 +870,7 @@
+@@ -742,6 +877,7 @@
          workspace.dual.driver.blossom_tracker.clear();
      }
  
@@ -187,14 +201,19 @@
      index = 0;
      while index < defect_count {
          let Some(vertex) = compact_vertex(workspace.defects[index]) else {
-@@ -767,7 +896,21 @@
+@@ -767,7 +903,26 @@
  
      let mut obstacle_count = 0u32;
      loop {
 +        let skip_final = !cfg!(oncore_no_skip_final)
-+            && bench_lever() & 8 != 0
++            && bench_lever() & (8 | 16) != 0
 +            && bench_no_growth(&workspace.primal, defect_count);
 +        if skip_final && unsafe { MICROBLOSSOM_BENCH_VERIFY } == 0 {
++            // Mask 16 skips only the readout reads and keeps the clear that the readout issues (lever 4, mask 8,
++            // skips both: the shot 157 difference).
++            if bench_lever() & 16 != 0 {
++                workspace.dual.driver.driver.clear_grown_posted();
++            }
 +            break;
 +        }
          let (obstacle, _) = workspace.dual.find_obstacle();
@@ -209,7 +228,7 @@
          if let Some(status) = workspace.dual.driver.driver.status() {
              return failed_cleanup(workspace, status, correction_edges);
          }
-@@ -797,6 +940,7 @@
+@@ -797,6 +952,7 @@
          obstacle_count += 1;
      }
  
@@ -217,7 +236,7 @@
      let mut matching_count = 0usize;
      let mut matching_invalid = false;
      workspace
-@@ -839,6 +983,7 @@
+@@ -839,6 +995,7 @@
              correction_edges,
          );
      }
@@ -225,7 +244,7 @@
      #[cfg(feature = "offloading")]
      {
          let primal_count = matching_count;
-@@ -862,6 +1007,7 @@
+@@ -862,6 +1019,7 @@
          );
      }
  
@@ -233,7 +252,7 @@
      let materialization = materialize_validated_correction(
          &mut workspace.materializer,
          &workspace.defects[..defect_count],
-@@ -875,8 +1021,9 @@
+@@ -875,8 +1033,9 @@
          }
      };
  
@@ -244,7 +263,7 @@
          && workspace.dual.driver.driver.grown_read >= CLEAR_ACCUMULATED_AT
      {
          // The total this decode read last carries into the next one (a reset keeps it).
-@@ -888,6 +1035,7 @@
+@@ -888,6 +1047,7 @@
          clear_edges(correction_edges);
          return outcome(status, 0, workspace.dual.driver.driver.operations as u16);
      }
