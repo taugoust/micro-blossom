@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Classify, parse and check one on-core run's log.
 #   oncore_report.sh ONCORE_DIR SET_DIR VARIANT
-#     ONCORE_DIR  the run's oncore directory (holds run.log, batches are described by SET_DIR/batches-VARIANT)
+#     ONCORE_DIR  the run's oncore directory (run.log; its batches/manifest.json describes the batches the run
+#                 packed, e.g. ONCORE_BATCH_SHOTS=256)
 #     SET_DIR     the set directory (graph.json, expected.txt, shots.bin, model-VARIANT.bin, batches-VARIANT/)
 #     VARIANT     plain | offloading
+# The batch manifest is ONCORE_DIR/batches/manifest.json when the run has one, else
+# SET_DIR/batches-VARIANT/manifest.json (the set's own batching).
 # Writes ONCORE_DIR/classify-VARIANT.json, parse-VARIANT.json, parse-VARIANT.log and log-counts-VARIANT.txt.
 # Exit 0 only if the parse passes (every mismatch logged and classified TIE or expected-status) and every batch's
 # LOG count equals its firmware mismatch count.
@@ -12,7 +15,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ $# -ne 3 ]; then echo "usage: $0 ONCORE_DIR SET_DIR plain|offloading" >&2; exit 2; fi
 R=$1; S=$2; V=$3
 case "$V" in plain|offloading) ;; *) echo "variant must be plain or offloading" >&2; exit 2 ;; esac
-MAN=$S/batches-$V/manifest.json
+MAN=$R/batches/manifest.json
+[ -f "$MAN" ] || MAN=$S/batches-$V/manifest.json
 python3 -I "$HERE/oncore_mismatch.py" "$R/run.log" "$MAN" "$S" --variant "$V" --out "$R/classify-$V.json" > "$R/classify-$V.log" 2>&1 \
   || { echo "classify failed: $R/classify-$V.log"; exit 1; }
 python3 -I "$HERE/oncore_parse.py" "$R/run.log" "$MAN" "$R/parse-$V.json" --mhz 737 --classify "$R/classify-$V.json" \
