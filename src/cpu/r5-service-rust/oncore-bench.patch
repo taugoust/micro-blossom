@@ -1,6 +1,6 @@
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
-@@ -307,11 +307,30 @@
+@@ -307,12 +307,31 @@
      }
  
      fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
@@ -9,33 +9,34 @@
 -        };
 -        let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
 -            return (CompactObstacle::None, 0);
-+        let (low, high) = if bench_lever() == 0 {
-+            let Some(low) = self.read64(MMIO_READOUT_LOW) else {
-+                return (CompactObstacle::None, 0);
-+            };
-+            let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
-+                return (CompactObstacle::None, 0);
-+            };
-+            (low, high)
++        // One read site serves both orders: lever 0 reads the low word then the high word (the production order);
++        // lever 1 reads the high word, and the low word only when the conflict branch below uses it (conflict_valid
++        // set and no growth limit). A word that is not read stays 0 and is not used.
++        let lever = bench_lever();
++        let order = if lever == 0 {
++            [MMIO_READOUT_LOW, MMIO_READOUT_HIGH]
 +        } else {
-+            let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
++            [MMIO_READOUT_HIGH, MMIO_READOUT_LOW]
+         };
++        let mut words = [0u64; 2];
++        let mut index = 0;
++        while index < 2 {
++            if index == 1 && lever != 0 {
++                let high = words[0];
++                if (high >> 32) as u8 == 0 || (high >> 40) as u8 != 0 {
++                    break;
++                }
++            }
++            let Some(word) = self.read64(order[index]) else {
 +                return (CompactObstacle::None, 0);
 +            };
-+            // The low word is read only by the conflict branch below: conflict_valid set and no growth limit.
-+            let conflict_valid = (high >> 32) as u8;
-+            let max_growable = (high >> 40) as u8;
-+            let low = if conflict_valid != 0 && max_growable == 0 {
-+                let Some(low) = self.read64(MMIO_READOUT_LOW) else {
-+                    return (CompactObstacle::None, 0);
-+                };
-+                low
-+            } else {
-+                0
-+            };
-+            (low, high)
-         };
++            words[index] = word;
++            index += 1;
++        }
++        let (low, high) = if lever == 0 { (words[0], words[1]) } else { (words[1], words[0]) };
          let grown = if KEEP_ACCUMULATED_GROWTH {
              // The accumulator is not cleared by a readout: this find's growth is its change since
+             // the previous readout. Its unwrapped total stays within CompactWeight::MAX, so the
 @@ -676,6 +695,49 @@
      }
  }

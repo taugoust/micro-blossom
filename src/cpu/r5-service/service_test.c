@@ -698,6 +698,16 @@ static void decode_semantic_case(const char *name, const uint16_t *defects,
     printf("MICROBLOSSOM_R5_PRODUCTION_TRACE graph=%s case=%s operations=%u reads=%u writes=%u correction_edges=%u weight=%u\n",
            MICROBLOSSOM_GRAPH_ID, name, (unsigned)operations, reads, writes,
            (unsigned)edge_count, (unsigned)minimum_weight);
+#if defined(MICROBLOSSOM_BENCH_HOST_TRACE)
+    {
+        size_t access;
+        for (access = 0u; access < mmio_trace_count; ++access) {
+            printf("MICROBLOSSOM_BENCH_HOST_MMIO case=%s index=%u %s offset=0x%03x value=0x%llx\n", name,
+                   (unsigned)access, mmio_trace[access].write ? "W" : "R", (unsigned)mmio_trace[access].offset,
+                   (unsigned long long)mmio_trace[access].value);
+        }
+    }
+#endif
 #if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
     {
         uint32_t checksum = 0u;

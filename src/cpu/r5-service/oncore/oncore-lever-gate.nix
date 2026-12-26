@@ -39,16 +39,16 @@ let
     '';
     RUSTFLAGS = "--cfg oncore_bench " + old.RUSTFLAGS;
   });
-  gate =
-    lever:
-    pkgs.runCommand "oncore-lever-gate-lever${toString lever}" { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
+  gateWith =
+    name: lever: extra:
+    pkgs.runCommand name { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
       identity_flags=""
       for index in $(seq 0 7); do
         identity_flags="$identity_flags -DCYT_PROVIDER_IDENTITY_WORD_$index=0"
       done
       cc -std=c11 -Wall -Wextra -Werror $identity_flags \
         -DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
-        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} \
+        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} ${extra} \
         -I${rustHeaders} \
         -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
         ${source}/service.c ${source}/service_test.c \
@@ -60,6 +60,9 @@ let
       mkdir -p $out
       cp service-test.log $out/
     '';
+  gate = lever: gateWith "oncore-lever-gate-lever${toString lever}" lever "";
+  # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
+  trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
 in
 pkgs.runCommand "oncore-lever-gate" { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
   mkdir -p $out
@@ -73,6 +76,7 @@ pkgs.runCommand "oncore-lever-gate" { nativeBuildInputs = [ pkgs.diffutils pkgs.
   cmp $out/shape0.txt $out/shape1.txt
   cp ${gate 0}/service-test.log $out/service-test-lever0.log
   cp ${gate 1}/service-test.log $out/service-test-lever1.log
+  cp ${trace}/service-test.log $out/mmio-trace-lever0.log
   echo "GATE PASS: six goldens pass at lever 0 and lever 1; correction edges identical; only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''
