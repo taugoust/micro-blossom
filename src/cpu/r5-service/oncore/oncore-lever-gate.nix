@@ -60,6 +60,9 @@ let
     16
     3
     19
+    4294967295
+    64
+    83
   ];
   gateWith =
     name: mask: extra:
@@ -157,6 +160,18 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever10.txt > $out/shape10.txt
   cmp $out/shape0.txt $out/shape10.txt
   cp ${gate 10}/service-test.log $out/service-test-lever10.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 12}/service-test.log > $out/edges-lever12.txt
+  cmp $out/edges-lever0.txt $out/edges-lever12.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 12}/service-test.log > $out/trace-lever12.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever12.txt > $out/shape12.txt
+  cmp $out/shape0.txt $out/shape12.txt
+  cp ${gate 12}/service-test.log $out/service-test-lever12.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 13}/service-test.log > $out/edges-lever13.txt
+  cmp $out/edges-lever0.txt $out/edges-lever13.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 13}/service-test.log > $out/trace-lever13.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever13.txt > $out/shape13.txt
+  cmp $out/shape0.txt $out/shape13.txt
+  cp ${gate 13}/service-test.log $out/service-test-lever13.log
   cp ${trace}/service-test.log $out/mmio-trace-lever0.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_SKIP' ${verify4}/service-test.log > $out/skip-verify-lever4.txt
   cat $out/skip-verify-lever4.txt
@@ -168,6 +183,6 @@ pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs
   grep -q 'violations=0$' $out/skip-verify-lever10.txt
   grep -q 'checks=[1-9]' $out/skip-verify-lever10.txt
   cp ${verify10}/service-test.log $out/service-test-verify-lever10.log
-  echo "GATE PASS: six goldens pass at lever 0 and levers 1-10; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
+  echo "GATE PASS: six goldens pass at lever 0 and levers 1-10 and 12-13; correction edges identical to lever 0; trace shapes identical; lever-4 and lever-10 skips report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
 ''

@@ -1,6 +1,6 @@
 --- a/src/primal_nodes.rs
 +++ b/src/primal_nodes.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,13 @@
  use core::ops::Range;
  use core::ptr;
  
@@ -8,11 +8,13 @@
 +/// writes, so the accelerator's write is followed by less of the decoder's own work before the next readout. The
 +/// writes are the same and in the same order; only the decoder's local state writes move around them.
 +pub static mut BENCH_DEFER_SPEED: bool = false;
++/// Bench lever 12 (feature 64, set by the decoder from the lever): `set_speed` does not write a speed the node already holds.
++pub static mut BENCH_SKIP_SAME_SPEED: bool = false;
 +
  pub struct PrimalNodes<const N: usize> {
      /// defect nodes starting from 0, blossom nodes starting from `blossom_begin`
      pub buffer: [Option<PrimalNode>; N],
-@@ -323,6 +328,9 @@
+@@ -323,16 +330,37 @@
          usu!(self.get_node(node_index).grow_state)
      }
  
@@ -22,7 +24,16 @@
      pub fn set_speed(
          &mut self,
          node_index: CompactNodeIndex,
-@@ -333,6 +341,18 @@
+         grow_state: CompactGrowState,
+         dual_module: &mut impl DualInterface,
+     ) {
++        // Bench lever 12 (feature 64): the accelerator already holds this speed for the node (its vertices were set to
++        // it, and only a set_speed, a set_blossom or an add of the node changes them, each of which leaves this state
++        // as the node's), so the write is not issued.
++        if unsafe { BENCH_SKIP_SAME_SPEED } && self.get_node(node_index).grow_state == Some(grow_state) {
++            return;
++        }
+         self.get_node_mut(node_index).grow_state = Some(grow_state);
          dual_module.set_speed(self.is_blossom(node_index), node_index, grow_state);
      }
  
@@ -41,7 +52,7 @@
      pub fn temporary_match(
          &mut self,
          dual_module: &mut impl DualInterface,
-@@ -345,8 +365,11 @@
+@@ -345,8 +373,11 @@
      ) {
          debug_assert!(self.get_node(node_1).is_outer_blossom(), "cannot match inner node");
          debug_assert!(self.get_node(node_2).is_outer_blossom(), "cannot match inner node");
@@ -55,7 +66,7 @@
          let primal_node_1 = self.get_node_mut(node_1);
          primal_node_1.remove_from_alternating_tree();
          primal_node_1.sibling = node_2.option();
-@@ -361,6 +384,9 @@
+@@ -361,6 +392,9 @@
          primal_node_2.link.through = vertex_2.option();
          primal_node_2.link.peer_touch = touch_1.option();
          primal_node_2.link.peer_through = vertex_1.option();
@@ -65,7 +76,7 @@
      }
  
      pub fn temporary_match_with_link(
-@@ -390,7 +416,10 @@
+@@ -390,7 +424,10 @@
          virtual_vertex: CompactVertexIndex,
      ) {
          debug_assert!(self.get_node(node).is_outer_blossom(), "cannot match inner node");
@@ -77,7 +88,7 @@
          let primal_node = self.get_node_mut(node);
          primal_node.remove_from_alternating_tree();
          primal_node.sibling.set_none();
-@@ -398,6 +427,9 @@
+@@ -398,6 +435,9 @@
          primal_node.link.through = vertex.option();
          primal_node.link.peer_touch.set_none();
          primal_node.link.peer_through = virtual_vertex.option();
