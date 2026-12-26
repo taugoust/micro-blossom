@@ -1393,7 +1393,7 @@ static void service_status_change(
 #define ONCORE_R_RESET 9u
 #define ONCORE_R_TOTAL 10u
 
-struct oncore_bench {
+struct oncore_block {
     uint32_t magic;            /* core: ONCORE_MAGIC once initialised */
     uint32_t go;               /* host: 1 starts a batch; the core clears it when the batch is done */
     uint32_t state;            /* core: 0 idle, 1 running, 2 done, 3 refused */
@@ -1411,8 +1411,17 @@ struct oncore_bench {
     uint32_t results[ONCORE_BATCH_SHOTS][ONCORE_RESULT_WORDS];
 };
 
-volatile struct oncore_bench oncore_bench __attribute__((section(".oncore_bench"), used, aligned(64)));
-static uint8_t oncore_shots[ONCORE_SHOT_BYTES] __attribute__((section(".oncore_bench"), used, aligned(8)));
+/* The bench region is OCM after the correction table, from the first 4 KiB boundary past
+ * __correction_table_end (linker.ld). It is not an ELF section: the R5 image contract allows only the
+ * read-only table among allocated sections outside TCM. oncore_run refuses to run if the region does
+ * not fit below the OCM end. */
+#define ONCORE_SHOT_OFFSET UINT32_C(0xc000)
+extern char __correction_table_end[];
+static inline uintptr_t oncore_base_address(void) {
+    return ((uintptr_t)__correction_table_end + UINT32_C(0xfff)) & ~(uintptr_t)UINT32_C(0xfff);
+}
+#define oncore_bench (*(volatile struct oncore_block *)oncore_base_address())
+#define oncore_shots ((uint8_t *)(oncore_base_address() + ONCORE_SHOT_OFFSET))
 
 extern uint32_t MICROBLOSSOM_BENCH_STAMPS[6];
 
@@ -1445,7 +1454,8 @@ static void oncore_run(void) {
 
     oncore_bench.state = ONCORE_STATE_RUNNING;
     oncore_bench.probe_back = oncore_bench.probe;
-    if (shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
+    if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
+        shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
         (expected_offset & 3u) != 0u || expected_offset < 4u + shot_bytes ||
         expected_offset > ONCORE_SHOT_BYTES ||

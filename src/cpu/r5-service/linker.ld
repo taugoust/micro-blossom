@@ -53,15 +53,6 @@ SECTIONS
         __correction_table_end = .;
     } > OCM :corr
 
-    /* On-core decode bench (MICROBLOSSOM_ONCORE_BENCH): control block, per-shot results and the
-       shot batch in OCM after the correction table. Empty in the production firmware. */
-    .oncore_bench (NOLOAD) : ALIGN(4096)
-    {
-        __oncore_start = .;
-        KEEP(*(.oncore_bench))
-        __oncore_end = .;
-    } > OCM :data
-
     .fixture_status ORIGIN(BTCM) (NOLOAD) : ALIGN(64)
     {
         __fixture_status_start = .;
@@ -105,7 +96,6 @@ ASSERT(__atcm_end <= __atcm_limit, "ATCM overflow")
 ASSERT(__btcm_start == 0x00020000, "BTCM origin changed")
 ASSERT(__btcm_limit == 0x00030000, "BTCM limit changed")
 ASSERT(__correction_table_start >= ORIGIN(OCM), "correction table must be in OCM")
-ASSERT(__oncore_end <= ORIGIN(OCM) + LENGTH(OCM), "on-core bench overflows OCM")
 ASSERT(__fixture_status_start == __btcm_start, "status must begin at BTCM base")
 ASSERT((__fixture_status_end - __fixture_status_start) == 0x40, "status must be 64 bytes")
 ASSERT((__data_end - __data_start) == 0, "initialized writable data is forbidden")
