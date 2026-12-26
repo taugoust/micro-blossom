@@ -2,9 +2,17 @@
 
 import lynxTypes::*;
 
+// The readout record stream is on for the readout-push image (MICROBLOSSOM_READOUT_RECORD).
+`ifdef MICROBLOSSOM_READOUT_RECORD
+localparam int MICROBLOSSOM_READOUT_RECORD_EN = 1;
+`else
+localparam int MICROBLOSSOM_READOUT_RECORD_EN = 0;
+`endif
+
 microblossom_coprocessor_application #(
     .DATA_W(AXI_DATA_BITS),
-    .ID_W($bits(axis_host_recv[0].tid))
+    .ID_W($bits(axis_host_recv[0].tid)),
+    .READOUT_RECORD(MICROBLOSSOM_READOUT_RECORD_EN)
 ) inst_microblossom_coprocessor_application (
     .aclk(aclk),
     .aresetn(aresetn),
@@ -53,7 +61,13 @@ microblossom_coprocessor_application #(
     .mmio_rdata(s_axi_coprocessor_mmio[0].rdata),
     .mmio_rresp(s_axi_coprocessor_mmio[0].rresp),
     .mmio_rvalid(s_axi_coprocessor_mmio[0].rvalid),
-    .mmio_rready(s_axi_coprocessor_mmio[0].rready)
+    .mmio_rready(s_axi_coprocessor_mmio[0].rready),
+    .coprocessor_record_valid(coprocessor_record_valid),
+    .coprocessor_record_ready(coprocessor_record_ready),
+    .coprocessor_record_data(coprocessor_record_data),
+    .coprocessor_record_address(coprocessor_record_address),
+    .coprocessor_record_event(coprocessor_record_event),
+    .coprocessor_record_event_result(coprocessor_record_event_result)
 );
 
 always_comb notify.tie_off_m();
