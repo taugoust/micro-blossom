@@ -743,6 +743,29 @@
             }
           );
 
+          # The circuit-level d=9 graph on the R5 coprocessor's offloading
+          # accelerator (`circuit-level-d9-offloading`): the same generator
+          # settings, with the A72 bus and window. Offloading pre-matches isolated
+          # defect pairs in hardware and the A72 completes them from the graph.
+          # maxDefects is the real vertex count (433 - 73 virtual = 360), below the
+          # primal module's limit of 2^10 / 2 nodes (vertexBits = log2Up(2 * 433)).
+          a72CircuitD9Offloading =
+            mkOverridableA72Accelerator "microblossom-a72-circuit-level-d9-offloading"
+              (
+                a72Accelerator
+                // {
+                  graphId = "circuit-level-d9-v1";
+                  graph = ./nix/fixtures/circuit-level-d9-v1-graph.json;
+                  supportOffloading = true;
+                  maxGrowablePipelineLatency = 2;
+                  injectRegisters = [
+                    "execute2"
+                    "update"
+                  ];
+                  maxDefects = 360;
+                }
+              );
+
           d3GoldenDecode = craneLib.mkCargoDerivation (
             hostCommonArgs
             // {
@@ -2291,6 +2314,11 @@
           };
           microblossom-a72-circuit-level-d9-sim-e2e = a72CircuitD9.simE2e;
           microblossom-a72-circuit-level-d9-accelerator-rtl = a72CircuitD9.rtl;
+          microblossom-a72-circuit-level-d9-offloading-vfpga-source = a72CircuitD9Offloading.vfpgaSource // {
+            accelerator = a72CircuitD9Offloading;
+          };
+          microblossom-a72-circuit-level-d9-offloading-sim-e2e = a72CircuitD9Offloading.simE2e;
+          microblossom-a72-circuit-level-d9-offloading-accelerator-rtl = a72CircuitD9Offloading.rtl;
           microblossom-d3-qshell-golden-decode = d3QshellGoldenDecode;
           microblossom-d3-graph = d3Fixture;
           microblossom-d3-rtl = d3Rtl;
@@ -2355,10 +2383,14 @@
           defaultAccelerator = self.packages.${system}.microblossom-a72-vfpga-source.accelerator;
           latticeSurgery = self.packages.${system}.microblossom-a72-lattice-surgery-vfpga-source.accelerator;
           circuitD9 = self.packages.${system}.microblossom-a72-circuit-level-d9-vfpga-source.accelerator;
+          circuitD9Offloading =
+            self.packages.${system}.microblossom-a72-circuit-level-d9-offloading-vfpga-source.accelerator;
         in
         {
           microblossom-a72-circuit-level-d9-direct-control-coyote-application =
             circuitD9.coyoteApplicationDirectControl;
+          microblossom-a72-circuit-level-d9-offloading-direct-control-coyote-application =
+            circuitD9Offloading.coyoteApplicationDirectControl;
           microblossom-a72-accelerator = defaultAccelerator;
           microblossom-a72-lattice-surgery = latticeSurgery;
           microblossom-a72-coyote-application = defaultAccelerator.coyoteApplication;
