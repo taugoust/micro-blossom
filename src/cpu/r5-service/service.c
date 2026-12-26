@@ -1349,6 +1349,181 @@ static void service_status_change(
     }
 }
 
+/* ---- On-core decode bench (MICROBLOSSOM_ONCORE_BENCH) ----
+ * The host preloads a batch of shots into the OCM bench region (oncore_shots) through the debugger,
+ * sets go = 1 and waits for state 2. The core decodes each shot of the batch once. The timed span is the
+ * call to the accelerator decode, microblossom_rust_service_decode_window, with the defects already
+ * parsed into the shot record: the request-packet checks of decode_request, the graph contract check and
+ * the response build are outside it. The Rust decoder stamps the PMU cycle counter at its phase
+ * boundaries (MICROBLOSSOM_BENCH_STAMPS, decoder.rs); the stamps give the phases of each decode. The
+ * correction output is checked against the expected CRC32 after the timed call, outside every span.
+ *
+ * Shot batch layout (OCM, shot buffer at oncore_shots):
+ *   shots: u16 n, then n u16 defect vertices (little-endian), padded to a multiple of 4 bytes;
+ *   at expected_offset: u32 count, then count u32 CRC32 values (IEEE, one per shot) over the correction
+ *   output as bytes: u16 correction count, then the correction edges as u16. */
+#if defined(MICROBLOSSOM_ONCORE_BENCH) && defined(MICROBLOSSOM_RUST_DECODER_LINKED) && \
+    defined(MICROBLOSSOM_RPU_DIRECT)
+#define ONCORE_AVAILABLE 1
+#define ONCORE_MAGIC UINT32_C(0x4f4e4342)
+#define ONCORE_BATCH_SHOTS 1024u
+#define ONCORE_SHOT_BYTES (96u * 1024u)
+#define ONCORE_RESULT_WORDS 11u
+#define ONCORE_STATE_IDLE 0u
+#define ONCORE_STATE_RUNNING 1u
+#define ONCORE_STATE_DONE 2u
+#define ONCORE_STATE_REFUSED 3u
+#define ONCORE_NO_BAD_SHOT UINT32_C(0xffffffff)
+
+/* Per-shot result words: status, operations, crc_ok (1 when the correction matches the expected CRC),
+ * crc (observed), then the PMU cycles of the phases: pre (entry to the add-defect stamp), solve (add-defect
+ * to the obstacle loop end), readout (matching readout), prematch (offloading pre-match completion),
+ * materialize (correction materialization), reset (final primal and dual reset), total (the whole call). */
+#define ONCORE_R_STATUS 0u
+#define ONCORE_R_OPERATIONS 1u
+#define ONCORE_R_CRC_OK 2u
+#define ONCORE_R_CRC 3u
+#define ONCORE_R_PRE 4u
+#define ONCORE_R_SOLVE 5u
+#define ONCORE_R_READOUT 6u
+#define ONCORE_R_PREMATCH 7u
+#define ONCORE_R_MATERIALIZE 8u
+#define ONCORE_R_RESET 9u
+#define ONCORE_R_TOTAL 10u
+
+struct oncore_bench {
+    uint32_t magic;            /* core: ONCORE_MAGIC once initialised */
+    uint32_t go;               /* host: 1 starts a batch; the core clears it when the batch is done */
+    uint32_t state;            /* core: 0 idle, 1 running, 2 done, 3 refused */
+    uint32_t shots;            /* host: shots in the batch (1..ONCORE_BATCH_SHOTS) */
+    uint32_t shot_bytes;       /* host: bytes of shot records, from oncore_shots[0] */
+    uint32_t expected_offset;  /* host: byte offset of the expected CRC table in oncore_shots */
+    uint32_t mismatches;       /* core: shots whose correction CRC differs from the expected one */
+    uint32_t status_failures;  /* core: shots whose decode status is not OK */
+    uint32_t first_bad;        /* core: first shot index that failed either check */
+    uint32_t probe;            /* host: a value written before the batch */
+    uint32_t probe_back;       /* core: copy of probe, written by the core (OCM write check) */
+    uint32_t pmu_start;        /* core: PMU cycle counter at the start of the batch */
+    uint32_t pmu_end;          /* core: PMU cycle counter at the end of the batch */
+    uint32_t reserved[3];
+    uint32_t results[ONCORE_BATCH_SHOTS][ONCORE_RESULT_WORDS];
+};
+
+volatile struct oncore_bench oncore_bench __attribute__((section(".oncore_bench"), used, aligned(64)));
+static uint8_t oncore_shots[ONCORE_SHOT_BYTES] __attribute__((section(".oncore_bench"), used, aligned(8)));
+
+extern uint32_t MICROBLOSSOM_BENCH_STAMPS[6];
+
+static uint32_t oncore_crc32_update(uint32_t crc, const uint8_t *bytes, size_t length) {
+    size_t i;
+    uint32_t bit;
+    for (i = 0u; i < length; ++i) {
+        crc ^= bytes[i];
+        for (bit = 0u; bit < 8u; ++bit) {
+            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & (0u - (crc & 1u)));
+        }
+    }
+    return crc;
+}
+
+static void oncore_refuse(void) {
+    oncore_bench.state = ONCORE_STATE_REFUSED;
+    oncore_bench.go = 0u;
+}
+
+static void oncore_run(void) {
+    const uint32_t shots = oncore_bench.shots;
+    const uint32_t shot_bytes = oncore_bench.shot_bytes;
+    const uint32_t expected_offset = oncore_bench.expected_offset;
+    uint32_t mismatches = 0u;
+    uint32_t status_failures = 0u;
+    uint32_t first_bad = ONCORE_NO_BAD_SHOT;
+    uint32_t i;
+    size_t offset = 0u;
+
+    oncore_bench.state = ONCORE_STATE_RUNNING;
+    oncore_bench.probe_back = oncore_bench.probe;
+    if (shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES ||
+        (expected_offset & 3u) != 0u || expected_offset > ONCORE_SHOT_BYTES ||
+        ONCORE_SHOT_BYTES - expected_offset < 4u + 4u * shots ||
+        load32(oncore_shots + expected_offset) != shots) {
+        oncore_refuse();
+        return;
+    }
+
+    oncore_bench.pmu_start = service_cycles();
+    for (i = 0u; i < shots; ++i) {
+        const uint8_t *shot = oncore_shots + offset;
+        const uint32_t count = load16(shot);
+        uint16_t edge_count = 0u;
+        uint16_t operations = 0u;
+        uint16_t status;
+        uint32_t expected;
+        uint32_t crc;
+        uint32_t start;
+        uint32_t end;
+        uint32_t *row = oncore_bench.results[i];
+        const uint32_t *stamps = MICROBLOSSOM_BENCH_STAMPS;
+        uint32_t k;
+
+        if (count > MICROBLOSSOM_MAX_DEFECTS || offset + 2u + 2u * count > shot_bytes) {
+            oncore_refuse();
+            return;
+        }
+        for (k = 0u; k < 6u; ++k) {
+            MICROBLOSSOM_BENCH_STAMPS[k] = 0u;
+        }
+        start = service_cycles();
+        status = microblossom_rust_service_decode_window(
+            RPU_ACCELERATOR_BASE, shot + 2u, (uint16_t)count, correction_edges,
+            MICROBLOSSOM_MAX_CORRECTION_EDGES, &edge_count, &operations);
+        end = service_cycles();
+
+        /* Outside the timed span from here on. */
+        expected = load32(oncore_shots + expected_offset + 4u + 4u * i);
+        if (edge_count > MICROBLOSSOM_MAX_CORRECTION_EDGES) {
+            edge_count = 0u;
+        }
+        crc = oncore_crc32_update(UINT32_C(0xffffffff), (const uint8_t *)&edge_count, 2u);
+        crc = oncore_crc32_update(crc, (const uint8_t *)correction_edges, 2u * (size_t)edge_count);
+        crc = ~crc;
+        for (k = 0u; k < (uint32_t)edge_count; ++k) {
+            correction_edges[k] = 0u;
+        }
+        if (status != MICROBLOSSOM_DECODE_OK) {
+            ++status_failures;
+            if (first_bad == ONCORE_NO_BAD_SHOT) {
+                first_bad = i;
+            }
+        }
+        row[ONCORE_R_STATUS] = status;
+        row[ONCORE_R_OPERATIONS] = operations;
+        row[ONCORE_R_CRC] = crc;
+        row[ONCORE_R_CRC_OK] = (crc == expected && status == MICROBLOSSOM_DECODE_OK) ? 1u : 0u;
+        if (row[ONCORE_R_CRC_OK] == 0u) {
+            ++mismatches;
+            if (first_bad == ONCORE_NO_BAD_SHOT) {
+                first_bad = i;
+            }
+        }
+        row[ONCORE_R_PRE] = stamps[0] - start;
+        row[ONCORE_R_SOLVE] = stamps[1] - stamps[0];
+        row[ONCORE_R_READOUT] = stamps[2] - stamps[1];
+        row[ONCORE_R_PREMATCH] = stamps[3] - stamps[2];
+        row[ONCORE_R_MATERIALIZE] = stamps[4] - stamps[3];
+        row[ONCORE_R_RESET] = stamps[5] - stamps[4];
+        row[ONCORE_R_TOTAL] = end - start;
+        offset += (2u + 2u * (size_t)count + 3u) & ~(size_t)3u;
+    }
+    oncore_bench.pmu_end = service_cycles();
+    oncore_bench.mismatches = mismatches;
+    oncore_bench.status_failures = status_failures;
+    oncore_bench.first_bad = first_bad;
+    oncore_bench.state = ONCORE_STATE_DONE;
+    oncore_bench.go = 0u;
+}
+#endif
+
 enum microblossom_service_step_result microblossom_service_step(
     struct microblossom_service_runtime *runtime,
     const struct cyt_provider_firmware_identity *firmware) {
@@ -1480,6 +1655,18 @@ enum microblossom_service_step_result microblossom_service_step(
         service_unbind(runtime);
         return MICROBLOSSOM_SERVICE_CONNECTION_CHANGED;
     }
+
+#if defined(ONCORE_AVAILABLE)
+    if (oncore_bench.magic != ONCORE_MAGIC) {
+        oncore_bench.go = 0u;
+        oncore_bench.state = ONCORE_STATE_IDLE;
+        oncore_bench.magic = ONCORE_MAGIC;
+    }
+    if (oncore_bench.go == 1u) {
+        oncore_run();
+        return MICROBLOSSOM_SERVICE_WAITING;
+    }
+#endif
 
     {
         struct cyt_provider_wait wait = {.polls_left = 0u};

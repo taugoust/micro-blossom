@@ -1764,6 +1764,7 @@
               linkMapOnly ? false,
               rpuDirect ? false,
               acceleratorVariant ? null,
+              oncoreBench ? false,
             }:
             let
               spec = graphSpecById specId;
@@ -1798,13 +1799,15 @@
                 rustArchiveSha256
                 linkMapOnly
                 rpuDirect
+                oncoreBench
                 graphEntry
                 offloading
                 ;
               # Firmware and application MMIO ABI identity: the graph, plus the
               # accelerator variant whose hardware flags the firmware accepts.
               abiId = if acceleratorVariant == null then spec.id else "${spec.id}-${acceleratorVariant}";
-              cargoFeatures = lib.optional offloading "offloading";
+              cargoFeatures =
+                lib.optional offloading "offloading" ++ lib.optional oncoreBench "bench";
               requestBeats = packetBeats requestPacketBytes;
               responseBeats = packetBeats responsePacketBytes;
               legacyCompatible = maxDefects != null || maxCorrectionEdges != null;
@@ -1856,6 +1859,16 @@
                 runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
                 rustService = true;
                 rustArchiveSha256 = "e256ae51971f3c37ccb8dbecbb82cbdf2e08d7e93645638b134b083c9ee7fc07";
+              })
+              (mkR5ServiceDefinition {
+                key = "circuit-level-d9-offloading-oncore";
+                specId = "circuit-level-d9";
+                acceleratorVariant = "offloading";
+                rpuDirect = true;
+                outputPrefix = "microblossom-circuit-level-d9-offloading-oncore";
+                runnerBinary = "microblossom_circuit_d9_offloading_coprocessor";
+                rustService = true;
+                oncoreBench = true;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -2530,6 +2543,7 @@
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
                 ]
                 ++ lib.optional definition.rpuDirect "RPU_DIRECT=1"
+                ++ lib.optional definition.oncoreBench "EXTRA_CFLAGS=-DMICROBLOSSOM_ONCORE_BENCH=1"
                 ++ lib.optional r5ProviderHasResume "PROVIDER_RESUME_EPOCH_SLVERR=1";
                 # The Arm R5 toolchain wrappers run inside the site's Xilinx shell.
                 extraAttrs = {
