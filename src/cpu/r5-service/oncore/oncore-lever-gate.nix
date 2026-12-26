@@ -68,22 +68,60 @@ let
       cp service-test.log $out/
     '';
   gate = lever: gateWith "oncore-lever-gate-lever${toString lever}" lever "";
+  # Lever 4 verify: the skipped readout is performed and must report no obstacle (MICROBLOSSOM_BENCH_VERIFY).
+  verify4 = gateWith "oncore-lever-verify-lever4" 4 "-DMICROBLOSSOM_BENCH_HOST_VERIFY=1";
   # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
   trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
+  # The levers compared with lever 0: the bitmask values (1 skip-low, 2 keep-growth, 4 skip-final, combinations).
+  levers = [ 1 2 4 5 6 7 ];
 in
 pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
   mkdir -p $out
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 0}/service-test.log > $out/edges-lever0.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 0}/service-test.log > $out/trace-lever0.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever0.txt > $out/shape0.txt
+  cp ${gate 0}/service-test.log $out/service-test-lever0.log
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 1}/service-test.log > $out/edges-lever1.txt
   cmp $out/edges-lever0.txt $out/edges-lever1.txt
-  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 0}/service-test.log > $out/trace-lever0.txt
   grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 1}/service-test.log > $out/trace-lever1.txt
-  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever0.txt > $out/shape0.txt
   sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever1.txt > $out/shape1.txt
   cmp $out/shape0.txt $out/shape1.txt
-  cp ${gate 0}/service-test.log $out/service-test-lever0.log
   cp ${gate 1}/service-test.log $out/service-test-lever1.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 2}/service-test.log > $out/edges-lever2.txt
+  cmp $out/edges-lever0.txt $out/edges-lever2.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 2}/service-test.log > $out/trace-lever2.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever2.txt > $out/shape2.txt
+  cmp $out/shape0.txt $out/shape2.txt
+  cp ${gate 2}/service-test.log $out/service-test-lever2.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 4}/service-test.log > $out/edges-lever4.txt
+  cmp $out/edges-lever0.txt $out/edges-lever4.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 4}/service-test.log > $out/trace-lever4.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever4.txt > $out/shape4.txt
+  cmp $out/shape0.txt $out/shape4.txt
+  cp ${gate 4}/service-test.log $out/service-test-lever4.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 5}/service-test.log > $out/edges-lever5.txt
+  cmp $out/edges-lever0.txt $out/edges-lever5.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 5}/service-test.log > $out/trace-lever5.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever5.txt > $out/shape5.txt
+  cmp $out/shape0.txt $out/shape5.txt
+  cp ${gate 5}/service-test.log $out/service-test-lever5.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 6}/service-test.log > $out/edges-lever6.txt
+  cmp $out/edges-lever0.txt $out/edges-lever6.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 6}/service-test.log > $out/trace-lever6.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever6.txt > $out/shape6.txt
+  cmp $out/shape0.txt $out/shape6.txt
+  cp ${gate 6}/service-test.log $out/service-test-lever6.log
+  grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 7}/service-test.log > $out/edges-lever7.txt
+  cmp $out/edges-lever0.txt $out/edges-lever7.txt
+  grep -h '^MICROBLOSSOM_R5_PRODUCTION_TRACE' ${gate 7}/service-test.log > $out/trace-lever7.txt
+  sed -E 's/ operations=[0-9]+ reads=[0-9]+ writes=[0-9]+//' $out/trace-lever7.txt > $out/shape7.txt
+  cmp $out/shape0.txt $out/shape7.txt
+  cp ${gate 7}/service-test.log $out/service-test-lever7.log
   cp ${trace}/service-test.log $out/mmio-trace-lever0.log
-  echo "GATE PASS: six goldens pass at lever 0 and lever 1; correction edges identical; only operation counts differ" > $out/RESULT.txt
+  grep -h '^MICROBLOSSOM_BENCH_HOST_SKIP' ${verify4}/service-test.log > $out/skip-verify-lever4.txt
+  cat $out/skip-verify-lever4.txt
+  grep -q 'violations=0$' $out/skip-verify-lever4.txt
+  grep -q 'checks=[1-9]' $out/skip-verify-lever4.txt
+  cp ${verify4}/service-test.log $out/service-test-verify-lever4.log
+  echo "GATE PASS: six goldens pass at levers 0 and ${toString (builtins.length levers)} other values; correction edges identical to lever 0; lever 4 skip points report no obstacle (verify); only operation counts differ" > $out/RESULT.txt
   cat $out/RESULT.txt
-''

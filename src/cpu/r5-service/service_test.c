@@ -16,6 +16,12 @@
  * with the bench readout lever set to MICROBLOSSOM_BENCH_HOST_LEVER. The semantic correction checks stay; the
  * production trace shape and operation counts are not checked, because the lever changes them on purpose. */
 extern uint32_t MICROBLOSSOM_BENCH_LEVER;
+extern uint32_t MICROBLOSSOM_BENCH_VERIFY;
+extern uint32_t MICROBLOSSOM_BENCH_SKIP_CHECKS;
+extern uint32_t MICROBLOSSOM_BENCH_SKIP_VIOLATIONS;
+#ifndef MICROBLOSSOM_BENCH_HOST_VERIFY
+#define MICROBLOSSOM_BENCH_HOST_VERIFY 0
+#endif
 #endif
 
 static unsigned reads;
@@ -1609,8 +1615,12 @@ int main(void) {
     test_provider_generation_and_metadata_bounds();
 #if defined(MICROBLOSSOM_BENCH_HOST_LEVER)
     MICROBLOSSOM_BENCH_LEVER = MICROBLOSSOM_BENCH_HOST_LEVER;
+    MICROBLOSSOM_BENCH_VERIFY = MICROBLOSSOM_BENCH_HOST_VERIFY;
     bench_host_goldens();
     printf("MICROBLOSSOM_BENCH_HOST_LEVER_PASS lever=%u\n", (unsigned)MICROBLOSSOM_BENCH_LEVER);
+    printf("MICROBLOSSOM_BENCH_HOST_SKIP lever=%u verify=%u checks=%u violations=%u\n",
+           (unsigned)MICROBLOSSOM_BENCH_LEVER, (unsigned)MICROBLOSSOM_BENCH_VERIFY,
+           (unsigned)MICROBLOSSOM_BENCH_SKIP_CHECKS, (unsigned)MICROBLOSSOM_BENCH_SKIP_VIOLATIONS);
     return 0;
 #endif
     test_decode_boundaries();

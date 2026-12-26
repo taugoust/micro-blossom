@@ -1,0 +1,84 @@
+--- a/src/rtl_cosim.rs
++++ b/src/rtl_cosim.rs
+@@ -206,6 +206,25 @@
+     None
+ }
+ 
++fn read_shots(path: &str, limit: usize) -> Vec<Vec<u16>> {
++    let bytes = std::fs::read(path).expect("shots file");
++    let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
++    let mut offset = 4usize;
++    let mut shots = Vec::new();
++    for _ in 0..count.min(limit) {
++        let n = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as usize;
++        let defects: Vec<u16> = (0..n)
++            .map(|k| {
++                let p = offset + 2 + 2 * k;
++                u16::from_le_bytes([bytes[p], bytes[p + 1]])
++            })
++            .collect();
++        offset += (2 + 2 * n + 3) & !3;
++        shots.push(defects);
++    }
++    shots
++}
++
+ fn random_syndromes(count: usize, rate: f64, seed: u64) -> Vec<Vec<u16>> {
+     let mut state = seed | 1;
+     let mut next = move || {
+@@ -242,6 +261,18 @@
+     let seed: u64 = required("MICROBLOSSOM_R5_COSIM_SEED").parse().unwrap();
+     let out = std::path::PathBuf::from(required("MICROBLOSSOM_R5_COSIM_OUT"));
+     std::fs::create_dir_all(&out).unwrap();
++    #[cfg(oncore_bench)]
++    unsafe {
++        // the bench lever and its verify mode for this run (see the bench decoder patch)
++        crate::decoder::MICROBLOSSOM_BENCH_LEVER = std::env::var("MICROBLOSSOM_BENCH_HOST_LEVER")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(0);
++        crate::decoder::MICROBLOSSOM_BENCH_VERIFY = std::env::var("MICROBLOSSOM_BENCH_VERIFY")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(0);
++    }
+     let support_offloading = config["supportOffloading"].as_bool().unwrap();
+     assert_eq!(support_offloading, cfg!(feature = "offloading"));
+ 
+@@ -322,6 +353,15 @@
+         .collect();
+     let corpus_len = syndromes.len();
+     syndromes.extend(random_syndromes(cases, rate, seed));
++    // A Stim shot set in the default format (shots.bin: u32 count, then per shot u16 n and n u16 defects, padded to
++    // 4 bytes), the first MICROBLOSSOM_R5_COSIM_SHOT_LIMIT shots.
++    if let Ok(path) = std::env::var("MICROBLOSSOM_R5_COSIM_SHOTS") {
++        let limit: usize = std::env::var("MICROBLOSSOM_R5_COSIM_SHOT_LIMIT")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(usize::MAX);
++        syndromes.extend(read_shots(&path, limit));
++    }
+ 
+     let mut log = std::fs::File::create(out.join("decodes.jsonl")).unwrap();
+     let (mut mismatches, mut identical, mut with_prematch, mut prematched_defects) =
+@@ -444,6 +484,20 @@
+     );
+     println!("{summary}");
+     std::fs::write(out.join("summary.txt"), format!("{summary}\n")).unwrap();
++    #[cfg(oncore_bench)]
++    unsafe {
++        println!(
++            "MICROBLOSSOM_BENCH_COSIM lever={} verify={} checks={} violations={} decodes={} mismatches={} reads={} writes={}",
++            crate::decoder::MICROBLOSSOM_BENCH_LEVER,
++            crate::decoder::MICROBLOSSOM_BENCH_VERIFY,
++            crate::decoder::MICROBLOSSOM_BENCH_SKIP_CHECKS,
++            crate::decoder::MICROBLOSSOM_BENCH_SKIP_VIOLATIONS,
++            syndromes.len(),
++            mismatches,
++            cosim.reads,
++            cosim.writes
++        );
++    }
+     assert_eq!(mismatches, 0);
+     if support_offloading {
+         assert!(with_prematch > 0, "no decode exercised pre-matching");
