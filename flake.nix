@@ -1184,6 +1184,8 @@
             spec: accelerator: fixture:
             let
               timing = graphTimingFor spec accelerator;
+              # empty unless the accelerator has the readout record stream (the default command text is unchanged)
+              readoutPushFlag = lib.optionalString (accelerator.supportReadoutPush or false) "--support-readout-push \\\n                  ";
             in
             pkgs.runCommand "microblossom-${graphVariantId spec accelerator}-rtl-v1"
               {
@@ -1213,10 +1215,9 @@
                   --conflict-channels 1 \
                   --clock-divide-by 2 \
                   ${lib.optionalString accelerator.supportOffloading "--support-offloading"} \
-                  ${lib.optionalString (
+                  ${readoutPushFlag}${lib.optionalString (
                     timing.injectedRegisters != [ ]
                   ) "--inject-registers ${lib.escapeShellArgs timing.injectedRegisters}"}
-                  ${lib.optionalString (accelerator.supportReadoutPush or false) "--support-readout-push"}
 
                 test -s "$TMPDIR/generated/MicroBlossomBus.v"
                 ${lib.optionalString accelerator.supportOffloading ''
