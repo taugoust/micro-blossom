@@ -1370,18 +1370,19 @@ static void service_status_change(
 #define ONCORE_MAGIC UINT32_C(0x4f4e4342)
 #define ONCORE_BATCH_SHOTS 1024u
 #define ONCORE_SHOT_BYTES (96u * 1024u)
-#define ONCORE_RESULT_WORDS 7u
+#define ONCORE_RESULT_WORDS 8u
 #define ONCORE_STATE_IDLE 0u
 #define ONCORE_STATE_RUNNING 1u
 #define ONCORE_STATE_DONE 2u
 #define ONCORE_STATE_REFUSED 3u
 #define ONCORE_NO_BAD_SHOT UINT32_C(0xffffffff)
 
-/* Per-shot result words (PMU cycles): pre (entry to the add-defect stamp), solve (add-defect to the obstacle
+/* Per-shot result words: PMU cycles of pre (entry to the add-defect stamp), solve (add-defect to the obstacle
  * loop end), readout (matching readout), prematch (offloading pre-match completion), materialize (correction
- * materialization), reset (final primal and dual reset), total (the whole call). The per-shot status and CRC
- * checks are not stored: a shot that fails either is counted in mismatches or status_failures and its
- * index is in first_bad. */
+ * materialization), reset (final primal and dual reset), total (the whole call); then operations, the
+ * accelerator operations of the decode (one per 64-bit window read and one per window write, as the Rust
+ * decoder counts them). The per-shot status and CRC checks are not stored: a shot that fails either is
+ * counted in mismatches or status_failures and its index is in first_bad. */
 #define ONCORE_R_PRE 0u
 #define ONCORE_R_SOLVE 1u
 #define ONCORE_R_READOUT 2u
@@ -1389,6 +1390,7 @@ static void service_status_change(
 #define ONCORE_R_MATERIALIZE 4u
 #define ONCORE_R_RESET 5u
 #define ONCORE_R_TOTAL 6u
+#define ONCORE_R_OPERATIONS 7u
 
 struct oncore_block {
     uint32_t magic;            /* core: ONCORE_MAGIC once initialised */
@@ -1520,6 +1522,7 @@ static void oncore_run(void) {
         row[ONCORE_R_MATERIALIZE] = stamps[4] - stamps[3];
         row[ONCORE_R_RESET] = stamps[5] - stamps[4];
         row[ONCORE_R_TOTAL] = end - start;
+        row[ONCORE_R_OPERATIONS] = operations;
         offset += (2u + 2u * (size_t)count + 3u) & ~(size_t)3u;
     }
     oncore_bench.pmu_end = service_cycles();

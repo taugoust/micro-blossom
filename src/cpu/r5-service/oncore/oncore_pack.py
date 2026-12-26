@@ -16,6 +16,8 @@ Commands:
   batches --set DIR [--max-shots 1024] [--max-bytes 98304] --out DIR
           split a set into batch files; writes manifest.json.
   crc     --golden GOLDEN.json       print the per-case CRC32 values (for the check).
+  smoke   --set SET [--shots 6] --out DIR  the first N shots as one batch (the smoke gate).
+  tcllist --manifest M --dir D         the xsdb batch list for oncore-run.tcl.in.
 """
 
 import argparse
@@ -147,6 +149,40 @@ def cmd_crc(args):
         print("%s crc32=%08x edges=%s" % (case["id"], correction_crc(case["edges"]), case["edges"]))
 
 
+def cmd_smoke(args):
+    """A smoke batch: the first N shots of the set, as one batch file and its manifest. It gates the
+    timed batches: its probe, CRCs and bound state are checked before any timing is read."""
+    data, records, crcs = read_set(args.set)
+    shots = min(args.shots, len(records))
+    if shots == 0:
+        sys.exit("smoke: the set is empty")
+    os.makedirs(args.out, exist_ok=True)
+    used = sum(record_bytes(records[k][1]) for k in range(shots))
+    body = data[4:4 + used]
+    batch = struct.pack("<I", shots) + body + struct.pack("<I", shots) + b"".join(
+        struct.pack("<I", crcs[k]) for k in range(shots))
+    name = "batch-0000.bin"
+    with open(os.path.join(args.out, name), "wb") as f:
+        f.write(batch)
+    manifest = {"batches": [{"file": name, "first_shot": 0, "shots": shots, "shot_bytes": used,
+                             "expected_offset": 4 + used, "bytes": len(batch)}],
+                "total_shots": shots}
+    with open(os.path.join(args.out, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=1)
+    print("SMOKE shots=%d out=%s" % (shots, args.out))
+
+
+def cmd_tcllist(args):
+    """The xsdb batch list: one {file shots shot_bytes expected_offset} item per batch."""
+    with open(args.manifest) as f:
+        manifest = json.load(f)
+    items = []
+    for b in manifest["batches"]:
+        items.append("{%s %d %d %d}" % (os.path.join(args.dir, b["file"]), b["shots"], b["shot_bytes"],
+                                        b["expected_offset"]))
+    print(" ".join(items))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -161,6 +197,15 @@ def main():
     b.add_argument("--max-bytes", type=int, default=BATCH_BYTES_MAX)
     b.add_argument("--out", required=True)
     b.set_defaults(func=cmd_batches)
+    sm = sub.add_parser("smoke")
+    sm.add_argument("--set", required=True)
+    sm.add_argument("--shots", type=int, default=6)
+    sm.add_argument("--out", required=True)
+    sm.set_defaults(func=cmd_smoke)
+    tl = sub.add_parser("tcllist")
+    tl.add_argument("--manifest", required=True)
+    tl.add_argument("--dir", required=True)
+    tl.set_defaults(func=cmd_tcllist)
     c = sub.add_parser("crc")
     c.add_argument("--golden", required=True)
     c.set_defaults(func=cmd_crc)

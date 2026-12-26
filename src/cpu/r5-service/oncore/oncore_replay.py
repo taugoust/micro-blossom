@@ -167,7 +167,7 @@ def main():
             if provider_log:
                 raise SystemExit(f"{name}: {len(provider_log)} provider accesses inside the bench call")
             ctl = struct.unpack("<16I", bytes(emu.uc.mem_read(control, 64)))
-            words = struct.unpack("<%dI" % (shots * 7), bytes(emu.uc.mem_read(results_base, shots * 28)))
+            words = struct.unpack("<%dI" % (shots * 8), bytes(emu.uc.mem_read(results_base, shots * 32)))
             log.write(
                 "BATCH %d state=%d shots=%d mismatches=%d status_failures=%d first_bad=%d "
                 "probe=%d probe_back=%d pmu_start=%d pmu_end=%d words=%s\n"
