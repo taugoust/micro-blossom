@@ -152,7 +152,7 @@
 +    unsafe { micro_blossom_nostd::primal_nodes::BENCH_DEFER_SPEED = bench_lever() & 4 != 0 };
 +    let keep_now = keep_growth();
 +    if !keep_now && unsafe { BENCH_KEPT_LAST } {
-+        workspace.dual.driver.driver.clear_accumulated_growth(false);
++        driver.clear_accumulated_growth(false);
 +    }
 +    unsafe { BENCH_KEPT_LAST = keep_now };
      if workspace.prepared != Some(key) {
