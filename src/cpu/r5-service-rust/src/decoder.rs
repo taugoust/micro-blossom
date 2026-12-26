@@ -40,6 +40,11 @@ const HARDWARE_FLAGS: u16 = (1 << 0)
         1 << 1
     } else {
         0
+    }
+    | if cfg!(feature = "readout-push") {
+        1 << 7
+    } else {
+        0
     };
 const HARDWARE_NUM_LAYERS: u8 = graph::NUM_LAYERS;
 
@@ -72,6 +77,28 @@ const UNBOUNDED_MAXIMUM_GROWTH: u16 = u16::MAX;
 const MMIO_MAXIMUM_GROWTH: u16 = 0x020;
 const MMIO_READOUT_LOW: u16 = 0x028;
 const MMIO_READOUT_HIGH: u16 = 0x030;
+
+/// Readout push: the record is four 64-bit words in the mailbox, the low readout word, the high
+/// readout word, the sequence and the check, in this order. The sequence is zeroed before each
+/// find and a record counts only when its sequence is non-zero and its check matches.
+#[cfg(feature = "readout-push")]
+const READOUT_RECORD_SEQUENCE_OFFSET: usize = 16;
+#[cfg(feature = "readout-push")]
+const READOUT_RECORD_CHECK_KEY: u64 = 0x9e37_79b9_7f4a_7c15;
+/// Bound on the polls of one record; a record that never arrives is an accelerator failure.
+#[cfg(feature = "readout-push")]
+const READOUT_RECORD_POLLS: u32 = 1 << 20;
+#[cfg(all(feature = "readout-push", feature = "offloading"))]
+compile_error!("the readout push is not built with offloading");
+#[cfg(feature = "readout-push")]
+static READOUT_MAILBOX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Sets the 32-byte, 8-byte aligned mailbox the readout records are read from. The platform
+/// sets it when the accelerator is bound; the co-simulation sets it to a host buffer.
+#[cfg(feature = "readout-push")]
+pub(crate) fn set_readout_mailbox(address: usize) {
+    READOUT_MAILBOX.store(address, Ordering::Release);
+}
 
 const MAX_PRIMAL_OBSTACLES: u32 = MAX_MMIO_OPERATIONS;
 
@@ -306,10 +333,60 @@ impl CallbackDriver {
         valid
     }
 
+    /// Issues a find and reads its record from the mailbox (readout push). The sequence word is
+    /// zeroed first, so a non-zero sequence can only come from this find.
+    #[cfg(feature = "readout-push")]
+    fn read_record(&mut self) -> Option<(u64, u64)> {
+        let mailbox = READOUT_MAILBOX.load(Ordering::Acquire);
+        if mailbox == 0 || mailbox % 8 != 0 {
+            self.fail(DriverFault::Accelerator);
+            return None;
+        }
+        let sequence_word = mailbox + READOUT_RECORD_SEQUENCE_OFFSET;
+        unsafe { core::ptr::write_volatile(sequence_word as *mut u64, 0) };
+        // the zeroing is ordered before the find's store
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "arm"))]
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if !self.write64(
+            MMIO_INSTRUCTION,
+            Instruction32::find_obstacle().0 as u64,
+            0xff,
+        ) {
+            return None;
+        }
+        let mut polls = 0u32;
+        loop {
+            let sequence = unsafe { core::ptr::read_volatile(sequence_word as *const u64) };
+            if sequence != 0 {
+                let low = unsafe { core::ptr::read_volatile(mailbox as *const u64) };
+                let high = unsafe { core::ptr::read_volatile((mailbox + 8) as *const u64) };
+                let check = unsafe { core::ptr::read_volatile((mailbox + 24) as *const u64) };
+                if check == low ^ high ^ sequence ^ READOUT_RECORD_CHECK_KEY {
+                    return Some((low, high));
+                }
+            }
+            polls += 1;
+            if polls >= READOUT_RECORD_POLLS {
+                self.fail(DriverFault::Accelerator);
+                return None;
+            }
+        }
+    }
+
     fn read_obstacle(&mut self) -> (CompactObstacle, CompactWeight) {
+        #[cfg(feature = "readout-push")]
+        let Some((low, high)) = self.read_record() else {
+            return (CompactObstacle::None, 0);
+        };
+        #[cfg(not(feature = "readout-push"))]
         let Some(low) = self.read64(MMIO_READOUT_LOW) else {
             return (CompactObstacle::None, 0);
         };
+        #[cfg(not(feature = "readout-push"))]
         let Some(high) = self.read64(MMIO_READOUT_HIGH) else {
             return (CompactObstacle::None, 0);
         };

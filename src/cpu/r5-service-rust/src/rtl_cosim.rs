@@ -22,6 +22,9 @@
 
 use super::*;
 use fusion_blossom::mwpm_solver::{PrimalDualSolver, SolverSerial};
+use micro_blossom_nostd::instruction::Instruction32;
+#[cfg(feature = "readout-push")]
+use crate::decoder::set_readout_mailbox;
 use fusion_blossom::util::{EdgeIndex, SolverInitializer, SyndromePattern, VertexIndex, Weight};
 use micro_blossom::resources::MicroBlossomSingle;
 use micro_blossom::simulation_tcp_client::{
@@ -43,6 +46,15 @@ struct Cosim {
     failed: Option<String>,
     reads: u64,
     writes: u64,
+    /// readout push: the mailbox (32 bytes) that each find's record is copied to, 0 when unused
+    mailbox: usize,
+    /// readout push: each find's record is fetched from the simulated readout stream
+    readout_push: bool,
+    records: u64,
+}
+
+fn find_instruction() -> u64 {
+    Instruction32::find_obstacle().0 as u64
 }
 
 fn native(offset: u16) -> Option<u64> {
@@ -87,13 +99,59 @@ impl Cosim {
                 .map_err(|error| format!("bad pre-matching report {line:?}: {error}"))?;
             self.pre_matchings.push(report);
         }
+        let finds = self.readout_push && offset == INSTRUCTION_OFFSET && value == find_instruction();
         let value = if bytes == 8 { value } else { value & 0xffff };
         self.client
             .write_line(format!("write({bytes}, {address}, {value})"))
             .map_err(|error| format!("simulated write failed: {error}"))?;
         self.writes += 1;
+        if finds {
+            self.fill_record()?;
+        }
         Ok(())
     }
+
+    /// Copies the next record of the simulated readout stream to the mailbox, as the platform
+    /// writes it: low, high, sequence, check (four 64-bit words, little-endian).
+    fn fill_record(&mut self) -> Result<(), String> {
+        let line = self
+            .client
+            .read_line("readout_record()".to_string())
+            .map_err(|error| format!("readout record query failed: {error}"))?;
+        let words: Vec<u64> = line
+            .split_whitespace()
+            .map(|word| word.parse::<u64>())
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("bad readout record {line:?}: {error}"))?;
+        if words.len() != 4 {
+            return Err(format!("readout record has {} words: {line:?}", words.len()));
+        }
+        for (index, word) in words.iter().enumerate() {
+            unsafe { std::ptr::write_volatile((self.mailbox + 8 * index) as *mut u64, *word) };
+        }
+        self.records += 1;
+        Ok(())
+    }
+}
+
+/// The Stim syndromes of a `cases.defects` file: each shot is its defect vertices, u32 little-endian,
+/// terminated by 0xffffffff.
+fn stim_syndromes(path: &str, limit: usize) -> Vec<Vec<u16>> {
+    let bytes = std::fs::read(path).expect("syndrome file");
+    let mut shots = Vec::new();
+    let mut current = Vec::new();
+    for word in bytes.chunks_exact(4) {
+        let value = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        if value == u32::MAX {
+            shots.push(std::mem::take(&mut current));
+            if shots.len() == limit {
+                break;
+            }
+        } else {
+            current.push(value as u16);
+        }
+    }
+    shots
 }
 
 unsafe extern "C" fn read_callback(context: *mut c_void, offset: u16, value: *mut u64) -> u16 {
@@ -268,6 +326,11 @@ fn rtl_cosimulation() {
         "max_growable_pipeline_latency": config["maxGrowablePipelineLatency"],
     }))
     .unwrap();
+    let readout_push = cfg!(feature = "readout-push");
+    if readout_push {
+        // the simulated accelerator elaborates its readout record stream (the host reads this)
+        std::env::set_var("MICROBLOSSOM_SIM_READOUT_PUSH", "1");
+    }
     let name = format!("r5cosim{}", std::process::id());
     let client = SimulationTcpClient::new(
         "MicroBlossomHost",
@@ -302,13 +365,27 @@ fn rtl_cosimulation() {
     }
     println!("MICROBLOSSOM_R5_COSIM_RTL_PARITY identical rtl={rtl_path}");
 
+    // the mailbox the readout records are copied to (four 64-bit words, 8-byte aligned)
+    let mut mailbox = Box::new([0u64; 4]);
+    let mailbox_address = mailbox.as_mut_ptr() as usize;
     let mut cosim = Box::new(Cosim {
         client,
         pre_matchings: vec![],
         failed: None,
         reads: 0,
         writes: 0,
+        mailbox: if readout_push { mailbox_address } else { 0 },
+        readout_push,
+        records: 0,
     });
+    if readout_push {
+        #[cfg(feature = "readout-push")]
+        set_readout_mailbox(mailbox_address);
+        // readout enable: context 0, subaddress 48, bit 0
+        if let Err(error) = cosim.client.write_line("write(8, 131120, 1)".to_string()) {
+            panic!("readout push enable failed: {error}");
+        }
+    }
     let mmio = MicroblossomRustMmio {
         context: (&mut *cosim as *mut Cosim).cast(),
         read64: Some(read_callback),
@@ -321,7 +398,16 @@ fn rtl_cosimulation() {
         .map(|case| case.defects.to_vec())
         .collect();
     let corpus_len = syndromes.len();
-    syndromes.extend(random_syndromes(cases, rate, seed));
+    if let Ok(path) = std::env::var("MICROBLOSSOM_R5_COSIM_DEFECTS") {
+        let limit = std::env::var("MICROBLOSSOM_R5_COSIM_LIMIT")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(usize::MAX);
+        syndromes.extend(stim_syndromes(&path, limit));
+    } else {
+        syndromes.extend(random_syndromes(cases, rate, seed));
+    }
+    let random_count = syndromes.len() - corpus_len;
 
     let mut log = std::fs::File::create(out.join("decodes.jsonl")).unwrap();
     let (mut mismatches, mut identical, mut with_prematch, mut prematched_defects) =
@@ -329,6 +415,7 @@ fn rtl_cosimulation() {
     // the software model the hosted service and the golden corpus use
     let mut model = crate::callback_oracle::SoftwareAccelerator::new();
     let mut model_identical = 0usize;
+    let mut corpus_identical = 0usize;
     for (index, defects) in syndromes.iter().enumerate() {
         let _guard = test_decode_guard();
         let encoded: Vec<u8> = defects.iter().flat_map(|d| d.to_le_bytes()).collect();
@@ -362,10 +449,15 @@ fn rtl_cosimulation() {
         let recovered: BTreeSet<Pair> = BTreeSet::new();
         let (model_status, model_corrections, model_operations) =
             crate::callback_oracle::decode_locked(&mut model, defects);
+        // with the readout push the decoder's operations differ from the model's by design (the
+        // two readout loads become one find store), so only the status and the corrections compare
         let model_same = model_status == status
             && model_corrections == corrections
-            && model_operations == operations;
+            && (readout_push || model_operations == operations);
         model_identical += usize::from(model_same);
+        if index < corpus_len && model_status == status && model_corrections == corrections {
+            corpus_identical += 1;
+        }
         drop(_guard);
 
         let typed: Vec<EdgeIndex> = corrections.iter().map(|&e| e as EdgeIndex).collect();
@@ -433,12 +525,14 @@ fn rtl_cosimulation() {
         }
     }
     let summary = format!(
-        "MICROBLOSSOM_R5_COSIM graph={} offloading={} decodes={} corpus={corpus_len} random={cases} \
+        "MICROBLOSSOM_R5_COSIM graph={} offloading={} decodes={} corpus={corpus_len} random={random_count} \
          rate={rate} seed={seed} mismatches={mismatches} identical={identical} with_prematch={with_prematch} \
-         prematched_defects={prematched_defects} model_identical={model_identical} reads={} writes={}",
+         prematched_defects={prematched_defects} model_identical={model_identical} golden_identical={corpus_identical} \
+         readout_push={readout_push} records={} reads={} writes={}",
         graph::GRAPH_ID,
         support_offloading,
         syndromes.len(),
+        cosim.records,
         cosim.reads,
         cosim.writes
     );

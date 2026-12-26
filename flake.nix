@@ -1031,6 +1031,28 @@
             offloaderNum = 0;
             extraInjectRegisters = [ ];
           };
+          # The accelerator with the readout record stream (MicroBlossomBus `supportReadoutPush`).
+          readoutPushAccelerator = defaultGraphAccelerator // {
+            id = "readout-push";
+            supportReadoutPush = true;
+          };
+          # Local validation only: a Stim `cases.defects` file, read from the environment (needs --impure).
+          stimSyndromes =
+            let
+              path = builtins.getEnv "MICROBLOSSOM_R5_STIM_DEFECTS";
+            in
+            if path == "" then
+              null
+            else
+              builtins.path {
+                path = /. + lib.removePrefix "/" path;
+                name = "microblossom-stim-cases-defects";
+              };
+          stimLimit =
+            let
+              value = builtins.getEnv "MICROBLOSSOM_R5_STIM_LIMIT";
+            in
+            if value == "" then 2000 else lib.toInt value;
           graphVariantId =
             spec: accelerator: if accelerator.id == null then spec.id else "${spec.id}-${accelerator.id}";
           graphTiming = spec: graphTimingFor spec defaultGraphAccelerator;
@@ -1194,6 +1216,7 @@
                   ${lib.optionalString (
                     timing.injectedRegisters != [ ]
                   ) "--inject-registers ${lib.escapeShellArgs timing.injectedRegisters}"}
+                  ${lib.optionalString (accelerator.supportReadoutPush or false) "--support-readout-push"}
 
                 test -s "$TMPDIR/generated/MicroBlossomBus.v"
                 ${lib.optionalString accelerator.supportOffloading ''
@@ -1361,6 +1384,7 @@
             let
               fixture = mkGraphFixture spec;
               rtl = mkGraphRtl spec fixture;
+              rtlReadoutPush = mkGraphRtlFor spec readoutPushAccelerator fixture;
               core = mkGraphQshellCore spec rtl;
               hwSource = mkGraphQshellAppHwSource spec core;
               hostDrivenHwSource = mkGraphHostDrivenHwSource spec core;
@@ -1398,6 +1422,7 @@
                 core
                 hwSource
                 hostDrivenHwSource
+                rtlReadoutPush
                 ;
               apps = {
                 u280 = mkApp "u280";
@@ -3310,6 +3335,10 @@
               rtlCosim = mkR5RtlCosim {
                 inherit service graphEntry outputPrefix;
               };
+              rtlCosimReadoutPush = mkR5RtlCosim {
+                inherit service graphEntry outputPrefix;
+                readoutPush = true;
+              };
               inherit
                 outputPrefix
                 graphEntry
@@ -3328,6 +3357,7 @@
               service,
               graphEntry,
               outputPrefix,
+              readoutPush ? false,
             }:
             let
               inherit (service) spec;
@@ -3340,13 +3370,15 @@
                 injectRegisters = timing.injectedRegisters;
                 inherit (accelerator) supportOffloading;
               };
+              cosimFeatures = service.cargoFeatures ++ lib.optional readoutPush "readout-push";
               featureArgs = lib.optionalString (
-                service.cargoFeatures != [ ]
-              ) " --features ${lib.concatStringsSep "," service.cargoFeatures}";
+                cosimFeatures != [ ]
+              ) " --features ${lib.concatStringsSep "," cosimFeatures}";
+              rtlDerivation = if readoutPush then graphEntry.rtlReadoutPush else graphEntry.rtl;
             in
             assert accelerator.supportOffloading == service.offloading;
             craneLib.mkCargoDerivation {
-              pname = "${outputPrefix}-r5-rtl-cosim";
+              pname = "${outputPrefix}-r5-rtl-cosim${lib.optionalString readoutPush "-readout-push"}";
               version = "0.1.0";
               src = r5RustSource;
               cargoLock = ./src/cpu/r5-service-rust/Cargo.lock;
@@ -3377,12 +3409,16 @@
                 export MICROBLOSSOM_JAVA_HEAP=16G
                 export NO_WAVEFORM=1 NO_DEBUGGER_FILES=1
                 export MICROBLOSSOM_R5_COSIM_GRAPH=${graphEntry.fixture}/share/microblossom/fixtures/${spec.id}-v1/graph.json
-                export MICROBLOSSOM_R5_COSIM_RTL=${graphEntry.rtl}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v
+                export MICROBLOSSOM_R5_COSIM_RTL=${rtlDerivation}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v
                 export MICROBLOSSOM_R5_COSIM_CONFIG='${builtins.toJSON cosimConfig}'
                 export MICROBLOSSOM_R5_COSIM_CASES=${if isD3 then "1000" else "300"}
                 export MICROBLOSSOM_R5_COSIM_RATE=${if isD3 then "0.03" else "0.003"}
                 export MICROBLOSSOM_R5_COSIM_SEED=${if isD3 then "3" else "9"}
                 export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-out"
+                ${lib.optionalString (readoutPush && stimSyndromes != null) ''
+                  export MICROBLOSSOM_R5_COSIM_DEFECTS=${stimSyndromes}
+                  export MICROBLOSSOM_R5_COSIM_LIMIT=${toString stimLimit}
+                ''}
                 mkdir -p "$MICROBLOSSOM_SIM_WORKDIR"
                 cargo test --profile release --locked --lib${featureArgs} rtl_cosim -- \
                   --ignored --nocapture 2>&1 | tee cosim.log
@@ -3395,7 +3431,7 @@
                 cp cosim.log "$out/"
                 cp -R "$TMPDIR/cosim-out"/. "$out/"
                 printf '%s\n' '${builtins.toJSON cosimConfig}' > "$out/accelerator-config.json"
-                sha256sum ${graphEntry.rtl}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v \
+                sha256sum ${rtlDerivation}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v \
                   > "$out/rtl.sha256"
                 verilator --version > "$out/verilator-version.txt"
               '';
@@ -3583,6 +3619,7 @@
               "${prefix}-v80-r5-app-routed" = service.application.coyoteTwoStage.stages.routed;
               "${prefix}-v80-r5-firmware" = service.firmware;
               "${prefix}-r5-rtl-cosim" = service.rtlCosim;
+              "${prefix}-r5-rtl-cosim-readout-push" = service.rtlCosimReadoutPush;
             }
           ) { } (lib.attrValues circuitR5Applications);
 

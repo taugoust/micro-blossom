@@ -14,6 +14,9 @@ crate-type = ["staticlib"]
 [features]
 default = []
 offloading = []
+# Readout push: the find's obstacle comes from a mailbox record the accelerator's stream writes,
+# not from two readout loads. The accelerator must report the push flag (hardware bit 7).
+readout-push = []
 service-model = ["dep:fusion-blossom", "dep:micro-blossom"]
 
 [dependencies]
