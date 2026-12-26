@@ -9,12 +9,19 @@
 # correction checks. The gate fails unless both pass, every golden's correction edges are identical between the
 # two levers (edges_sum, a position-weighted checksum of the output), and the lever changes only the operation
 # counts. The output directory holds both logs and the per-golden operation counts.
-{ repo, system ? builtins.currentSystem }:
+{
+  repo,
+  system ? builtins.currentSystem,
+  # false: the plain d9 model; true: the offloading d9 model (MICROBLOSSOM_OFFLOADING)
+  offloading ? false,
+}:
 let
   flake = builtins.getFlake "git+file://${repo}";
   packages = flake.packages.${system};
   pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
-  prefix = "microblossom-circuit-level-d9";
+  prefix = if offloading then "microblossom-circuit-level-d9-offloading" else "microblossom-circuit-level-d9";
+  offloadingFlags = if offloading then " -DMICROBLOSSOM_OFFLOADING=1" else "";
+  outName = if offloading then "oncore-lever-gate-offloading" else "oncore-lever-gate";
   # The C sources of the service model test (this worktree) with the Coyote provider headers of the pinned input.
   # The production source package is not used: it bundles the armv7r archive, which a host gate does not need.
   coyoteProvider = flake.inputs."coyote-r5-service-provider";
@@ -48,7 +55,7 @@ let
       done
       cc -std=c11 -Wall -Wextra -Werror $identity_flags \
         -DMICROBLOSSOM_RUST_DECODER_LINKED=1 -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
-        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever} ${extra} \
+        -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_BENCH_HOST_LEVER=${toString lever}${offloadingFlags} ${extra} \
         -I${rustHeaders} \
         -I${source}/coyote/sw/firmware/coprocessor -I${source} -I${contractRoot} \
         ${source}/service.c ${source}/service_test.c \
@@ -64,7 +71,7 @@ let
   # The window accesses of each golden at lever 0 (printed by the host test under MICROBLOSSOM_BENCH_HOST_TRACE).
   trace = gateWith "oncore-lever-trace" 0 "-DMICROBLOSSOM_BENCH_HOST_TRACE=1";
 in
-pkgs.runCommand "oncore-lever-gate" { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
+pkgs.runCommand outName { nativeBuildInputs = [ pkgs.diffutils pkgs.gnugrep pkgs.gnused ]; } ''
   mkdir -p $out
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 0}/service-test.log > $out/edges-lever0.txt
   grep -h '^MICROBLOSSOM_BENCH_HOST_EDGES' ${gate 1}/service-test.log > $out/edges-lever1.txt
