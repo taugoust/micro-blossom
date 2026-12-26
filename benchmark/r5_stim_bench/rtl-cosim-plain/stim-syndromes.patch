@@ -1,0 +1,35 @@
+--- a/src/cpu/r5-service-rust/src/rtl_cosim.rs
++++ b/src/cpu/r5-service-rust/src/rtl_cosim.rs
+@@ -322,6 +322,23 @@
+         .collect();
+     let corpus_len = syndromes.len();
+     syndromes.extend(random_syndromes(cases, rate, seed));
++    // MICROBLOSSOM_R5_COSIM_SYNDROMES=<file>: extra syndromes in the cases.defects format (u32 LE
++    // vertex indices, each syndrome ends in 0xffffffff), decoded after the random ones (kind "stim").
++    let stim_start = syndromes.len();
++    if let Ok(path) = std::env::var("MICROBLOSSOM_R5_COSIM_SYNDROMES") {
++        let bytes = std::fs::read(&path).unwrap();
++        assert_eq!(bytes.len() % 4, 0, "{path} is not a sequence of u32 words");
++        let mut current: Vec<u16> = vec![];
++        for chunk in bytes.chunks_exact(4) {
++            let word = u32::from_le_bytes(chunk.try_into().unwrap());
++            if word == u32::MAX {
++                syndromes.push(std::mem::take(&mut current));
++            } else {
++                current.push(word as u16);
++            }
++        }
++        assert!(current.is_empty(), "{path} ends without a syndrome terminator");
++    }
+ 
+     let mut log = std::fs::File::create(out.join("decodes.jsonl")).unwrap();
+     let (mut mismatches, mut identical, mut with_prematch, mut prematched_defects) =
+@@ -406,7 +423,7 @@
+             "{}",
+             serde_json::json!({
+                 "index": index,
+-                "kind": if index < corpus_len { "corpus" } else { "random" },
++                "kind": if index < corpus_len { "corpus" } else if index >= stim_start { "stim" } else { "random" },
+                 "defects": defects,
+                 "status": status,
+                 "corrections": corrections,
