@@ -2569,7 +2569,7 @@
                   identity_flags="$identity_flags -DCYT_PROVIDER_IDENTITY_WORD_$index=0"
                 done
                 mkdir -p "$out/bin"
-                cc -std=c11 -O2 -Wall -Wextra -Werror $identity_flags \
+                cc -std=gnu11 -O2 -Wall -Wextra -Werror $identity_flags \
                   -DMICROBLOSSOM_RUST_DECODER_LINKED=1 \
                   -DMICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED=1 \
                   -DMICROBLOSSOM_SERVICE_MODEL=1 -DMICROBLOSSOM_WINDOW_SERVICE=1 \
@@ -2580,6 +2580,57 @@
                   ${r5RustServiceModelLibraries.${name}}/lib/libmicroblossom_r5_service.a \
                   -lpthread -ldl -lm -o "$out/bin/microblossom-window-peer"
               ''
+          ) (lib.filterAttrs (_name: definition: definition.windowService) r5ServiceDefinitions);
+          # The same hosted window service with the generated accelerator RTL in Verilator
+          # (window_peer.c, MICROBLOSSOM_WINDOW_PEER_RTL). MICROBLOSSOM_SIM_WORKDIR must name a
+          # writable directory.
+          windowServiceRtlPeers = lib.mapAttrs (
+            name: definition:
+            let
+              spec = definition.spec;
+              timing = graphTiming spec;
+              entry = graphMatrix.${spec.id};
+              config = pkgs.writeText "${definition.outputPrefix}-rtl-simulation-config" ''
+                with_waveform = false
+                dump_debugger_files = false
+                bus_type = "Axi4"
+                use_64_bus = true
+                context_depth = 1
+                broadcast_delay = ${toString timing.broadcastDelay}
+                convergecast_delay = ${toString timing.convergecastDelay}
+                conflict_channels = 1
+                hard_code_weights = true
+                support_add_defect_vertex = true
+                support_offloading = false
+                support_layer_fusion = false
+                support_load_stall_emulator = false
+                inject_registers = ${builtins.toJSON timing.injectedRegisters}
+                clock_divide_by = 2.0
+                max_growable_pipeline_latency = ${toString timing.maxGrowablePipelineLatency}
+              '';
+            in
+            pkgs.writeShellApplication {
+              name = "microblossom-window-rtl-peer";
+              runtimeInputs = [
+                pkgs.jdk11
+                pkgs.gnumake
+                pkgs.stdenv.cc
+                pkgs.coreutils
+                verilator_5_014
+              ];
+              text = ''
+                : "''${MICROBLOSSOM_SIM_WORKDIR:?a writable simulator work directory}"
+                export JAVA=${pkgs.jdk11}/bin/java
+                export MICROBLOSSOM_SCALA_JAR=${microblossomScala}/share/java/microblossom.jar
+                export MICROBLOSSOM_JAVA_HEAP="''${MICROBLOSSOM_JAVA_HEAP:-16G}"
+                export NO_WAVEFORM=1 NO_DEBUGGER_FILES=1
+                export MICROBLOSSOM_RTL_GRAPH=${entry.fixture}/share/microblossom/fixtures/${spec.id}-v1/graph.json
+                export MICROBLOSSOM_RTL_CONFIG=${config}
+                export MICROBLOSSOM_RTL_GENERATED=${entry.rtl}/share/microblossom/rtl/${spec.id}-v1/MicroBlossomBus.v
+                export MICROBLOSSOM_WINDOW_PEER_RTL=1
+                exec ${windowServicePeers.${name}}/bin/microblossom-window-peer "$@"
+              '';
+            }
           ) (lib.filterAttrs (_name: definition: definition.windowService) r5ServiceDefinitions);
           d15MapProbe = r5FirmwareEntries."circuit-level-d15-map-probe";
           d15R5LinkMapExperiment =
@@ -3399,6 +3450,10 @@
           microblossom-graph-tools = microblossomGraphTools;
           microblossom-stim-window-d5-window-peer = windowServicePeers."stim-window-d5";
           microblossom-stim-whole-d5-window-peer = windowServicePeers."stim-whole-d5";
+          microblossom-stim-window-d5-window-rtl-peer = windowServiceRtlPeers."stim-window-d5";
+          microblossom-stim-whole-d5-window-rtl-peer = windowServiceRtlPeers."stim-whole-d5";
+          microblossom-stim-window-d5-rtl = graphMatrix."stim-window-d5".rtl;
+          microblossom-stim-whole-d5-rtl = graphMatrix."stim-whole-d5".rtl;
           microblossom-stim-window-d5-r5-service-firmware = r5FirmwareEntries."stim-window-d5".firmware;
           microblossom-stim-whole-d5-r5-service-firmware = r5FirmwareEntries."stim-whole-d5".firmware;
           microblossom-scala = microblossomScala;

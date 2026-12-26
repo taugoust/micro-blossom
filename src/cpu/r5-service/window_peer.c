@@ -10,17 +10,30 @@
  *
  * With MICROBLOSSOM_WINDOW_PEER_EDGES set, every answer is followed by the decoder's
  * correction for the same window (decoded again, deterministically): u16 edge count, the
- * edge indices (u16) and the u32 total weight, for the experiment's checks. */
+ * edge indices (u16) and the u32 total weight, for the experiment's checks.
+ *
+ * With MICROBLOSSOM_WINDOW_PEER_RTL set, the service's accelerator accesses go to the
+ * generated accelerator RTL in Verilator (the Scala MicroBlossomHost over its TCP protocol,
+ * as the RTL co-simulation of the R5 decoder does), with the seven-register window mapped
+ * to the accelerator's AXI4 map as microblossom_coprocessor_mmio.sv does. The correction
+ * reported for the checks still comes from the software accelerator, so every window also
+ * compares the RTL's correction with the model's. Inputs: JAVA, MICROBLOSSOM_SCALA_JAR,
+ * MICROBLOSSOM_SIM_WORKDIR, MICROBLOSSOM_JAVA_HEAP, MICROBLOSSOM_RTL_GRAPH (graph.json) and
+ * MICROBLOSSOM_RTL_CONFIG (the simulator's named configuration values, one per line). */
 #include "service.h"
 
 #include "microblossom_rust_service.h"
 #include "microblossom_window_table.h"
 #include "qshell_abi_generated.h"
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #if !defined(MICROBLOSSOM_WINDOW_SERVICE) || !defined(MICROBLOSSOM_RUST_SOFTWARE_ACCELERATOR_LINKED)
 #error "the window peer is the hosted window service model"
@@ -37,6 +50,150 @@ extern uint16_t microblossom_rust_software_accelerator_edge(uint16_t edge_index,
 void print_char(char value) { (void)value; }
 
 static void *accelerator;
+static FILE *rtl_in;
+static FILE *rtl_out;
+
+static uint64_t rtl_native(uint16_t offset) {
+    switch (offset) {
+    case 0x000: return 0x000008u;
+    case 0x008: return 0x000010u;
+    case 0x010: return 0x001000u;
+    case 0x018: return 0x020000u;
+    case 0x020: return 0x020010u;
+    case 0x028: return 0x020020u;
+    case 0x030: return 0x020028u;
+    default: return UINT64_MAX;
+    }
+}
+
+static bool rtl_read64(uint16_t offset, uint64_t *value) {
+    char line[128];
+    const uint64_t address = rtl_native(offset);
+    if (address == UINT64_MAX) {
+        return false;
+    }
+    fprintf(rtl_out, "read(8, %llu)\n", (unsigned long long)address);
+    fflush(rtl_out);
+    if (fgets(line, sizeof(line), rtl_in) == (void *)0) {
+        return false;
+    }
+    *value = strtoull(line, (void *)0, 10);
+    return true;
+}
+
+static bool rtl_write64(uint16_t offset, uint64_t value, uint8_t strobe) {
+    const uint64_t address = rtl_native(offset);
+    unsigned bytes;
+    if (address == UINT64_MAX) {
+        return false;
+    }
+    if (strobe == 0xffu) {
+        bytes = 8u;
+    } else if (strobe == 0x03u) {
+        bytes = 2u;
+        value &= 0xffffu;
+    } else {
+        return false;
+    }
+    fprintf(rtl_out, "write(%u, %llu, %llu)\n", bytes, (unsigned long long)address,
+            (unsigned long long)value);
+    fflush(rtl_out);
+    return true;
+}
+
+static char *read_file(const char *path) {
+    FILE *file = fopen(path, "rb");
+    long length;
+    char *text;
+    if (file == (void *)0 || fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0) {
+        return (void *)0;
+    }
+    rewind(file);
+    text = malloc((size_t)length + 1u);
+    if (text == (void *)0 || fread(text, 1u, (size_t)length, file) != (size_t)length) {
+        return (void *)0;
+    }
+    text[length] = 0;
+    fclose(file);
+    return text;
+}
+
+/* Starts the Scala simulator host and hands it the graph and configuration. */
+static bool rtl_open(void) {
+    const char *java = getenv("JAVA");
+    const char *jar = getenv("MICROBLOSSOM_SCALA_JAR");
+    const char *work = getenv("MICROBLOSSOM_SIM_WORKDIR");
+    const char *heap = getenv("MICROBLOSSOM_JAVA_HEAP");
+    const char *graph_path = getenv("MICROBLOSSOM_RTL_GRAPH");
+    const char *config_path = getenv("MICROBLOSSOM_RTL_CONFIG");
+    char *graph;
+    char *config;
+    char line[256];
+    char port_text[16];
+    char name[64];
+    char heap_flag[32];
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    int listener;
+    int socket_fd;
+    pid_t child;
+
+    if (java == (void *)0 || jar == (void *)0 || work == (void *)0 || graph_path == (void *)0 ||
+        config_path == (void *)0) {
+        fprintf(stderr, "window peer: the RTL backend needs its environment\n");
+        return false;
+    }
+    graph = read_file(graph_path);
+    config = read_file(config_path);
+    if (graph == (void *)0 || config == (void *)0) {
+        return false;
+    }
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (listener < 0 || bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+        listen(listener, 1) != 0 ||
+        getsockname(listener, (struct sockaddr *)&address, &length) != 0) {
+        return false;
+    }
+    snprintf(port_text, sizeof(port_text), "%u", (unsigned)ntohs(address.sin_port));
+    snprintf(name, sizeof(name), "windowpeer%ld", (long)getpid());
+    snprintf(heap_flag, sizeof(heap_flag), "-Xmx%s", heap != (void *)0 ? heap : "16G");
+    fprintf(stderr, "window peer: RTL simulation %s/simWorkspace/MicroBlossomHost/%s\n", work, name);
+    child = fork();
+    if (child == 0) {
+        /* The simulator's output must not reach the answer pipe. */
+        dup2(STDERR_FILENO, STDOUT_FILENO);
+        if (chdir(work) != 0) {
+            _exit(127);
+        }
+        execl(java, java, heap_flag, "-cp", jar, "microblossom.MicroBlossomHost", "127.0.0.1",
+              port_text, name, (char *)0);
+        _exit(127);
+    }
+    if (child < 0 || (socket_fd = accept(listener, (void *)0, (void *)0)) < 0) {
+        return false;
+    }
+    close(listener);
+    rtl_in = fdopen(socket_fd, "r");
+    rtl_out = fdopen(dup(socket_fd), "w");
+    if (rtl_in == (void *)0 || rtl_out == (void *)0 || fgets(line, sizeof(line), rtl_in) == (void *)0 ||
+        strcmp(line, "MicroBlossomHost v0.0.1, ask for decoding graph\n") != 0) {
+        fprintf(stderr, "window peer: simulator handshake failed\n");
+        return false;
+    }
+    fprintf(rtl_out, "%s\n", graph);
+    fputs(config, rtl_out);
+    fflush(rtl_out);
+    if (fgets(line, sizeof(line), rtl_in) == (void *)0 || strcmp(line, "simulation started\n") != 0) {
+        fprintf(stderr, "window peer: simulator did not start\n");
+        return false;
+    }
+    free(graph);
+    free(config);
+    return true;
+}
 static uint8_t request[MICROBLOSSOM_PACKET_STORAGE_BYTES];
 static size_t request_length;
 static bool request_pending;
@@ -51,6 +208,9 @@ enum cyt_provider_result cyt_provider_app_read64(cyt_provider *provider, uint16_
     (void)provider;
     (void)wait;
     ++operations;
+    if (rtl_in != (void *)0) {
+        return rtl_read64(offset, value) ? CYT_PROVIDER_OK : CYT_PROVIDER_BUS_ERROR;
+    }
     return microblossom_rust_software_accelerator_read64(accelerator, offset, value) == 0u
                ? CYT_PROVIDER_OK
                : CYT_PROVIDER_BUS_ERROR;
@@ -62,6 +222,9 @@ enum cyt_provider_result cyt_provider_app_write64(cyt_provider *provider, uint16
     (void)provider;
     (void)wait;
     ++operations;
+    if (rtl_out != (void *)0) {
+        return rtl_write64(offset, value, strobe) ? CYT_PROVIDER_OK : CYT_PROVIDER_BUS_ERROR;
+    }
     return microblossom_rust_software_accelerator_write64(accelerator, offset, value,
                                                           strobe) == 0u
                ? CYT_PROVIDER_OK
@@ -260,6 +423,9 @@ int main(void) {
 
     accelerator = microblossom_rust_software_accelerator_create();
     if (accelerator == (void *)0) {
+        return 2;
+    }
+    if (getenv("MICROBLOSSOM_WINDOW_PEER_RTL") != (void *)0 && !rtl_open()) {
         return 2;
     }
     microblossom_service_runtime_init(&runtime);
