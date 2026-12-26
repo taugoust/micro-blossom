@@ -146,8 +146,8 @@ Lever 0 is the production order: the low readout word (0x028), then the high wor
 Lever 1 (`read_obstacle` in the bench patch): read the high word first; read the low word only where the decoder uses
 it. The low word is used only by the conflict branch: `conflict_valid != 0 && max_growable == 0`. The other branches
 (infinite growth, growth limited by a length, no conflict) return from the high word alone, and their results do not
-depend on the low word. Outputs are the same; the operation count falls by one 64-bit read per readout where the low
-word is unused.
+depend on the low word. Outputs are the same; the operation count falls by one 64-bit read where the low word is unused: the final readout of
+each decode in every golden (section 5).
 
 Why the order is valid on the RTL (`src/fpga/microblossom/MicroBlossomBus.scala`, `stateReadObstacle`): the obstacle
 read is an unlatched read of the head obstacle, with `obstacleAddress` 0 giving the low word and 8 the high word
@@ -158,8 +158,8 @@ Where the model disagrees: the host software accelerator (`software_accelerator.
 latched the readout. The gate therefore applies `oncore-lever-model.patch` (gate only, not in the production model),
 which computes the readout on a high-word read the same way the low-word read does.
 
-Projection (singleton, 737 MHz): one LDRD (about 185 cycles) saved on the final readout, which has no conflict (about 8%
-of the 2263-cycle solve). Lever 2, not prototyped, is to drop the clear store after each readout by keeping the
+Measured on the gate: one LDRD fewer per non-empty decode, the final readout. Projection (singleton, 737 MHz): about
+185 cycles (about 8% of the 2263-cycle solve), with the per-access figure from the probe to replace the earlier 185. Lever 2, not prototyped, is to drop the clear store after each readout by keeping the
 accumulated growth (the offloading protocol, `KEEP_ACCUMULATED_GROWTH`): one store (about 87 cycles) per readout, so
 about 174 cycles per singleton and about 435 per four-defect. Levers 1 and 2 are independent (about 360 cycles per
 singleton together).
@@ -173,7 +173,20 @@ singleton together).
 - **Rose (not run)**: the smoke gate of the bench runs the six goldens through the firmware with both levers
   (`ONCORE_LEVERS=0,1`), and every timed batch is CRC-checked per shot, for both levers.
 
-RESULT_PLACEHOLDER
+Result (run offline, `roots/oncore-lever-gate`, `RESULT.txt`: "GATE PASS"):
+
+| golden | ops lever 0 | ops lever 1 | reads lever 0 | reads lever 1 | edges_sum (both levers) |
+|---|---|---|---|---|---|
+| empty | 0 | 0 | 0 | 0 | 0 (no accelerator) |
+| singleton-smoke | 10 | 9 | 6 | 5 | 0 |
+| direct-pair | 12 | 11 | 6 | 5 | 1 |
+| singleton-other | 10 | 9 | 6 | 5 | 1736 |
+| four-defect | 25 | 24 | 12 | 11 | 11936 |
+| equal-weight-tie | 16 | 15 | 8 | 7 | 117 |
+
+Both levers pass the six goldens' semantic correction checks, the correction-edge checksums are identical, and the
+per-golden trace shape (writes, edge counts, weights) is identical. The only change is one 64-bit read less per
+non-empty decode: the final readout, which has no conflict (`max_growable` = 255).
 
 ## 6. Firmware and run commands (rose, not run)
 
