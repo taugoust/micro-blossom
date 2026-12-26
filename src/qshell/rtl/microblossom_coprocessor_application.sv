@@ -5,12 +5,7 @@
 // only the compact, graph-specific accelerator MMIO window implemented below.
 module microblossom_coprocessor_application #(
     parameter int DATA_W = 512,
-    parameter int ID_W = 6,
-    // Readout push (opt-in): the accelerator is the readout-push build and its records go to
-    // coprocessor_record_* at RECORD_ADDRESS. Off, the accelerator is the plain build and the
-    // record outputs are inactive.
-    parameter int READOUT_RECORD = 0,
-    parameter logic [31:0] RECORD_ADDRESS = 32'hffe2_0000
+    parameter int ID_W = 6
 ) (
     input logic aclk,
     input logic aresetn,
@@ -62,14 +57,7 @@ module microblossom_coprocessor_application #(
     output logic [63:0] mmio_rdata,
     output logic [1:0] mmio_rresp,
     output logic mmio_rvalid,
-    input logic mmio_rready,
-
-    output logic coprocessor_record_valid,
-    input logic coprocessor_record_ready,
-    output logic [255:0] coprocessor_record_data,
-    output logic [31:0] coprocessor_record_address,
-    input logic coprocessor_record_event,
-    input logic [7:0] coprocessor_record_event_result
+    input logic mmio_rready
 );
 
 logic active;
@@ -154,66 +142,22 @@ microblossom_coprocessor_mmio inst_mmio (
     .*
 );
 
-logic readout_push_valid;
-logic readout_push_ready;
-logic [255:0] readout_push_payload;
-
-// The readout-push build has the record stream ports; the plain build does not.
-generate
-    if (READOUT_RECORD != 0) begin : g_accelerator_record
-        MicroBlossomBus inst_accelerator (
-            .s0_awvalid(m_axi_awvalid), .s0_awready(m_axi_awready), .s0_awaddr(m_axi_awaddr),
-            .s0_awid(m_axi_awid), .s0_awlen(m_axi_awlen), .s0_awsize(m_axi_awsize),
-            .s0_awburst(m_axi_awburst), .s0_awlock(m_axi_awlock), .s0_awcache(m_axi_awcache),
-            .s0_awqos(m_axi_awqos), .s0_awuser(m_axi_awuser), .s0_awprot(m_axi_awprot),
-            .s0_wvalid(m_axi_wvalid), .s0_wready(m_axi_wready), .s0_wdata(m_axi_wdata),
-            .s0_wstrb(m_axi_wstrb), .s0_wlast(m_axi_wlast), .s0_bvalid(m_axi_bvalid),
-            .s0_bready(m_axi_bready), .s0_bid(m_axi_bid), .s0_bresp(m_axi_bresp),
-            .s0_arvalid(m_axi_arvalid), .s0_arready(m_axi_arready), .s0_araddr(m_axi_araddr),
-            .s0_arid(m_axi_arid), .s0_arlen(m_axi_arlen), .s0_arsize(m_axi_arsize),
-            .s0_arburst(m_axi_arburst), .s0_arlock(m_axi_arlock), .s0_arcache(m_axi_arcache),
-            .s0_arqos(m_axi_arqos), .s0_aruser(m_axi_aruser), .s0_arprot(m_axi_arprot),
-            .s0_rvalid(m_axi_rvalid), .s0_rready(m_axi_rready), .s0_rdata(m_axi_rdata),
-            .s0_rid(m_axi_rid), .s0_rresp(m_axi_rresp), .s0_rlast(m_axi_rlast),
-            .io_readoutPush_valid(readout_push_valid),
-            .io_readoutPush_ready(readout_push_ready),
-            .io_readoutPush_payload(readout_push_payload),
-            .slow_clk(slow_clk), .slow_reset(!slow_aresetn), .reset(!fast_aresetn), .clk(aclk)
-        );
-    end else begin : g_accelerator_plain
-        MicroBlossomBus inst_accelerator (
-            .s0_awvalid(m_axi_awvalid), .s0_awready(m_axi_awready), .s0_awaddr(m_axi_awaddr),
-            .s0_awid(m_axi_awid), .s0_awlen(m_axi_awlen), .s0_awsize(m_axi_awsize),
-            .s0_awburst(m_axi_awburst), .s0_awlock(m_axi_awlock), .s0_awcache(m_axi_awcache),
-            .s0_awqos(m_axi_awqos), .s0_awuser(m_axi_awuser), .s0_awprot(m_axi_awprot),
-            .s0_wvalid(m_axi_wvalid), .s0_wready(m_axi_wready), .s0_wdata(m_axi_wdata),
-            .s0_wstrb(m_axi_wstrb), .s0_wlast(m_axi_wlast), .s0_bvalid(m_axi_bvalid),
-            .s0_bready(m_axi_bready), .s0_bid(m_axi_bid), .s0_bresp(m_axi_bresp),
-            .s0_arvalid(m_axi_arvalid), .s0_arready(m_axi_arready), .s0_araddr(m_axi_araddr),
-            .s0_arid(m_axi_arid), .s0_arlen(m_axi_arlen), .s0_arsize(m_axi_arsize),
-            .s0_arburst(m_axi_arburst), .s0_arlock(m_axi_arlock), .s0_arcache(m_axi_arcache),
-            .s0_arqos(m_axi_arqos), .s0_aruser(m_axi_aruser), .s0_arprot(m_axi_arprot),
-            .s0_rvalid(m_axi_rvalid), .s0_rready(m_axi_rready), .s0_rdata(m_axi_rdata),
-            .s0_rid(m_axi_rid), .s0_rresp(m_axi_rresp), .s0_rlast(m_axi_rlast),
-            .slow_clk(slow_clk), .slow_reset(!slow_aresetn), .reset(!fast_aresetn), .clk(aclk)
-        );
-    end
-endgenerate
-
-// Record stream: the accelerator's record is held until the provider pops it. Off, nothing is
-// offered and nothing is accepted.
-assign coprocessor_record_address = RECORD_ADDRESS;
-generate
-    if (READOUT_RECORD != 0) begin : g_record_stream
-        assign coprocessor_record_valid = readout_push_valid && active;
-        assign coprocessor_record_data = readout_push_payload;
-        assign readout_push_ready = coprocessor_record_ready && active;
-    end else begin : g_record_stream_off
-        assign coprocessor_record_valid = 1'b0;
-        assign coprocessor_record_data = '0;
-        assign readout_push_ready = 1'b0;
-    end
-endgenerate
+MicroBlossomBus inst_accelerator (
+    .s0_awvalid(m_axi_awvalid), .s0_awready(m_axi_awready), .s0_awaddr(m_axi_awaddr),
+    .s0_awid(m_axi_awid), .s0_awlen(m_axi_awlen), .s0_awsize(m_axi_awsize),
+    .s0_awburst(m_axi_awburst), .s0_awlock(m_axi_awlock), .s0_awcache(m_axi_awcache),
+    .s0_awqos(m_axi_awqos), .s0_awuser(m_axi_awuser), .s0_awprot(m_axi_awprot),
+    .s0_wvalid(m_axi_wvalid), .s0_wready(m_axi_wready), .s0_wdata(m_axi_wdata),
+    .s0_wstrb(m_axi_wstrb), .s0_wlast(m_axi_wlast), .s0_bvalid(m_axi_bvalid),
+    .s0_bready(m_axi_bready), .s0_bid(m_axi_bid), .s0_bresp(m_axi_bresp),
+    .s0_arvalid(m_axi_arvalid), .s0_arready(m_axi_arready), .s0_araddr(m_axi_araddr),
+    .s0_arid(m_axi_arid), .s0_arlen(m_axi_arlen), .s0_arsize(m_axi_arsize),
+    .s0_arburst(m_axi_arburst), .s0_arlock(m_axi_arlock), .s0_arcache(m_axi_arcache),
+    .s0_arqos(m_axi_arqos), .s0_aruser(m_axi_aruser), .s0_arprot(m_axi_arprot),
+    .s0_rvalid(m_axi_rvalid), .s0_rready(m_axi_rready), .s0_rdata(m_axi_rdata),
+    .s0_rid(m_axi_rid), .s0_rresp(m_axi_rresp), .s0_rlast(m_axi_rlast),
+    .slow_clk(slow_clk), .slow_reset(!slow_aresetn), .reset(!fast_aresetn), .clk(aclk)
+);
 
 `ifndef SYNTHESIS
 assert property (@(posedge aclk) disable iff (!aresetn || !active)

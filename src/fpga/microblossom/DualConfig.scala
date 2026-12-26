@@ -34,8 +34,6 @@ case class DualConfig(
     var supportOffloading: Boolean = false,
     var supportLayerFusion: Boolean = false,
     var supportLoadStallEmulator: Boolean = false,
-    // push each readout into a record stream (see MicroBlossomBus), for a processor that polls its local memory
-    var supportReadoutPush: Boolean = false,
     // load graph either from parameter or from file
     var graph: SingleGraph = null,
     val filename: String = null,
@@ -45,9 +43,6 @@ case class DualConfig(
   assert(isPow2(instructionBufferDepth) & instructionBufferDepth >= 2)
   if (supportLoadStallEmulator) {
     assert(supportLayerFusion)
-  }
-  if (supportReadoutPush) {
-    assert(contextDepth == 1, "readout push supports one context")
   }
 
   def vertexNum = graph.vertex_num.toInt

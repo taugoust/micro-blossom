@@ -34,12 +34,7 @@ object MicroBlossomHost extends SimulationTcpHost("MicroBlossomHost") {
   // initial handshake and obtain a decoding graph
   outStream.println(s"${simulationName} v0.0.1, ask for decoding graph")
   val emuConfig = SimulationConfig.readFromStream(inStream)
-  // the readout record stream is elaborated only when the host asks for it (no change to the handshake)
-  val config = {
-    val dualConfig = emuConfig.dualConfig
-    dualConfig.supportReadoutPush = sys.env.get("MICROBLOSSOM_SIM_READOUT_PUSH").contains("1")
-    dualConfig
-  }
+  val config = emuConfig.dualConfig
   val simConfig = emuConfig.simConfig(workspacePath, name)
   val clientSpec = DualConfig().instructionSpec // client side uses the default 32 bit instruction format
   val dumpJobs = ArrayBuffer[SimThread]()
@@ -108,22 +103,6 @@ object MicroBlossomHost extends SimulationTcpHost("MicroBlossomHost") {
               outStream.println(dut.simSnapshot(abbrev).noSpacesSortKeys)
             } else if (command == "pre_matchings()") {
               outStream.println(dut.simPreMatchings().asJson.noSpacesSortKeys)
-            } else if (command == "readout_record()") {
-              // the next record of the readout stream: four 64-bit words, low first, in decimal
-              val stream = dut.io.readoutPush
-              require(stream != null, "readout push is not elaborated (MICROBLOSSOM_SIM_READOUT_PUSH)")
-              stream.ready #= true
-              var waited = 0
-              while (!stream.valid.toBoolean) {
-                dut.clockDomain.waitSampling()
-                waited += 1
-                if (waited > 100000) throw new Exception("no readout record within 100000 cycles")
-              }
-              val payload = stream.payload.toBigInt
-              dut.clockDomain.waitSampling()
-              stream.ready #= false
-              val mask = (BigInt(1) << 64) - 1
-              outStream.println((0 until 4).map(i => ((payload >> (64 * i)) & mask).toString).mkString(" "))
             } else {
               throw new Exception(s"[error] unknown command: $command")
             }

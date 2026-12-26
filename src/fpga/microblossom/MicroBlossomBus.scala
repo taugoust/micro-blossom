@@ -106,8 +106,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
   val io = new Bundle {
     val s0 = slave(interfaceBuilder())
     val slowClk = in Bool ()
-    // readout records (opt-in): payload = check ## sequence ## readout high ## readout low, little-endian
-    val readoutPush = if (config.supportReadoutPush) master(Stream(Bits(256 bits))) else null
   }
 
   val slowClk = io.slowClk
@@ -141,7 +139,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
   configurationBits(4) := Bool(config.supportContextSwitching)
   configurationBits(5) := Bool(is64bus)
   configurationBits(6) := Bool(config.supportLoadStallEmulator)
-  if (config.supportReadoutPush) { configurationBits(7) := True }
   val hardwareInfo = new Area {
     factory.readMultiWord(
       U(config.contextDepth, 32 bits) ## U(DualConfig.version, 32 bits),
@@ -408,18 +405,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
     loadStallEmulator.io.interval := fsmLoadStall.interval.data
     loadStallEmulator.io.layerId := 0
   }
-  // readout push (opt-in): after an explicit FindObstacle instruction, the head obstacle is written to the
-  // record stream, and the processor reads the record from its local memory instead of the bus
-  val readoutPush = (config.supportReadoutPush) generate new Area {
-    val enable = Reg(Bool()) init False
-    val armed = Reg(Bool()) init False
-    val contextId = U(0, config.contextBits bits)
-    val checkKey = U(BigInt("9e3779b97f4a7c15", 16), 64 bits).asBits
-    // one number per record, never zero: the processor clears the sequence word before each find
-    val sequence = Reg(UInt(64 bits)) init 1
-    io.readoutPush.valid := False
-    io.readoutPush.payload := B(0, 256 bits)
-  }
   // data that are used to communicate between states
   val dataWaitFiFoPushLooperInput = Reg(LooperInput(config, InstructionTag(config)))
   val fsmWriteStallPendingFindObstacle = Bool
@@ -438,9 +423,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
 
     val stateIdle: State = new State with EntryPoint {
       whenIsActive {
-        if (config.supportReadoutPush) {
-          when(!isReadAsk && !isWriteAsk && readoutPush.armed) { goto(stateReadoutPushCheck) }
-        }
         when(isReadAsk) {
           when(readout.mapping.hit(factory.readAddress())) {
             val builder = WhenBuilder()
@@ -498,12 +480,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
               }
               builder.elsewhen(readout.writeSubAddress === U(120)) {
                 fsmLoadStall.interval.writeNext(readout.writeContextId, readout.writeValue(31 downto 0))
-                isWriteHalt := False
-              }
-            }
-            if (config.supportReadoutPush) {
-              builder.elsewhen(readout.writeSubAddress === U(48)) {
-                readoutPush.enable := readout.writeValue(0)
                 isWriteHalt := False
               }
             }
@@ -830,9 +806,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
           // increment push ID
           fsmPushId.writeNext(instruction.contextId, instructionId)
           fsmIsLastFindObstacle.writeNext(instruction.contextId, isFindObstacle)
-          if (config.supportReadoutPush) {
-            when(isFindObstacle && readoutPush.enable) { readoutPush.armed := True }
-          }
           when(isFindObstacle) {
             fsmHasPendingFindObstacle.writeNext(instruction.contextId, True)
           }
@@ -854,52 +827,6 @@ case class MicroBlossomBus[T <: IMasterSlave, F <: BusSlaveFactoryDelayed](
             dataWaitFiFoPushLooperInput := looperInput
             goto(stateWriteWaitFiFoPush)
           }
-        }
-      }
-    }
-
-    // readout push: the record is taken once the find it was issued for has responded and no later
-    // instruction has been issued
-    val stateReadoutPushCheck: State = (config.supportReadoutPush) generate new State {
-      whenIsNext {
-        fsmIsLastFindObstacle.readNext(readoutPush.contextId)
-        fsmPushId.readNext(readoutPush.contextId)
-        fsmPopId.readNext(readoutPush.contextId)
-      }
-      whenIsActive {
-        when(!fsmIsLastFindObstacle.data) {
-          readoutPush.armed := False
-          goto(stateIdle)
-        } elsewhen (fsmPushId.data === fsmPopId.data) {
-          goto(stateReadoutPushLoad)
-        } otherwise {
-          goto(stateIdle)
-        }
-      }
-    }
-
-    val stateReadoutPushLoad: State = (config.supportReadoutPush) generate new State {
-      whenIsNext {
-        fsmConflict.readNext(readoutPush.contextId)
-        fsmMaxGrowable.readNext(readoutPush.contextId)
-        fsmAccumulatedGrown.readNext(readoutPush.contextId)
-      }
-      whenIsActive {
-        // the same words as the two readout reads (0x028 low, 0x030 high) of an armed find
-        val value0 = fsmConflictB16.node2 ## fsmConflictB16.node1
-        val value4 = fsmConflictB16.touch2 ## fsmConflictB16.touch1
-        val value8 = fsmConflictB16.vertex2 ## fsmConflictB16.vertex1
-        val value12 = fsmAccumulatedGrown.data ## fsmMaxGrowableU8.length ## fsmConflictB16.valid.asBits(8 bits)
-        val low: Bits = (value4 ## value0).asBits
-        val high: Bits = (value12 ## value8).asBits
-        val sequence: Bits = readoutPush.sequence.asBits
-        val check: Bits = low ^ high ^ sequence ^ readoutPush.checkKey
-        io.readoutPush.valid := True
-        io.readoutPush.payload := check ## sequence ## high ## low
-        when(io.readoutPush.ready) {
-          readoutPush.armed := False
-          readoutPush.sequence := readoutPush.sequence + 1
-          goto(stateIdle)
         }
       }
     }
@@ -1010,8 +937,6 @@ class MicroBlossomBusGeneratorConf(arguments: Seq[String]) extends ScallopConf(a
   val supportLayerFusion = opt[Boolean](default = Some(false), descr = "support layer fusion")
   val supportLoadStallEmulator =
     opt[Boolean](default = Some(false), descr = "support emulate load stall for evaluation")
-  val supportReadoutPush =
-    opt[Boolean](default = Some(false), descr = "push each readout into a record stream (one context)")
   val injectRegisters =
     opt[List[String]](
       default = Some(List()),
@@ -1031,7 +956,6 @@ class MicroBlossomBusGeneratorConf(arguments: Seq[String]) extends ScallopConf(a
     supportOffloading = supportOffloading(),
     supportLayerFusion = supportLayerFusion(),
     supportLoadStallEmulator = supportLoadStallEmulator(),
-    supportReadoutPush = supportReadoutPush(),
     injectRegisters = injectRegisters()
   )
 }
