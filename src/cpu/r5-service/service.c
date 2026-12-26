@@ -1457,6 +1457,20 @@ static void oncore_refuse(void) {
     oncore_bench.go = 0u;
 }
 
+#if defined(MICROBLOSSOM_OCM_SHOT_CACHED)
+/* The shot area is host-written OCM that the core only reads, and it is mapped cacheable (the enable is
+ * correction_table_cache_enable). The host writes a batch through the debugger while the core's cache may hold
+ * lines of an earlier batch, so the area is cleaned and invalidated (by MVA, every 32-byte line) at each batch
+ * handshake, after go and before the batch's checks and its PMU start. */
+static void oncore_shot_clean_invalidate(void) {
+    uintptr_t line;
+    for (line = (uintptr_t)oncore_shots; line < (uintptr_t)oncore_shots + ONCORE_SHOT_BYTES; line += 32u) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" ::"r"(line) : "memory"); /* DCCIMVAC */
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
+
 static void oncore_run(void) {
     const uint32_t shots = oncore_bench.shots;
     const uint32_t shot_bytes = oncore_bench.shot_bytes;
@@ -1469,6 +1483,9 @@ static void oncore_run(void) {
 
     oncore_bench.state = ONCORE_STATE_RUNNING;
     oncore_bench.probe_back = oncore_bench.probe;
+#if defined(MICROBLOSSOM_OCM_SHOT_CACHED)
+    oncore_shot_clean_invalidate();
+#endif
     if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
@@ -1843,7 +1860,7 @@ enum microblossom_service_step_result microblossom_service_step(
     }
 }
 
-#if defined(MICROBLOSSOM_OFFLOADING_OCM_CACHED)
+#if defined(MICROBLOSSOM_OCM_TABLE_CACHED)
 /* The correction table (read-only, OCM) is read uncached at reset: the reset path leaves the MPU and the caches
  * off. This maps the table cacheable, and nothing else: [0xFFFC0000, 0xFFFD5000) is the table and the 4 KiB pad
  * up to the on-core bench base (correction end rounded up to 4 KiB, linker.ld), covered by three MPU regions
@@ -1884,6 +1901,32 @@ static void correction_table_cache_enable(void) {
         __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" ::"r"(UINT32_C(0x160b)));                       /* DRACR */
         base += UINT32_C(1) << (size_field + 1u);
     }
+#if defined(MICROBLOSSOM_OCM_SHOT_CACHED)
+    /* The shot area [oncore_base + ONCORE_SHOT_OFFSET, + ONCORE_SHOT_BYTES) is [0xFFFE1000, 0xFFFF9000) with the
+     * bench base at 0xFFFD5000. Six regions, each aligned to its size: 4 KiB, 8 KiB, 16 KiB, 32 KiB, 32 KiB and
+     * 4 KiB, numbered from 3 (read-only, XN, as the table). The layout is checked first, and the regions are
+     * programmed only when the MPU has the nine regions they need. */
+    {
+        static const uint32_t shot_bases[6] = {
+            UINT32_C(0xfffe1000), UINT32_C(0xfffe2000), UINT32_C(0xfffe4000),
+            UINT32_C(0xfffe8000), UINT32_C(0xffff0000), UINT32_C(0xffff8000)};
+        static const uint32_t shot_size_fields[6] = {11u, 12u, 13u, 14u, 14u, 11u};
+        const uint32_t bench_base = (((uint32_t)(uintptr_t)__correction_table_end) + UINT32_C(0xfff)) &
+                                    ~UINT32_C(0xfff);
+        uint32_t mpu_regions = 0u;
+        __asm__ volatile("mrc p15, 0, %0, c0, c0, 4" : "=r"(mpu_regions));
+        mpu_regions = (mpu_regions >> 8) & 0xffu;
+        if (bench_base + ONCORE_SHOT_OFFSET == UINT32_C(0xfffe1000) && ONCORE_SHOT_BYTES == UINT32_C(0x18000) &&
+            mpu_regions >= 9u) {
+            for (index = 0u; index < 6u; ++index) {
+                __asm__ volatile("mcr p15, 0, %0, c6, c2, 0" ::"r"(3u + index));                  /* RGNR */
+                __asm__ volatile("mcr p15, 0, %0, c6, c1, 0" ::"r"(shot_bases[index]));           /* DRBAR */
+                __asm__ volatile("mcr p15, 0, %0, c6, c1, 2" ::"r"((shot_size_fields[index] << 1) | 1u)); /* DRSR */
+                __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" ::"r"(UINT32_C(0x160b)));              /* DRACR */
+            }
+        }
+    }
+#endif
     __asm__ volatile("dsb sy" ::: "memory");
     __asm__ volatile("isb sy" ::: "memory");
     /* The D-cache is invalidated before it is enabled (no line is valid, whatever the image before left). */
@@ -1915,7 +1958,7 @@ void r5_main(void) {
     struct microblossom_service_runtime runtime;
 
     record_status(1u, 0u, 0u, 0u);
-#if defined(MICROBLOSSOM_OFFLOADING_OCM_CACHED)
+#if defined(MICROBLOSSOM_OCM_TABLE_CACHED)
     correction_table_cache_enable();
 #endif
     service_timing_start();
