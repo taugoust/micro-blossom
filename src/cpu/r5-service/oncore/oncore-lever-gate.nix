@@ -15,7 +15,8 @@ let
   packages = flake.packages.${system};
   pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
   prefix = "microblossom-circuit-level-d9";
-  source = packages."${prefix}-r5-service-source";
+  # The bench variant's source: the same service.c and service_test.c, and the coyote provider headers.
+  source = packages."${prefix}-oncore-r5-service-source";
   contractRoot = "${packages."${prefix}-r5-service-contract"}/share/microblossom/r5-service/circuit-level-d9-v1";
   # The service header of the Rust archive: the same file the archive installs (no archive build is needed here).
   rustHeaders = ../../r5-service-rust/include;
