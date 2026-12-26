@@ -214,10 +214,14 @@ impl MaterializerWorkspace {
             if edge_index >= graph::EDGE_COUNT {
                 return Err(MaterializationError::GraphInvariant);
             }
-            // The peer table holds, for this arc of `current`, the other endpoint of its edge:
-            // the generator writes it from the same graph, and checks that the edge is incident.
-            let predecessor = correction_table::arc_peer(arc)
-                .ok_or(MaterializationError::GraphInvariant)? as usize;
+            // The other endpoint of the arc's edge, from the graph tables in TCM (the
+            // correction table's peer entries are in the OCM, a separate round trip per load).
+            let edge = graph::WEIGHTED_EDGES[edge_index];
+            let (left, right) = (edge.left() as usize, edge.right() as usize);
+            if left != current && right != current {
+                return Err(MaterializationError::GraphInvariant);
+            }
+            let predecessor = left ^ right ^ current;
             self.toggle_correction_edge(edge_index);
             current = predecessor;
             path_edges += 1;
