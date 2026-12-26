@@ -12,7 +12,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-mover-short-pull&rev=2cd248a87558666746966b878cab084ac2f7bc12";
+    qshell.url = "git+ssh://git@github.com/TUM-DSE/QShell.git?ref=feat/r5-provider-mover-request-route&rev=0e1881d5fa47e5c96eac5ba35519f27872c5b57a";
     qshell-r5-accepted.follows = "qshell";
     coyote.follows = "qshell/coyote";
     # coyote-nix keeps its own Coyote and nixpkgs pins: the V80 A72 application
