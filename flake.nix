@@ -3416,7 +3416,7 @@
                 export MICROBLOSSOM_R5_COSIM_RATE=${if isD3 then "0.03" else "0.003"}
                 export MICROBLOSSOM_R5_COSIM_SEED=${if isD3 then "3" else "9"}
                 export MICROBLOSSOM_R5_COSIM_OUT="$TMPDIR/cosim-out"
-                ${lib.optionalString (readoutPush && stimSyndromes != null) ''
+                ${lib.optionalString (stimSyndromes != null) ''
                   export MICROBLOSSOM_R5_COSIM_DEFECTS=${stimSyndromes}
                   export MICROBLOSSOM_R5_COSIM_LIMIT=${toString stimLimit}
                 ''}
