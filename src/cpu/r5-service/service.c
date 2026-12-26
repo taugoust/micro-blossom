@@ -1430,7 +1430,16 @@ extern uint32_t MICROBLOSSOM_BENCH_LEVER;
 #define ONCORE_MODE_BATCH 0u
 #define ONCORE_MODE_PROBE 1u
 #define ONCORE_LEVER_PRODUCTION 0u
+/* The lever is a bitmask: 1 reads the readout's high word first (low only where used), 2 keeps the accumulated
+ * growth (no clear store per readout), 4 skips the final readout when no node grows. Value 3 is not built. */
 #define ONCORE_LEVER_SKIP_LOW 1u
+#define ONCORE_LEVER_KEEP_GROWTH 2u
+#define ONCORE_LEVER_SKIP_FINAL 4u
+#define ONCORE_LEVER_MAX 7u
+#define ONCORE_LEVER_UNBUILT 3u
+#ifndef MICROBLOSSOM_ONCORE_DEFAULT_LEVER
+#define MICROBLOSSOM_ONCORE_DEFAULT_LEVER ONCORE_LEVER_PRODUCTION
+#endif
 
 static uint32_t oncore_crc32_update(uint32_t crc, const uint8_t *bytes, size_t length) {
     size_t i;
@@ -1463,7 +1472,7 @@ static void oncore_run(void) {
     oncore_bench.probe_back = oncore_bench.probe;
     if (oncore_base_address() > UINT32_C(0xffffffff) - (ONCORE_SHOT_OFFSET + ONCORE_SHOT_BYTES) ||
         shots == 0u || shots > ONCORE_BATCH_SHOTS || shot_bytes > ONCORE_SHOT_BYTES - 4u ||
-        oncore_bench.lever > ONCORE_LEVER_SKIP_LOW ||
+        oncore_bench.lever > ONCORE_LEVER_MAX || oncore_bench.lever == ONCORE_LEVER_UNBUILT ||
         (shot_bytes & 3u) != 0u || load32(oncore_shots) != shots ||
         (expected_offset & 3u) != 0u || expected_offset < 4u + shot_bytes ||
         expected_offset > ONCORE_SHOT_BYTES ||
@@ -1967,6 +1976,7 @@ enum microblossom_service_step_result microblossom_service_step(
     if (oncore_bench.magic != ONCORE_MAGIC) {
         oncore_bench.go = 0u;
         oncore_bench.state = ONCORE_STATE_IDLE;
+        oncore_bench.lever = MICROBLOSSOM_ONCORE_DEFAULT_LEVER;
         oncore_bench.magic = ONCORE_MAGIC;
     }
     if (oncore_bench.go == 1u) {

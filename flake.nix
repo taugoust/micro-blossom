@@ -1766,6 +1766,7 @@
               acceleratorVariant ? null,
               oncoreBench ? false,
               oncoreProbe ? true,
+              oncoreDefaultLever ? 0,
             }:
             let
               spec = graphSpecById specId;
@@ -1802,6 +1803,7 @@
                 rpuDirect
                 oncoreBench
                 oncoreProbe
+                oncoreDefaultLever
                 graphEntry
                 offloading
                 ;
@@ -1881,6 +1883,8 @@
                 runnerBinary = "microblossom_circuit_d9_coprocessor";
                 rustService = true;
                 oncoreBench = true;
+                # Lever 1 (the high readout word first) is the default of the plain bench; ONCORE_LEVERS=0 opts out.
+                oncoreDefaultLever = 1;
               })
               (mkR5ServiceDefinition {
                 key = "circuit-level-d15-map-probe";
@@ -2557,7 +2561,7 @@
                   "COYOTE_ROOT=./coyote"
                   "EXTRA_CFLAGS=${identityFlags}${
                     lib.optionalString (rustService != null) " -DMICROBLOSSOM_PRODUCTION_FIRMWARE=1"
-                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"} ${r5ProviderFlags}"
+                  }${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_BENCH=1"}${lib.optionalString (definition.oncoreBench && !definition.oncoreProbe) " -DMICROBLOSSOM_ONCORE_NO_PROBE=1"}${lib.optionalString definition.oncoreBench " -DMICROBLOSSOM_ONCORE_DEFAULT_LEVER=${toString definition.oncoreDefaultLever}"} ${r5ProviderFlags}"
                 ]
                 ++ lib.optionals (rustService != null) [
                   "RUST_SERVICE_ARCHIVE=rust-service/libmicroblossom_r5_service.a"
