@@ -21,6 +21,7 @@
 //! lowest member (lowest virtual vertex on equal weight), then its peers in
 //! the graph's adjacency order.
 
+use crate::correction_table;
 use crate::graph;
 use crate::materializer::MatchingEndpoint;
 
@@ -160,9 +161,9 @@ impl CompletionWorkspace {
         for vertex in 0..graph::VERTEX_COUNT as u16 {
             let range = arc_range(vertex)?;
             for first in range.clone() {
-                let peer = arc_peer(vertex, first)?;
+                let peer = arc_peer(first)?;
                 for second in first + 1..range.end {
-                    if arc_peer(vertex, second)? == peer {
+                    if arc_peer(second)? == peer {
                         self.simple = false;
                     }
                 }
@@ -266,13 +267,9 @@ fn arc_range(vertex: u16) -> Result<core::ops::Range<usize>, CompletionError> {
     Ok(start..end)
 }
 
-/// The vertex a CSR arc of `vertex` leads to: the other endpoint of its edge, from the
-/// graph tables in TCM (not the correction table's peer entries, which are in the OCM).
-fn arc_peer(vertex: u16, arc_index: usize) -> Result<u16, CompletionError> {
-    let edge_index = *graph::CSR_EDGE_INDICES
-        .get(arc_index)
-        .ok_or(CompletionError::GraphInvariant)?;
-    arc(vertex, edge_index).map(|(peer, _)| peer)
+/// The vertex a CSR arc leads to, from the peer table in the correction-table blob.
+fn arc_peer(arc_index: usize) -> Result<u16, CompletionError> {
+    correction_table::arc_peer(arc_index).ok_or(CompletionError::GraphInvariant)
 }
 
 /// The weight of an arc of `vertex`, read from its edge (only for arcs that are used).
@@ -403,13 +400,13 @@ fn collect_component(
         while index > 0 && defects[index - 1] >= low {
             index -= 1;
             if !workspace.is_covered(index) {
-                workspace.join_if_adjacent(vertex, arcs.clone(), defects[index], index)?;
+                workspace.join_if_adjacent(arcs.clone(), defects[index], index)?;
             }
         }
         let mut index = member + 1;
         while index < defects.len() && defects[index] <= high {
             if !workspace.is_covered(index) {
-                let first_arc = workspace.join_if_adjacent(vertex, arcs.clone(), defects[index], index)?;
+                let first_arc = workspace.join_if_adjacent(arcs.clone(), defects[index], index)?;
                 if cursor == 0 && workspace.member_count == 2 {
                     if let Some(arc_index) = first_arc {
                         workspace.pair_arc = arc_index;
@@ -425,26 +422,16 @@ fn collect_component(
 }
 
 impl CompletionWorkspace {
-    /// Adds the uncovered defect `defect` (at `peer`, not `vertex`) to the component if
-    /// one of `arcs`, the arcs of `vertex`, leads to it; returns that first arc. An arc of
-    /// `vertex` leads to `peer` exactly when its edge has `peer` as an endpoint.
-    #[inline(always)]
+    /// Adds the uncovered defect `defect` (at `peer`) to the component if one of `arcs`
+    /// leads to it; returns that first arc.
     fn join_if_adjacent(
         &mut self,
-        vertex: u16,
         arcs: core::ops::Range<usize>,
         peer: u16,
         defect: usize,
     ) -> Result<Option<usize>, CompletionError> {
-        debug_assert!(vertex != peer);
         for arc_index in arcs {
-            let edge_index = *graph::CSR_EDGE_INDICES
-                .get(arc_index)
-                .ok_or(CompletionError::GraphInvariant)?;
-            let edge = *graph::WEIGHTED_EDGES
-                .get(edge_index as usize)
-                .ok_or(CompletionError::GraphInvariant)?;
-            if edge.left() == peer || edge.right() == peer {
+            if arc_peer(arc_index)? == peer {
                 if self.member_count == MAX_COMPONENT {
                     return Err(CompletionError::ComponentTooLarge);
                 }
@@ -478,7 +465,7 @@ fn collect_component_by_arcs(
         }
         let vertex = defects[member];
         for arc_index in arc_range(vertex)? {
-            let peer = arc_peer(vertex, arc_index)?;
+            let peer = arc_peer(arc_index)?;
             let Some(peer_defect) = workspace.defect_index(defects, peer) else {
                 continue;
             };
@@ -533,7 +520,7 @@ fn solve_component(
         let arcs = arc_range(first)?;
         let end = if workspace.simple { (workspace.pair_arc + 1).min(arcs.end) } else { arcs.end };
         for arc_index in workspace.pair_arc.max(arcs.start)..end {
-            if arc_peer(first, arc_index)? != second {
+            if arc_peer(arc_index)? != second {
                 continue;
             }
             let edge_weight = arc_weight(first, arc_index)?;
@@ -589,7 +576,7 @@ fn search(
         )?;
     }
     for arc_index in arc_range(vertex)? {
-        let peer = arc_peer(vertex, arc_index)?;
+        let peer = arc_peer(arc_index)?;
         let Some(peer_defect) = workspace.defect_index(defects, peer) else {
             continue;
         };

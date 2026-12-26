@@ -669,7 +669,7 @@ mod tests {
     fn generated_graph_has_compact_deterministic_csr() {
         let expected = match (graph::VERTEX_COUNT, graph::EDGE_COUNT) {
             (19, 39) => (6, 64, 394, 160),
-            (433, 1737) => (10, 1024, 16_556, 2_904),
+            (433, 1737) => (10, 1024, 14_819, 2_904),
             _ => panic!("unexpected graph"),
         };
         assert_eq!(graph::VERTEX_BITS, expected.0);
